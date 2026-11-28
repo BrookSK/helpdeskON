@@ -306,6 +306,10 @@ class SequencesController extends Controller
             $data['wa_gap_min_minutes'] = $gapMin;
             $data['wa_gap_max_minutes'] = $gapMax;
         }
+        // Lead respondeu → atividade "Responder o cliente" (migration 176).
+        if (array_key_exists('reply_creates_activity', $_POST) && SchemaInfo::hasColumn('email_sequences', 'reply_creates_activity')) {
+            $data['reply_creates_activity'] = !empty($_POST['reply_creates_activity']) ? 1 : 0;
+        }
 
         if ($id) {
             $this->model->update($id, $data);

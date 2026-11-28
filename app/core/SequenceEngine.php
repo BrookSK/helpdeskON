@@ -364,6 +364,10 @@ class SequenceEngine
         );
         if (empty($parts)) return 0;
 
+        // "Atividades do dia": o lead respondeu → atividade "Responder o cliente"
+        // para o dono do lead (se a sequência tiver a opção ligada).
+        if ($reason === 'replied') $this->createReplyActivity((int) $contactId, $parts);
+
         $listenMin = max(0, (int)(Config::get('sequence_reply_listen_minutes') ?? 2));
         $now = time();
         $opened = 0;
@@ -420,6 +424,66 @@ class SequenceEngine
             } catch (\Throwable $e) { /* silencioso */ }
         }
         return $opened;
+    }
+
+    /**
+     * Lead respondeu (e-mail ou WhatsApp) com sequência ativa: cria a atividade
+     * "Responder o cliente" em Atividades do dia, para o dono do lead. Só quando
+     * a sequência tem a opção ligada (email_sequences.reply_creates_activity) e
+     * ainda não há uma atividade de resposta aberta para o lead — assim várias
+     * mensagens seguidas geram uma atividade só. Nunca quebra a detecção.
+     * @param array $parts participações ativas/pausadas do lead
+     * @return int|null id da atividade criada
+     */
+    public function createReplyActivity(int $contactId, array $parts): ?int
+    {
+        try {
+            if (empty($parts) || !SalesActivity::isAvailable()) return null;
+            $hasToggle = SchemaInfo::hasColumn('email_sequences', 'reply_creates_activity');
+            $ids = array_values(array_unique(array_map(fn($p) => (int) ($p['sequence_id'] ?? 0), $parts)));
+            $ph = implode(',', array_fill(0, count($ids), '?'));
+            $seqs = $this->db->fetchAll(
+                "SELECT id, name, created_by" . ($hasToggle ? ', reply_creates_activity' : '') . " FROM email_sequences WHERE id IN ($ph) ORDER BY id",
+                $ids
+            );
+            $wanting = array_values(array_filter($seqs, fn($s) => !$hasToggle || !empty($s['reply_creates_activity'])));
+
+            if (empty($wanting)) return null;
+
+            $model = new SalesActivity();
+            $rep = $this->lastLeadReply($contactId);
+            // Momento da resposta mais recente, inclusive áudio/foto (sem texto),
+            // que lastLeadReply não considera.
+            $replyTs = (int) ($rep['at'] ?? 0);
+            $waIn = $this->db->fetch("SELECT MAX(timestamp) t FROM whatsapp_messages WHERE contact_id = ? AND from_me = 0", [$contactId]);
+            $waInTs = !empty($waIn['t']) ? (int) strtotime($waIn['t']) : 0;
+            if ($waInTs > $replyTs) { $replyTs = $waInTs; $rep['channel'] = 'whatsapp'; $rep['text'] = null; }
+            $covered = $replyTs > 0 && $model->hasReplySince($contactId, $replyTs);
+            if (!SalesActivityRules::shouldCreateReply(true, $model->hasOpenReply($contactId), $covered)) return null;
+
+            $seq = $wanting[0];
+            $part = null;
+            foreach ($parts as $p) { if ((int) ($p['sequence_id'] ?? 0) === (int) $seq['id']) { $part = $p; break; } }
+            $contact = $this->db->fetch("SELECT contact_name, push_name, assigned_to FROM whatsapp_contacts WHERE id = ?", [$contactId]) ?: [];
+            $name = !empty($contact['contact_name']) ? $contact['contact_name'] : ($contact['push_name'] ?? null);
+
+            $id = $model->create([
+                'title' => SalesActivityRules::replyTitle($name, $rep['channel'] ?? null),
+                'activity_type' => 'reply',
+                'channel' => $rep['channel'] ?? null,
+                'notes' => SalesActivityRules::replyNotes($rep['text'] ?? null, $seq['name'] ?? null) ?: null,
+                'due_at' => date('Y-m-d H:i:s'),
+                'source' => SalesActivityRules::SOURCE_REPLY,
+                'contact_id' => $contactId,
+                'sequence_id' => (int) $seq['id'],
+                'assigned_to' => SalesActivityRules::replyOwner($contact['assigned_to'] ?? null, $part['added_by'] ?? null, $seq['created_by'] ?? null),
+            ]);
+            (new LeadTimelineService())->add($contactId, 'note', 'Atividade criada em Atividades do dia: responder o cliente.', ['activity_id' => $id]);
+            return $id;
+        } catch (\Throwable $e) {
+            Logger::error('SequenceEngine createReplyActivity', ['contact' => $contactId, 'error' => $e->getMessage()]);
+            return null;
+        }
     }
 
     /**
@@ -886,10 +950,16 @@ class SequenceEngine
                 return 'skipped';
 
             case 'whatsapp':
-                // Canal ausente no lead: pula o bloco (não finaliza a sequência).
+                // Lead sem telefone: se o telefone foi pedido à Apollo e ainda não
+                // chegou (prospecção automática), espera; senão pula o bloco (não
+                // finaliza a sequência).
                 if (!$this->contactHasChannel($contactId, 'whatsapp')) {
+                    [$phoneDecision, $skipReason] = $testMode
+                        ? [SequencePhoneWaitRules::SKIP, SequencePhoneWaitRules::REASON_NOT_REQUESTED]
+                        : $this->waitForRevealedPhone($participant, $nodeId);
+                    if ($phoneDecision === SequencePhoneWaitRules::WAIT) return 'skipped';
                     $this->advance($participant, $node['next'] ?? null, $nodes);
-                    $this->logExec($participant['id'], $nodeId, $type, 'skipped', 'Lead sem telefone: bloco de WhatsApp pulado.');
+                    $this->logExec($participant['id'], $nodeId, $type, 'skipped', SequencePhoneWaitRules::skipLabel($skipReason));
                     return 'skipped';
                 }
                 // Respeita a janela de horário/dias (bug: WhatsApp saía de madrugada
@@ -1317,6 +1387,11 @@ class SequenceEngine
                 return $msgFail;
             }
 
+            // A conversa do lead passa para a conta que está enviando ANTES do
+            // envio: assim o eco da mensagem e a resposta do lead caem nesta
+            // mesma conversa (e o chat mostra a conta certa).
+            $this->bindContactToInstance((int) $contactId, $instanceId, $jid);
+
             $result = $api->sendText($jid, $msg);
             // A Evolution retorna erro tanto em ['error'=>true] quanto em HTTP >= 400.
             if (is_array($result) && !empty($result['error'])) {
@@ -1345,7 +1420,7 @@ class SequenceEngine
             $this->db->insert('whatsapp_messages', [
                 'instance_id' => $instanceId,
                 'contact_id' => $contactId,
-                'remote_jid' => $isRealJid ? $ctxRow['remote_jid'] : $jid,
+                'remote_jid' => $jid,
                 'message_id' => $result['key']['id'] ?? uniqid('seq_'),
                 'from_me' => 1,
                 'message_type' => 'text',
@@ -1447,7 +1522,11 @@ class SequenceEngine
             $doPhone = $needPhone && !$phonePending;
             if ($doPhone) {
                 $webhookToken = trim((string) Config::get('apollo_webhook_token'));
-                $base = rtrim(baseUrl(''), '/');
+                // URL pública configurada primeiro (o cron pode rodar sem o
+                // endereço real do site); senão a do próprio acesso. Igual ao
+                // reveal manual (CrmController::apolloWebhookUrl).
+                $configuredBase = trim((string) Config::get('app_public_url'));
+                $base = $configuredBase !== '' ? rtrim($configuredBase, '/') : rtrim(baseUrl(''), '/');
                 if ($base !== '' && stripos($base, 'http') === 0) {
                     $params['reveal_phone_number'] = true;
                     $params['webhook_url'] = $base . '/crm/apolloPhoneWebhook' . ($webhookToken !== '' ? '?token=' . rawurlencode($webhookToken) : '');
@@ -1778,9 +1857,9 @@ class SequenceEngine
             if ($em) { $emTs = strtotime($em['replied_at']); $emText = $em['reply_snippet'] ?? null; }
         } catch (\Throwable $e) { /* coluna reply_snippet pode não existir */ }
 
-        if ($waTs === 0 && $emTs === 0) return ['channel' => null, 'text' => null];
-        if ($waTs >= $emTs) return ['channel' => 'whatsapp', 'text' => $waText ? mb_substr($waText, 0, 2000) : null];
-        return ['channel' => 'email', 'text' => $emText ? mb_substr($emText, 0, 2000) : null];
+        if ($waTs === 0 && $emTs === 0) return ['channel' => null, 'text' => null, 'at' => null];
+        if ($waTs >= $emTs) return ['channel' => 'whatsapp', 'text' => $waText ? mb_substr($waText, 0, 2000) : null, 'at' => $waTs];
+        return ['channel' => 'email', 'text' => $emText ? mb_substr($emText, 0, 2000) : null, 'at' => $emTs];
     }
 
     /**
@@ -2172,13 +2251,16 @@ class SequenceEngine
             } catch (\Throwable $e) {}
             if ($checkedExists === false) return 'Número sem WhatsApp.';
 
+            // Mesma regra do doWhatsapp: a conversa fica na conta que envia.
+            $this->bindContactToInstance((int) $contactId, $instanceId, $jid);
+
             $result = $api->sendText($jid, $text);
             if (is_array($result) && !empty($result['error'])) return 'Falha no envio do WhatsApp.';
 
             $this->db->insert('whatsapp_messages', [
                 'instance_id' => $instanceId,
                 'contact_id' => $contactId,
-                'remote_jid' => $isRealJid ? $ctxRow['remote_jid'] : $jid,
+                'remote_jid' => $jid,
                 'message_id' => $result['key']['id'] ?? uniqid('seq_'),
                 'from_me' => 1,
                 'message_type' => 'text',
@@ -2680,6 +2762,55 @@ class SequenceEngine
         return !empty($c['lead_email']); // email (padrão)
     }
 
+    /**
+     * Bloco de WhatsApp com lead sem telefone: o telefone foi pedido à Apollo
+     * (apollo_leads.phone_status = 'pending') e ainda não voltou? Então reagenda
+     * para conferir de novo daqui a pouco, por até 24h (SequencePhoneWaitRules).
+     * Registra no histórico só a primeira espera.
+     * @return array [decisão (wait|skip), desistiu-por-tempo (bool)]
+     */
+    private function waitForRevealedPhone($participant, $nodeId)
+    {
+        $contactId = (int) $participant['contact_id'];
+        $phoneStatus = null;
+        try {
+            $lead = $this->db->fetch("SELECT phone_status FROM apollo_leads WHERE contact_id = ? ORDER BY id DESC LIMIT 1", [$contactId]);
+            $phoneStatus = $lead['phone_status'] ?? null;
+        } catch (\Throwable $e) { /* sem tabela/coluna da Apollo: não espera */ }
+        $pending = $phoneStatus === 'pending';
+
+        // Há quanto tempo este bloco espera (desde o último "Revelar telefone").
+        // Tempo medido no relógio do banco dos dois lados (executed_at x NOW()).
+        $secs = null;
+        try {
+            $w = $this->db->fetch(
+                "SELECT TIMESTAMPDIFF(SECOND, MIN(e.executed_at), NOW()) secs
+                 FROM sequence_executions e
+                 WHERE e.participant_id = ? AND e.node_id = ? AND e.result = 'waiting'
+                   AND e.id > COALESCE((SELECT MAX(r.id) FROM sequence_executions r
+                                        WHERE r.participant_id = ? AND r.node_type = 'reveal_phone'), 0)",
+                [$participant['id'], $nodeId, $participant['id']]
+            );
+            if ($w && $w['secs'] !== null) $secs = max(0, (int) $w['secs']);
+        } catch (\Throwable $e) { /* segue como primeira espera */ }
+
+        $now = time();
+        $since = $secs === null ? null : $now - $secs;
+        $decision = SequencePhoneWaitRules::decide(false, $pending, $since, $now);
+        if ($decision === SequencePhoneWaitRules::WAIT) {
+            $this->reschedule($participant, date('Y-m-d H:i:s', SequencePhoneWaitRules::nextCheckTs($now)));
+            if ($since === null) {
+                $this->logExec($participant['id'], $nodeId, 'whatsapp', 'waiting', SequencePhoneWaitRules::waitLabel());
+            }
+            return [SequencePhoneWaitRules::WAIT, false];
+        }
+        // Por que pulou: esperou 24h; a Apollo respondeu sem telefone; ou o
+        // telefone nunca foi pedido.
+        $reason = $phoneStatus === 'received' ? SequencePhoneWaitRules::REASON_NOT_FOUND
+            : ($pending ? SequencePhoneWaitRules::REASON_TIMEOUT : SequencePhoneWaitRules::REASON_NOT_REQUESTED);
+        return [SequencePhoneWaitRules::SKIP, $reason];
+    }
+
     /** Verifica (com cache) se uma coluna existe em sequence_participants. */
     private function participantHasColumn($column)
     {
@@ -2808,6 +2939,114 @@ class SequenceEngine
         return $allowed > time() ? $allowed : null;
     }
 
+    /**
+     * E-mails das sequências que ainda saem HOJE por uma conta de e-mail
+     * (Caixa de Entrada → "programados até o fim do dia").
+     *
+     * Conta os leads ativos cujo próximo passo de envio é um e-mail marcado até
+     * 23:59 de hoje (seguindo condições/etiquetas/etc. no caminho, como o motor
+     * faria), e limita pela janela de horário e pelo limite diário de cada
+     * sequência (EmailScheduleRules). Sequências sem conta escolhida (ou com a
+     * conta desativada) enviam pela primeira conta ativa, como no envio real.
+     * @return array ['today','later','sequences'=>[...]] (EmailScheduleRules::summarize)
+     */
+    public function scheduledEmailsToday(int $accountId, ?int $nowTs = null): array
+    {
+        $now = $nowTs ?? time();
+        $empty = ['today' => 0, 'later' => 0, 'sequences' => []];
+        try {
+            $first = $this->db->fetch("SELECT id FROM email_accounts WHERE is_active = 1 ORDER BY id ASC LIMIT 1");
+            $isFallback = $first && (int) $first['id'] === $accountId;
+            $hasDays = SchemaInfo::hasColumn('email_sequences', 'days_of_week');
+            $seqs = $this->db->fetchAll(
+                "SELECT s.id, s.name, s.graph, s.daily_limit, s.window_start, s.window_end, s.send_weekends,
+                        s.email_account_id, ea.is_active AS account_active" . ($hasDays ? ', s.days_of_week' : '') . "
+                 FROM email_sequences s
+                 LEFT JOIN email_accounts ea ON ea.id = s.email_account_id
+                 WHERE s.is_active = 1 AND COALESCE(s.channel_type, 'email') <> 'whatsapp'"
+            );
+            $mine = [];
+            foreach ($seqs as $s) {
+                $own = !empty($s['email_account_id']) && (int) $s['email_account_id'] === $accountId && !empty($s['account_active']);
+                $fallback = $isFallback && (empty($s['email_account_id']) || empty($s['account_active']));
+                if ($own || $fallback) $mine[(int) $s['id']] = $s;
+            }
+            if (!$mine) return $empty;
+
+            $ids = array_keys($mine);
+            $ph = implode(',', array_fill(0, count($ids), '?'));
+            $parts = $this->db->fetchAll(
+                "SELECT sp.* FROM sequence_participants sp
+                 JOIN whatsapp_contacts wc ON wc.id = sp.contact_id
+                 WHERE sp.sequence_id IN ($ph) AND sp.status = 'active'
+                   AND sp.next_run_at IS NOT NULL AND sp.next_run_at <= ?
+                   AND wc.lead_email IS NOT NULL AND wc.lead_email <> ''
+                   AND COALESCE(wc.email_bounced, 0) = 0 AND COALESCE(wc.unsubscribed, 0) = 0",
+                array_merge($ids, [date('Y-m-d', $now) . ' 23:59:59'])
+            );
+
+            $pending = [];
+            $graphs = [];
+            foreach ($parts as $p) {
+                $sid = (int) $p['sequence_id'];
+                if (!isset($graphs[$sid])) {
+                    $g = json_decode($mine[$sid]['graph'] ?? '{}', true) ?: [];
+                    $nodes = [];
+                    foreach ($g['nodes'] ?? [] as $n) { if (isset($n['id'])) $nodes[$n['id']] = $n; }
+                    $graphs[$sid] = ['nodes' => $nodes, 'start' => $g['start'] ?? (($g['nodes'][0]['id'] ?? null))];
+                }
+                if ($this->nextStepIsEmail($graphs[$sid]['nodes'], $graphs[$sid]['start'], $p)) {
+                    $pending[$sid] = ($pending[$sid] ?? 0) + 1;
+                }
+            }
+
+            $rows = [];
+            foreach ($pending as $sid => $n) {
+                $s = $mine[$sid];
+                $next = SequenceWindowRules::nextSendTime(
+                    $s['window_start'] ?? '08:00:00', $s['window_end'] ?? '18:00:00',
+                    $s['days_of_week'] ?? null, !empty($s['send_weekends']), $now
+                );
+                $rows[] = [
+                    'id' => $sid, 'name' => $s['name'], 'pending' => $n,
+                    'daily_limit' => (int) $s['daily_limit'], 'sent_today' => $this->sentToday($sid),
+                    'window_open_today' => EmailScheduleRules::windowOpenToday($next, $now),
+                ];
+            }
+            return EmailScheduleRules::summarize($rows);
+        } catch (\Throwable $e) {
+            Logger::error('SequenceEngine scheduledEmailsToday', ['account' => $accountId, 'error' => $e->getMessage()]);
+            return $empty;
+        }
+    }
+
+    /**
+     * O próximo envio do participante é um e-mail? Segue os blocos que o motor
+     * executa na hora (condição, etiqueta, score, mover card, revelar telefone,
+     * WhatsApp, espera de 0) até achar um envio de e-mail ou algo que pare.
+     */
+    private function nextStepIsEmail(array $nodes, $startId, array $participant): bool
+    {
+        $id = $participant['current_node'] ?: $startId;
+        for ($i = 0; $i < 20 && $id && isset($nodes[$id]); $i++) {
+            $n = $nodes[$id];
+            $type = $n['type'] ?? '';
+            if ($type === 'send') return true;
+            if ($type === 'condition') {
+                $yes = $this->evalCondition($n['data']['kind'] ?? 'replied', $participant['contact_id'], $participant);
+                $id = $yes ? ($n['nextYes'] ?? null) : ($n['nextNo'] ?? null);
+                continue;
+            }
+            if (in_array($type, ['tag', 'score', 'move', 'reveal_phone', 'whatsapp'], true)
+                || ($type === 'wait' && $this->waitSeconds($n['data'] ?? []) === 0)) {
+                $id = $n['next'] ?? null;
+                continue;
+            }
+            return false;
+        }
+        return false;
+    }
+
     private function sentToday($sequenceId)
     {
         // E-mails enviados hoje por esta sequência.
@@ -2885,6 +3124,86 @@ class SequenceEngine
         }
         $adm = $this->db->fetch("SELECT id FROM users WHERE role = 'super_admin' AND is_active = 1 ORDER BY id ASC LIMIT 1");
         return $adm['id'] ?? null;
+    }
+
+    /**
+     * Prende a conversa do lead à conta (instância) que vai enviar o WhatsApp
+     * da sequência, com o JID real. Decisão em WhatsappContactBindingRules.
+     *
+     * Sem isso o lead (criado na instância padrão) recebia pela conta escolhida
+     * na sequência, mas o chat mostrava a conversa na conta padrão, a resposta
+     * caía numa conversa nova da outra conta e a sequência não via a resposta.
+     *
+     * Quando já existe, na conta da sequência, uma conversa vazia desse número
+     * (o "eco" criado pelo webhook ao devolver uma mensagem enviada), as
+     * mensagens dela vêm para a conversa do lead e ela fica arquivada, sem
+     * número (nada é apagado).
+     * @return string ação aplicada (WhatsappContactBindingRules::*)
+     */
+    public function bindContactToInstance(int $contactId, int $instanceId, string $jid): string
+    {
+        try {
+            $c = $this->db->fetch("SELECT id, instance_id, remote_jid, is_group FROM whatsapp_contacts WHERE id = ?", [$contactId]);
+            if (!$c || !empty($c['is_group'])) return WhatsappContactBindingRules::KEEP;
+            $other = $this->db->fetch(
+                "SELECT id FROM whatsapp_contacts WHERE instance_id = ? AND remote_jid = ? AND id <> ? LIMIT 1",
+                [$instanceId, $jid, $contactId]
+            );
+            $otherId = $other ? (int) $other['id'] : null;
+            $action = WhatsappContactBindingRules::decide(
+                $c['instance_id'] !== null ? (int) $c['instance_id'] : null, (string) $c['remote_jid'],
+                $instanceId, $jid, $otherId, $otherId ? $this->isShadowContact($otherId) : false
+            );
+
+            if ($action === WhatsappContactBindingRules::MERGE) {
+                $shadow = $this->db->fetch("SELECT unread_count, last_message_at FROM whatsapp_contacts WHERE id = ?", [$otherId]) ?: [];
+                $this->db->query("UPDATE whatsapp_messages SET contact_id = ? WHERE contact_id = ?", [$contactId, $otherId]);
+                $this->db->update('whatsapp_contacts', [
+                    'remote_jid' => WhatsappContactBindingRules::mergedJid($otherId, $jid),
+                    'phone' => null, 'is_archived' => 1, 'unread_count' => 0,
+                ], 'id = ?', [$otherId]);
+                $this->db->query(
+                    "UPDATE whatsapp_contacts SET unread_count = COALESCE(unread_count, 0) + ?,
+                            last_message_at = GREATEST(COALESCE(last_message_at, '1970-01-01'), COALESCE(?, '1970-01-01'))
+                     WHERE id = ?",
+                    [(int) ($shadow['unread_count'] ?? 0), $shadow['last_message_at'] ?? null, $contactId]
+                );
+            }
+            if ($action === WhatsappContactBindingRules::BIND || $action === WhatsappContactBindingRules::MERGE) {
+                $this->db->update('whatsapp_contacts', ['instance_id' => $instanceId, 'remote_jid' => $jid], 'id = ?', [$contactId]);
+                $inst = $this->db->fetch("SELECT display_name, instance_name FROM whatsapp_instances WHERE id = ?", [$instanceId]);
+                $label = $inst ? ($inst['display_name'] ?: $inst['instance_name']) : ('#' . $instanceId);
+                if ((int) $c['instance_id'] !== $instanceId) {
+                    (new LeadTimelineService())->add($contactId, 'note',
+                        'Conversa do WhatsApp passou para a conta da sequência: ' . $label
+                        . ($action === WhatsappContactBindingRules::MERGE ? ' (mensagens que estavam numa conversa separada foram juntadas aqui).' : '.'),
+                        ['channel' => 'whatsapp', 'instance_id' => $instanceId]);
+                }
+            } elseif ($action === WhatsappContactBindingRules::CONFLICT) {
+                Logger::warning('SequenceEngine whatsapp: conversa do lead não movida (outra conversa com o mesmo número na conta da sequência)',
+                    ['contact_id' => $contactId, 'other_contact_id' => $otherId, 'instance_id' => $instanceId]);
+            }
+            return $action;
+        } catch (\Throwable $e) {
+            Logger::error('SequenceEngine bindContactToInstance', ['contact' => $contactId, 'error' => $e->getMessage()]);
+            return WhatsappContactBindingRules::KEEP;
+        }
+    }
+
+    /**
+     * Conversa "eco": só mensagens, sem nada de CRM (e-mail, card, sequência,
+     * etiqueta, reunião, atividade). Pode ser juntada à conversa do lead.
+     */
+    private function isShadowContact(int $id): bool
+    {
+        $c = $this->db->fetch("SELECT is_group, lead_email FROM whatsapp_contacts WHERE id = ?", [$id]);
+        if (!$c || !empty($c['is_group']) || !empty($c['lead_email'])) return false;
+        foreach (['crm_cards', 'sequence_participants', 'whatsapp_contact_labels', 'agenda_meetings', 'email_messages', 'sales_activities', 'apollo_leads'] as $table) {
+            try {
+                if ($this->db->fetch("SELECT 1 FROM {$table} WHERE contact_id = ? LIMIT 1", [$id])) return false;
+            } catch (\Throwable $e) { /* tabela inexistente neste banco */ }
+        }
+        return true;
     }
 
     private function render($text, $contact)

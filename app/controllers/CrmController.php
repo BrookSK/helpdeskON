@@ -1356,12 +1356,8 @@ class CrmController extends Controller
         $stats = $this->boardModel->getDashboardStats();
         $trend = $this->boardModel->getMonthlyTrend(6);
 
-        // Métricas de e-mail (envios, aberturas, respostas, melhor e-mail).
-        // Sempre exibe a seção; se o módulo ainda não foi migrado, mostra zeros.
-        $emailStats = [
-            'sent' => 0, 'opened' => 0, 'clicked' => 0, 'replied' => 0, 'bounced' => 0,
-            'manual' => 0, 'sequence' => 0, 'open_rate' => 0, 'click_rate' => 0, 'reply_rate' => 0, 'top_email' => null,
-        ];
+        // Métricas de e-mail: relatório do período (EmailReport) + série de 6 meses.
+        // Sempre exibe a seção; se o módulo ainda não foi migrado, mostra o aviso.
         $emailTrend = [];
 
         // Detecta a existência da tabela de forma independente (não depende da query)
@@ -1374,12 +1370,15 @@ class CrmController extends Controller
         } catch (\Throwable $e) { $emailModuleReady = false; }
 
         $abResults = [];
+        // Relatório de e-mails do período (por dia, por etapa, por e-mail, por campanha).
+        $period = EmailReportRules::period($_GET, time());
+        $emailReport = null;
         if ($emailModuleReady) {
             try {
                 $seqModel = new EmailSequence();
-                $emailStats = $seqModel->emailDashboard();
                 $emailTrend = $seqModel->emailMonthlyTrend(6);
                 $abResults = $seqModel->abResults();
+                $emailReport = (new EmailReport())->build($period['start'], $period['end']);
             } catch (\Throwable $e) {
                 // Tabela existe mas a query falhou: loga e mantém zeros (não escondemos a seção)
                 Logger::error('emailDashboard falhou', ['error' => $e->getMessage()]);
@@ -1388,8 +1387,9 @@ class CrmController extends Controller
 
         $this->view('crm/dashboard', [
             'user' => $user, 'stats' => $stats, 'trend' => $trend,
-            'emailStats' => $emailStats, 'emailTrend' => $emailTrend,
+            'emailTrend' => $emailTrend,
             'emailModuleReady' => $emailModuleReady, 'abResults' => $abResults,
+            'period' => $period, 'emailReport' => $emailReport,
         ]);
     }
 

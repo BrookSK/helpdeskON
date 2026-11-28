@@ -1024,6 +1024,8 @@ function saveSeq() {
     fd.append('send_weekends', document.getElementById('seq-weekends').checked ? 1 : 0);
     const gapMin = document.getElementById('seq-gap-min'), gapMax = document.getElementById('seq-gap-max');
     if (gapMin && gapMax) { fd.append('wa_gap_min_minutes', gapMin.value); fd.append('wa_gap_max_minutes', gapMax.value); }
+    const replyAct = document.getElementById('seq-reply-activity');
+    if (replyAct) fd.append('reply_creates_activity', replyAct.checked ? 1 : 0);
     fd.append('is_active', document.getElementById('seq-active').checked ? 1 : 0);
     fd.append('graph', JSON.stringify(buildGraph()));
     fetch(BASE + 'sequences/save', { method:'POST', body:fd, headers:{'X-Requested-With':'XMLHttpRequest'} })

@@ -107,6 +107,13 @@
                         </div>
                         <small class="text-muted d-block" id="seq-gap-hint"></small>
                     </div>
+                    <?php $replyActivity = !$sequence || !array_key_exists('reply_creates_activity', $sequence) || !empty($sequence['reply_creates_activity']); ?>
+                    <div class="col-12" id="seq-reply-activity-wrap">
+                        <div class="form-check form-switch mb-0">
+                            <input class="form-check-input" type="checkbox" id="seq-reply-activity" <?= $replyActivity ? 'checked' : '' ?>>
+                            <label class="form-check-label small" for="seq-reply-activity"><i class="bi bi-reply text-primary"></i> Quando o lead responder (e-mail ou WhatsApp), criar a atividade <strong>Responder o cliente</strong> em Atividades do dia</label>
+                        </div>
+                    </div>
                 </div>
             </div>
             <small class="text-muted d-block mt-1" style="font-size:0.7rem;">Clique num bloco acima para adicioná-lo. Arraste no quadro para posicionar. Selecione um bloco para editar as propriedades.</small>

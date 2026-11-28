@@ -1,0 +1,127 @@
+import { test, expect, Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+
+/**
+ * E2E: pedido da Evelyn para o Dashboard CRM — números reais de e-mail.
+ * Período escolhido, totais (enviados, abertos, clicados, respondidos,
+ * inválidos, leads adicionados), dia a dia, por etapa (E-mail 1, follow-ups),
+ * por e-mail (agrupado pelo bloco, mesmo com o nome do lead no assunto) e por
+ * campanha, com os destaques.
+ */
+
+const PHP = process.env.PHP_BIN
+  || (existsSync('C:\\php\\php.exe') ? 'C:\\php\\php.exe' : 'C:\\wamp64\\bin\\php\\php8.5.0\\php.exe');
+const ROOT = path.resolve(__dirname, '..');
+const FIXTURE = 'tests-e2e/email-report-fixture.php';
+
+type Fixture = { u: string; d1: string; d2: string; sequenceId: number; campaignId: number; admin: { id: number; email: string; password: string } };
+function php(args: string[]): string {
+  return execFileSync(PHP, [FIXTURE, ...args], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+}
+
+let fx: Fixture;
+test.describe.configure({ mode: 'serial' });
+test.beforeAll(() => { fx = JSON.parse(php(['setup'])); });
+test.afterAll(() => { if (fx) php(['teardown', JSON.stringify(fx)]); });
+
+async function login(page: Page) {
+  await page.goto('/login');
+  await page.locator('input[name="email"]').fill(fx.admin.email);
+  await page.locator('input[name="password"]').fill(fx.admin.password);
+  await Promise.all([page.waitForURL(/dashboard/), page.locator('button[type="submit"]').click()]);
+}
+
+const reportUrl = () => `/crm/dashboard?period=custom&start=${fx.d1}&end=${fx.d2}`;
+const metric = (page: Page, key: string) => page.locator(`#email-totals [data-metric="${key}"]`);
+
+test.describe('desktop', () => {
+  test.use({ viewport: { width: 1366, height: 900 } });
+
+  test('totais, dia a dia, etapas, e-mails e campanhas com os números do período', async ({ page }, testInfo) => {
+    await login(page);
+    await page.goto(reportUrl());
+    const rep = page.locator('#email-report');
+    await expect(rep).toContainText('10/04/2031 a 11/04/2031');
+
+    // 6 E-mail 1 + 5 follow-ups
+    await expect(metric(page, 'sent')).toHaveText('11');
+    await expect(page.locator('#email-totals')).toContainText('6 1º contato · 5 follow-ups');
+    await expect(metric(page, 'opened')).toHaveText('9');
+    await expect(page.locator('#email-totals')).toContainText('81,8% de abertura');
+    await expect(metric(page, 'replied')).toHaveText('2');
+    await expect(metric(page, 'invalid')).toHaveText('1');
+    await expect(metric(page, 'leads_new')).toHaveText('6');
+
+    // Dia a dia (mais recente primeiro)
+    const d2 = page.locator(`#email-daily tr[data-day="${fx.d2}"]`);
+    const d1 = page.locator(`#email-daily tr[data-day="${fx.d1}"]`);
+    await expect(d2.locator('[data-col="sent"]')).toHaveText('5');
+    await expect(d2.locator('[data-col="opened"]')).toContainText('5 (100%)');
+    await expect(d1.locator('[data-col="sent"]')).toHaveText('6');
+    await expect(d1.locator('[data-col="replied"]')).toContainText('1');
+    await expect(d1.locator('[data-col="invalid"]')).toHaveText('1');
+    await expect(d1.locator('[data-col="leads_new"]')).toHaveText('6');
+    await expect(page.locator('#email-daily tbody tr').first()).toHaveAttribute('data-day', fx.d2);
+
+    // Por etapa
+    await expect(page.locator('#email-steps tr[data-step="1"]')).toContainText('E-mail 1 (primeiro contato)');
+    await expect(page.locator('#email-steps tr[data-step="1"]')).toContainText('6');
+    await expect(page.locator('#email-steps tr[data-step="2"]')).toContainText('E-mail 2 (1º follow-up)');
+    await expect(page.locator('#email-steps tr[data-step="2"]')).toContainText('1 (20%)');
+
+    // Por e-mail: 6 assuntos com nomes diferentes = um e-mail só
+    const e1 = page.locator(`#email-ranking tr[data-email="s${fx.sequenceId}|e1|"]`);
+    await expect(e1).toContainText(`Apresentação ${fx.u} · {{primeiro_nome}}`);
+    await expect(e1.locator('td').nth(2)).toHaveText('6');
+    const e2 = page.locator(`#email-ranking tr[data-email="s${fx.sequenceId}|e2|"]`);
+    await expect(e2).toContainText('mais aberto');
+    await expect(page.locator('[data-leader="most_opened"]')).toContainText(`Retomando ${fx.u}`);
+    await expect(page.locator('[data-leader="most_opened"]')).toContainText('100% abriram');
+
+    // Por campanha
+    const camp = page.locator(`#email-campaigns tr[data-campaign="${fx.campaignId}"]`);
+    await expect(camp).toContainText(`E2E Campanha Relatório ${fx.u}`);
+    await expect(camp.locator('td').nth(1)).toHaveText('6');
+    await expect(camp.locator('td').nth(2)).toHaveText('11');
+    await expect(camp).toContainText('2 de 6');
+    await expect(page.locator('[data-leader="best_campaign"]')).toContainText(`E2E Campanha Relatório ${fx.u}`);
+    await page.screenshot({ path: testInfo.outputPath('relatorio-emails.png'), fullPage: true });
+  });
+
+  test('trocar o período pelos botões e pelas datas', async ({ page }) => {
+    await login(page);
+    await page.goto(reportUrl());
+    await page.locator('#email-period-form a[data-period="today"]').click();
+    await expect(page).toHaveURL(/period=today/);
+    await expect(page.locator('#email-period-form a[data-period="today"]')).toHaveClass(/active/);
+    await expect(page.locator('#email-daily tbody tr')).toHaveCount(1);
+
+    await page.locator('#email-period-form input[name="start"]').fill(fx.d2);
+    await page.locator('#email-period-form input[name="end"]').fill(fx.d2);
+    await Promise.all([page.waitForURL(/period=custom/), page.locator('#email-period-form button[type="submit"]').click()]);
+    await expect(metric(page, 'sent')).toHaveText('5');
+    await expect(page.locator('#email-daily tbody tr')).toHaveCount(1);
+  });
+});
+
+for (const width of [390, 320]) {
+  test.describe(`celular ${width}px`, () => {
+    test.use({ viewport: { width, height: 800 }, isMobile: true, hasTouch: true });
+
+    test('relatório cabe na tela (tabelas rolam por dentro)', async ({ page }, testInfo) => {
+      await login(page);
+      await page.goto(reportUrl());
+      await expect(metric(page, 'sent')).toHaveText('11');
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow).toBeLessThanOrEqual(1);
+      for (const id of ['email-totals', 'email-daily', 'email-campaigns', 'email-ranking']) {
+        const box = await page.locator(`#${id}`).evaluate(el => (el.closest('.table-responsive') || el).getBoundingClientRect().right);
+        expect(box).toBeLessThanOrEqual(width + 1);
+      }
+      await page.locator('#email-report').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: testInfo.outputPath(`relatorio-emails-${width}.png`), fullPage: true });
+    });
+  });
+}

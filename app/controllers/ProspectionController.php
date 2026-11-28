@@ -435,7 +435,11 @@ class ProspectionController extends Controller
 
         $totalPages = ceil($total / $perPage);
 
+        // E-mails das sequências que ainda saem hoje por esta conta.
+        $scheduled = $activeAccount ? (new SequenceEngine())->scheduledEmailsToday((int) $activeAccount['id']) : null;
+
         $this->view('prospection/inbox', [
+            'scheduled' => $scheduled,
             'user' => $user,
             'accounts' => $imapAccounts,
             'selectedAccountId' => $selectedAccountId,
