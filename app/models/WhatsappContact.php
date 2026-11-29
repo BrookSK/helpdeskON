@@ -479,12 +479,25 @@ class WhatsappContact
                 // remetente de alguma mensagem dela (whatsapp_messages.sent_by).
                 // Isso permite que mais de uma pessoa opere a mesma instância e
                 // cada uma enxergue as conversas que efetivamente disparou.
+                // Captação: também vê os leads que ele mesmo inscreveu em sequência,
+                // mesmo que a conversa nasça sem dono (ex.: criada pela conta de envio).
                 $sql .= " AND (c.assigned_to = ?
                                OR EXISTS (SELECT 1 FROM whatsapp_messages wm
-                                          WHERE wm.contact_id = c.id AND wm.sent_by = ?))";
+                                          WHERE wm.contact_id = c.id AND wm.sent_by = ?)
+                               OR EXISTS (SELECT 1 FROM sequence_participants sp
+                                          WHERE sp.contact_id = c.id AND sp.added_by = ?))";
+                $params[] = $filters['assigned_to'];
                 $params[] = $filters['assigned_to'];
                 $params[] = $filters['assigned_to'];
             }
+        }
+
+        // Filtro por resposta do lead: quem respondeu x quem ainda não
+        if (!empty($filters['reply'])) {
+            $inbound = "EXISTS (SELECT 1 FROM whatsapp_messages wr WHERE wr.contact_id = c.id AND wr.from_me = 0)";
+            if ($filters['reply'] === 'replied') $sql .= " AND {$inbound}";
+            elseif ($filters['reply'] === 'no_reply') $sql .= " AND NOT {$inbound}";
+            elseif ($filters['reply'] === 'awaiting_us') $sql .= " AND lm.from_me = 0";
         }
 
         // Filtro por etiqueta

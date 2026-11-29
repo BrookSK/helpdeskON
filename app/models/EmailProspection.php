@@ -203,10 +203,7 @@ class EmailProspection
     public static function withLayout($htmlBody)
     {
         $logo = '';
-        try {
-            $path = (string) Config::get('app_logo');
-            if ($path !== '') $logo = (stripos($path, 'http') === 0) ? $path : baseUrl($path);
-        } catch (\Throwable $e) { $logo = ''; }
+        try { $logo = Brand::current()->logoUrl(); } catch (\Throwable $e) { $logo = ''; }
         return EmailHtmlRules::wrapLayout((string) $htmlBody, ['logo_url' => $logo]);
     }
 

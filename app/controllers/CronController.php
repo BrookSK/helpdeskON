@@ -714,6 +714,13 @@ class CronController extends Controller
 
         $sent = 0;
         foreach ($rows as $m) {
+            // Reserva o lembrete antes de enviar: duas execuções simultâneas do cron
+            // liam a mesma reunião e mandavam o lembrete em duplicidade.
+            try {
+                $claimed = $db->update('agenda_meetings', ['reminder_sent_at' => date('Y-m-d H:i:s')], 'id = ? AND reminder_sent_at IS NULL', [$m['id']]);
+            } catch (\Throwable $e) { $claimed = 0; }
+            if (!$claimed) continue;
+
             $name = $m['crm_name'] ?: ($m['client_name'] ?: 'Cliente');
             $email = $m['crm_email'] ?: ($m['client_email'] ?? null);
             $phone = $m['crm_phone'] ?: ($m['client_phone'] ?? null);
@@ -739,8 +746,6 @@ class CronController extends Controller
                 $waO = "⏰ *Lembrete de reunião*\n\nCom {$name}\n*Data:* {$whenFmt}\n" . ($meetLink ? "*Meet:* {$meetLink}" : "");
                 try { WhatsappNotifier::sendToPhone($m['owner_phone'], $waO, $m['owner_name'] ?? ''); } catch (\Throwable $e) {}
             }
-
-            try { $db->update('agenda_meetings', ['reminder_sent_at' => date('Y-m-d H:i:s')], 'id = ?', [$m['id']]); } catch (\Throwable $e) {}
         }
         return $sent;
     }
@@ -782,6 +787,13 @@ class CronController extends Controller
 
         $sent = 0;
         foreach ($rows as $m) {
+            // Reserva o lembrete antes de enviar: duas execuções simultâneas do cron
+            // liam a mesma reunião e mandavam o lembrete em duplicidade.
+            try {
+                $claimed = $db->update('agenda_meetings', ['reminder_sent_at' => date('Y-m-d H:i:s')], 'id = ? AND reminder_sent_at IS NULL', [$m['id']]);
+            } catch (\Throwable $e) { $claimed = 0; }
+            if (!$claimed) continue;
+
             $name = $m['crm_name'] ?: ($m['client_name'] ?: 'Cliente');
             $email = $m['crm_email'] ?: ($m['client_email'] ?? null);
             $phone = $m['crm_phone'] ?: ($m['client_phone'] ?? null);
@@ -847,8 +859,6 @@ class CronController extends Controller
                     try { if (WhatsappNotifier::sendToPhone($p['phone'], $waP, $p['name'])) $sent++; } catch (\Throwable $e) {}
                 }
             }
-
-            try { $db->update('agenda_meetings', ['reminder_sent_at' => date('Y-m-d H:i:s')], 'id = ?', [$m['id']]); } catch (\Throwable $e) {}
         }
         return $sent;
     }

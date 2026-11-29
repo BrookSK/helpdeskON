@@ -24,9 +24,16 @@ class SettingsController extends Controller
         } catch (\Throwable $e) { $apiKeysByCompany = []; }
         $companies = (new Company())->getAll();
 
+        // Contas de e-mail ativas (escolha da conta comercial padrão, seção Marca)
+        $brandAccounts = [];
+        try {
+            $brandAccounts = Database::getInstance()->fetchAll("SELECT id, email, display_name FROM email_accounts WHERE is_active = 1 ORDER BY id ASC");
+        } catch (\Throwable $e) { $brandAccounts = []; }
+
         $this->view('admin/settings', [
             'user' => $user,
             'settings' => $settings,
+            'brandAccounts' => $brandAccounts,
             'whatsappGroups' => $whatsappGroups,
             'dbInfo' => $dbInfo,
             'emailSignatures' => $emailSignatures,
@@ -129,6 +136,15 @@ class SettingsController extends Controller
             // Nvoip webphone (WSS) — config global (ramal/senha SIP são por usuário)
             'nvoip_ws_server', 'nvoip_sip_domain', 'nvoip_ice_servers', 'nvoip_dial_format',
         ];
+
+        // Marca (e-mails, assinatura, propostas): valida e salva; vazio = padrão ON.
+        if (isset($_POST['brand_form'])) {
+            $ids = [];
+            try { $ids = array_column(Database::getInstance()->fetchAll("SELECT id FROM email_accounts WHERE is_active = 1"), 'id'); } catch (\Throwable $e) {}
+            $norm = Brand::normalizeInput($_POST, $ids);
+            foreach ($norm['values'] as $k => $v) Config::set($k, $v);
+            $brandErrors = $norm['errors'];
+        }
 
         foreach ($fields as $field) {
             if (isset($_POST[$field])) {
@@ -236,7 +252,7 @@ class SettingsController extends Controller
         $this->saveApiCallbacksFromForm();
 
         Config::reload();
-        flash('success', 'Configurações salvas com sucesso!');
+        if (!empty($brandErrors)) flash('error', implode(' ', $brandErrors)); else flash('success', 'Configurações salvas com sucesso!');
         $this->redirect('settings');
     }
 

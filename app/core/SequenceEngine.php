@@ -642,6 +642,15 @@ class SequenceEngine
      */
     public function processDue($maxBatch = 200, $sequenceId = null, $manualForce = false, &$details = null)
     {
+        // Uma passada por vez: cron de sequências, cron de prospecção e "Processar agora"
+        // liam os mesmos participantes devidos e enviavam o mesmo e-mail em duplicidade.
+        // A trava solta sozinha ao sair da função (destrutor).
+        $lock = null;
+        try {
+            $lock = CronLock::tryAcquire('sequence-engine');
+            if ($lock === null) return ['processed' => 0, 'sent' => 0, 'finished' => 0, 'skipped' => 0, 'errors' => 0, 'busy' => 1];
+        } catch (\Throwable $e) { /* sem trava (pasta sem escrita): segue como antes */ }
+
         // Antes de processar, detecta respostas do lead (WhatsApp/e-mail) para os
         // participantes ativos. O webhook do WhatsApp já dispara em tempo real, mas
         // esta varredura garante a triagem mesmo se o webhook falhar ou se a
@@ -3079,14 +3088,14 @@ class SequenceEngine
 
     private function resolveAccount($accountId)
     {
-        $am = new EmailAccount();
-        if ($accountId) {
-            $acc = $am->findById($accountId);
-            if ($acc && $acc['is_active']) return $acc;
-        }
-        // primeira conta ativa
-        $all = Database::getInstance()->fetch("SELECT * FROM email_accounts WHERE is_active = 1 ORDER BY id ASC LIMIT 1");
-        return $all ?: null;
+        $active = Database::getInstance()->fetchAll("SELECT id, email FROM email_accounts WHERE is_active = 1 ORDER BY id ASC") ?: [];
+        // Sem conta na sequência (ou conta inativa): conta comercial padrão da marca e,
+        // depois, uma conta do domínio da marca — não "a primeira por id".
+        $brand = Brand::current();
+        $id = EmailSenderRules::pickAccountId($accountId ? (int) $accountId : null, $brand->commercialAccountId(), $active, $brand->domain());
+        if (!$id) return null;
+        $acc = (new EmailAccount())->findById($id);
+        return ($acc && $acc['is_active']) ? $acc : null;
     }
 
     /**

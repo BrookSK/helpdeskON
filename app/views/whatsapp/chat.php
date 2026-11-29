@@ -72,6 +72,14 @@
                         <option value="novo">Novo</option>
                     </select>
                 </div>
+                <div class="d-flex gap-1 mt-1">
+                    <select class="form-select form-select-sm" id="filter-reply" style="font-size:0.72rem;" onchange="loadContacts()">
+                        <option value="">Resposta: todos</option>
+                        <option value="replied">Lead respondeu</option>
+                        <option value="awaiting_us">Lead respondeu — falta eu responder</option>
+                        <option value="no_reply">Sem resposta do lead</option>
+                    </select>
+                </div>
                 <?php if (count($instances ?? []) > 1): ?>
                 <div class="d-flex gap-1 mt-1">
                     <select class="form-select form-select-sm" id="filter-instance" style="font-size:0.72rem;" onchange="loadContacts()">
@@ -1326,6 +1334,8 @@ function loadContacts(silent = false) {
     if (assigned) url += '&assigned_to=' + encodeURIComponent(assigned);
     if (label) url += '&label_id=' + encodeURIComponent(label);
     if (status) url += '&service_status=' + encodeURIComponent(status);
+    const replyEl = document.getElementById('filter-reply');
+    if (replyEl && replyEl.value) url += '&reply=' + encodeURIComponent(replyEl.value);
     if (instance && instance !== 'all') url += '&instance_id=' + encodeURIComponent(instance);
 
     fetch(url, { headers: {'X-Requested-With': 'XMLHttpRequest'} })

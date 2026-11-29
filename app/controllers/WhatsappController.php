@@ -180,6 +180,7 @@ class WhatsappController extends Controller
         }
 
         if (!empty($_GET['label_id'])) $filters['label_id'] = $_GET['label_id'];
+        if (in_array($_GET['reply'] ?? '', ['replied', 'no_reply', 'awaiting_us'], true)) $filters['reply'] = $_GET['reply'];
         if (!empty($_GET['search'])) $filters['search'] = $_GET['search'];
         if (!empty($_GET['service_status'])) {
             $filters['service_status'] = $_GET['service_status'];
@@ -202,12 +203,12 @@ class WhatsappController extends Controller
             $contacts = $this->contactModel->getAll($instanceFilter, $filters, 'contacts');
             // Grupos não são filtrados por assigned_to (não possuem dono individual)
             $groupFilters = $filters;
-            unset($groupFilters['assigned_to']);
+            unset($groupFilters['assigned_to'], $groupFilters['reply']);
             $groups = $this->contactModel->getAll($instanceFilter, $groupFilters, 'groups');
             $this->json(['contacts' => $contacts, 'groups' => $groups]);
         } else if ($type === 'groups') {
             $groupFilters = $filters;
-            unset($groupFilters['assigned_to']);
+            unset($groupFilters['assigned_to'], $groupFilters['reply']);
             $results = $this->contactModel->getAll($instanceFilter, $groupFilters, $type);
             $this->json($results);
         } else {

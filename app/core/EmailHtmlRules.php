@@ -130,13 +130,14 @@ class EmailHtmlRules
         $esc = fn($v) => htmlspecialchars((string) $v, ENT_QUOTES, 'UTF-8');
         $font = self::FONT;
         $logo = trim((string) ($opts['logo_url'] ?? ''));
-        $footer = trim((string) ($opts['footer'] ?? ('ON Solutions Brasil © ' . date('Y'))));
+        $brand = Brand::current();
+        $footer = trim((string) ($opts['footer'] ?? $brand->footerText()));
         $pre = trim((string) ($opts['preheader'] ?? ''));
 
         $header = $logo !== ''
-            ? '<img src="' . $esc($logo) . '" alt="ON Solutions Brasil" style="max-height:56px;max-width:200px;border:0;display:inline-block;">'
-            : '<span style="font-family:' . $font . ';color:#00BFA6;font-weight:700;font-size:22px;">ON</span>'
-              . '<span style="font-family:' . $font . ';font-weight:600;font-size:18px;color:#000;"> SOLUTIONS</span>';
+            ? '<img src="' . $esc($logo) . '" alt="' . $esc($brand->name()) . '" style="max-height:56px;max-width:200px;border:0;display:inline-block;">'
+            : '<span style="font-family:' . $font . ';color:#00BFA6;font-weight:700;font-size:22px;">' . $esc($brand->wordmark()[0]) . '</span>'
+              . '<span style="font-family:' . $font . ';font-weight:600;font-size:18px;color:#000;"> ' . $esc($brand->wordmark()[1]) . '</span>';
 
         return '<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8">'
             . '<meta name="viewport" content="width=device-width,initial-scale=1">'

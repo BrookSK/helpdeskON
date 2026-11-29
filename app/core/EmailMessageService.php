@@ -43,6 +43,9 @@ class EmailMessageService
      */
     public static function signatureForSender($fromEmail, $userName = null)
     {
+        // Modo padrão: assinatura sempre da marca (ON), qualquer que seja a conta que envia.
+        if (Brand::current()->signatureMode() === Brand::SIGNATURE_BRAND) return self::signatureHtml($userName);
+
         $sig = null;
         try {
             $email = trim((string)$fromEmail);
@@ -93,14 +96,15 @@ class EmailMessageService
 
     public static function signatureHtml($userName = null)
     {
-        $name = htmlspecialchars((string) ($userName ?? ''), ENT_QUOTES, 'UTF-8');
+        $brand = Brand::current();
+        $h = fn($v) => htmlspecialchars((string) $v, ENT_QUOTES, 'UTF-8');
+        $name = $h($userName ?? '');
 
         $logoHtml = '';
         try {
-            $logoPath = Config::get('app_logo');
-            if (!empty($logoPath)) {
-                $logoUrl = baseUrl($logoPath);
-                $logoHtml = '<img src="' . htmlspecialchars($logoUrl, ENT_QUOTES, 'UTF-8') . '" alt="ON Solutions Brasil" style="max-height:56px;margin-bottom:8px;">';
+            $logoUrl = $brand->logoUrl();
+            if ($logoUrl !== '') {
+                $logoHtml = '<img src="' . $h($logoUrl) . '" alt="' . $h($brand->name()) . '" style="max-height:56px;margin-bottom:8px;">';
             }
         } catch (\Throwable $e) { $logoHtml = ''; }
 
@@ -112,15 +116,15 @@ class EmailMessageService
 <div data-onsolu-signature="1" style="margin-top:28px;padding-top:16px;border-top:1px solid #e5e7eb;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#333;line-height:1.5;">
     ' . $logoHtml . '
     ' . $nameBlock . '
-    <div style="margin-top:6px;">Atenciosamente,<br><strong>Equipe ON Solutions Brasil</strong></div>
-    <div style="color:#666;margin-top:2px;">Tecnologia • Desenvolvimento • Automação</div>
+    <div style="margin-top:6px;">Atenciosamente,<br><strong>Equipe ' . $h($brand->name()) . '</strong></div>
+    <div style="color:#666;margin-top:2px;">' . $h($brand->specialties()) . '</div>
     <div style="margin-top:8px;">
-        📧 <a href="mailto:contato@onsolutionsbrasil.com.br" style="color:#00997D;text-decoration:none;">contato@onsolutionsbrasil.com.br</a><br>
-        🌐 <a href="https://www.onsolutionsbrasil.com.br" style="color:#00997D;text-decoration:none;">www.onsolutionsbrasil.com.br</a>
+        📧 <a href="mailto:' . $h($brand->contactEmail()) . '" style="color:#00997D;text-decoration:none;">' . $h($brand->contactEmail()) . '</a><br>
+        🌐 <a href="' . $h($brand->siteUrl()) . '" style="color:#00997D;text-decoration:none;">' . $h($brand->site()) . '</a>
     </div>
     <div style="margin-top:8px;color:#888;font-size:12px;">
-        <strong>ON Solutions Brasil</strong><br>
-        Soluções inteligentes para transformar processos e negócios.
+        <strong>' . $h($brand->name()) . '</strong><br>
+        ' . $h($brand->tagline()) . '
     </div>
 </div>';
     }

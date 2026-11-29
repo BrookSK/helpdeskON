@@ -189,6 +189,43 @@
             </div>
         </div>
 
+        <!-- Marca: fonte única de nome/assinatura/layout dos e-mails comerciais. Padrão: ON. -->
+        <div class="card mb-4">
+            <div class="card-header bg-white"><h6 class="mb-0" style="font-size:0.9rem"><i class="bi bi-patch-check"></i> Marca (e-mails, propostas, assinatura)</h6></div>
+            <div class="card-body">
+                <input type="hidden" name="brand_form" value="1">
+                <p class="text-muted small mb-3">Tudo o que sai em nome da empresa (assinatura, cabeçalho e rodapé dos e-mails) usa estes dados. Campo vazio = padrão <strong>ON Solutions Brasil</strong>.</p>
+                <?php $bn = Brand::current(); ?>
+                <div class="row g-3">
+                    <div class="col-sm-6"><label class="form-label fw-medium small">Nome da marca</label>
+                        <input type="text" name="brand_name" class="form-control form-control-sm" maxlength="120" placeholder="<?= escape(Brand::DEFAULT_NAME) ?>" value="<?= escape($settings['brand_name'] ?? '') ?>"></div>
+                    <div class="col-sm-6"><label class="form-label fw-medium small">Site</label>
+                        <input type="text" name="brand_site" class="form-control form-control-sm" placeholder="<?= escape(Brand::DEFAULT_SITE) ?>" value="<?= escape($settings['brand_site'] ?? '') ?>"></div>
+                    <div class="col-sm-6"><label class="form-label fw-medium small">Domínio dos e-mails da marca</label>
+                        <input type="text" name="brand_domain" class="form-control form-control-sm" placeholder="<?= escape(Brand::DEFAULT_DOMAIN) ?>" value="<?= escape($settings['brand_domain'] ?? '') ?>"></div>
+                    <div class="col-sm-6"><label class="form-label fw-medium small">E-mail de contato</label>
+                        <input type="email" name="brand_contact_email" class="form-control form-control-sm" placeholder="<?= escape(Brand::DEFAULT_CONTACT_EMAIL) ?>" value="<?= escape($settings['brand_contact_email'] ?? '') ?>"></div>
+                    <div class="col-sm-6"><label class="form-label fw-medium small">Especialidades</label>
+                        <input type="text" name="brand_specialties" class="form-control form-control-sm" maxlength="200" placeholder="<?= escape(Brand::DEFAULT_SPECIALTIES) ?>" value="<?= escape($settings['brand_specialties'] ?? '') ?>"></div>
+                    <div class="col-sm-6"><label class="form-label fw-medium small">Frase da marca</label>
+                        <input type="text" name="brand_tagline" class="form-control form-control-sm" maxlength="200" placeholder="<?= escape(Brand::DEFAULT_TAGLINE) ?>" value="<?= escape($settings['brand_tagline'] ?? '') ?>"></div>
+                    <div class="col-sm-6"><label class="form-label fw-medium small">Conta de e-mail comercial padrão</label>
+                        <select name="commercial_email_account_id" class="form-select form-select-sm">
+                            <option value="">Automática (conta do domínio da marca)</option>
+                            <?php foreach (($brandAccounts ?? []) as $ba): ?>
+                            <option value="<?= (int)$ba['id'] ?>" <?= (int)($settings['commercial_email_account_id'] ?? 0) === (int)$ba['id'] ? 'selected' : '' ?>><?= escape($ba['email']) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                        <div class="form-text">Usada nas sequências sem conta definida. Evita sair em nome de outra empresa.</div></div>
+                    <div class="col-sm-6"><label class="form-label fw-medium small">Assinatura dos e-mails</label>
+                        <select name="email_signature_mode" class="form-select form-select-sm">
+                            <option value="brand" <?= $bn->signatureMode() === 'brand' ? 'selected' : '' ?>>Sempre da marca (padrão)</option>
+                            <option value="domain" <?= $bn->signatureMode() === 'domain' ? 'selected' : '' ?>>Pelo domínio de quem envia</option>
+                        </select></div>
+                </div>
+            </div>
+        </div>
+
         <!-- Assinatura de e-mail por domínio (salva via AJAX, fora do submit principal) -->
         <div class="card mb-4">
             <div class="card-header bg-white"><h6 class="mb-0" style="font-size:0.9rem"><i class="bi bi-pen"></i> Assinatura de e-mail (por domínio)</h6></div>
