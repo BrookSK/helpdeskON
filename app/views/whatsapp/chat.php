@@ -208,6 +208,14 @@
                 </button>
                 <input type="file" id="media-input" style="display:none;" onchange="stageMediaFile()">
                 <textarea class="form-control form-control-sm" id="message-input" placeholder="Digite uma mensagem..." rows="1"></textarea>
+                <div id="voice-recorder-bar" class="wpp-voice-bar" style="display:none;">
+                    <button class="btn btn-sm btn-outline-danger" onclick="cancelVoiceRecording()" title="Descartar"><i class="bi bi-trash"></i></button>
+                    <span class="wpp-voice-dot"></span>
+                    <span id="voice-timer">0:00</span>
+                    <span class="text-muted small">Gravando...</span>
+                    <button class="btn btn-sm btn-success ms-auto" onclick="sendVoiceRecording()" title="Enviar áudio"><i class="bi bi-send"></i></button>
+                </div>
+                <button class="btn btn-sm btn-outline-secondary" id="btn-mic" onclick="startVoiceRecording()" title="Gravar áudio"><i class="bi bi-mic-fill"></i></button>
                 <button class="btn btn-sm btn-success" id="btn-send" onclick="handleSend()"><i class="bi bi-send"></i></button>
             </div>
         </div>
@@ -639,6 +647,9 @@ body { overflow: hidden !important; margin: 0; padding: 0; }
 .wpp-chat-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .wpp-chat-header { padding: 10px 16px; background: #fff; border-bottom: 1px solid #e9ecef; display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; }
 .wpp-messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 4px; min-height: 0; }
+.wpp-voice-bar { flex: 1; display: flex; align-items: center; gap: 10px; padding: 4px 8px; background: #f8f9fa; border-radius: 20px; }
+.wpp-voice-dot { width: 10px; height: 10px; border-radius: 50%; background: #dc3545; animation: wppVoicePulse 1s infinite; }
+@keyframes wppVoicePulse { 50% { opacity: .25; } }
 .wpp-input-area { padding: 10px 16px; background: #fff; border-top: 1px solid #e9ecef; display: flex; gap: 8px; align-items: flex-end; flex-shrink: 0; }
 .wpp-input-area textarea {
     resize: none;
@@ -2478,7 +2489,9 @@ function sendQuickReplyWithAttachment(q) {
     const tempId = 'uploading-' + Date.now();
     const area = document.getElementById('messages-area');
     let inner = '';
-    if (isImg) {
+    if (['ogg','webm','m4a','mp3','wav','aac','oga','opus'].includes(ext)) {
+        inner = `<div class="text-muted" style="font-size:0.85rem;"><i class="bi bi-mic-fill"></i> Mensagem de voz <span class="spinner-border spinner-border-sm ms-1"></span></div>`;
+    } else if (isImg) {
         inner = `<div class="wpp-msg-media" style="position:relative;">
             <img src="${q.attachment_url}" style="opacity:0.6;">
             <div class="wpp-upload-spinner"><span class="spinner-border text-light"></span></div>
@@ -2862,6 +2875,80 @@ function sendMessage() {
     .finally(() => {
         setTimeout(() => { isSending = false; }, 2000);
     });
+}
+
+// ---- Gravação de áudio (microfone do navegador) -> envia como nota de voz ----
+let voiceRecorder = null, voiceChunks = [], voiceStream = null, voiceTimerId = null, voiceStartedAt = 0, voiceDiscard = false;
+
+function voiceUi(recording) {
+    document.getElementById('voice-recorder-bar').style.display = recording ? 'flex' : 'none';
+    document.getElementById('message-input').style.display = recording ? 'none' : '';
+    ['btn-mic', 'btn-send', 'btn-emoji'].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = recording ? 'none' : ''; });
+}
+
+async function startVoiceRecording() {
+    if (!activeContactId || voiceRecorder) return;
+    if (!navigator.mediaDevices || !window.MediaRecorder) {
+        alert('Seu navegador não suporta gravação de áudio (use HTTPS e um navegador atual).');
+        return;
+    }
+    try {
+        voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+        alert('Não foi possível acessar o microfone. Permita o acesso no navegador.');
+        return;
+    }
+    const mimes = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
+    const mimeType = mimes.find(m => MediaRecorder.isTypeSupported(m)) || '';
+    voiceChunks = [];
+    voiceDiscard = false;
+    voiceRecorder = mimeType ? new MediaRecorder(voiceStream, { mimeType }) : new MediaRecorder(voiceStream);
+    voiceRecorder.ondataavailable = e => { if (e.data && e.data.size) voiceChunks.push(e.data); };
+    voiceRecorder.onstop = onVoiceStopped;
+    voiceRecorder.start();
+    voiceStartedAt = Date.now();
+    document.getElementById('voice-timer').textContent = '0:00';
+    voiceTimerId = setInterval(() => {
+        const s = Math.floor((Date.now() - voiceStartedAt) / 1000);
+        document.getElementById('voice-timer').textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    }, 500);
+    voiceUi(true);
+}
+
+function releaseVoiceResources() {
+    clearInterval(voiceTimerId);
+    if (voiceStream) voiceStream.getTracks().forEach(t => t.stop());
+    voiceStream = null;
+    voiceRecorder = null;
+    voiceUi(false);
+}
+
+function cancelVoiceRecording() {
+    if (!voiceRecorder) return;
+    voiceDiscard = true;
+    if (voiceRecorder.state !== 'inactive') voiceRecorder.stop(); else releaseVoiceResources();
+}
+
+function sendVoiceRecording() {
+    if (!voiceRecorder) return;
+    voiceDiscard = false;
+    if (voiceRecorder.state !== 'inactive') voiceRecorder.stop();
+}
+
+function onVoiceStopped() {
+    const type = (voiceRecorder && voiceRecorder.mimeType) || (voiceChunks[0] && voiceChunks[0].type) || 'audio/webm';
+    const discard = voiceDiscard;
+    releaseVoiceResources();
+    if (discard || !voiceChunks.length) return;
+    const ext = type.includes('ogg') ? 'ogg' : (type.includes('mp4') ? 'm4a' : 'webm');
+    const blob = new Blob(voiceChunks, { type: type.split(';')[0] });
+    voiceChunks = [];
+    if (blob.size < 1000) return; // clique acidental
+    const input = document.getElementById('message-input');
+    const typed = input.value; // sendStagedMedia limpa o campo; preserva o texto digitado
+    stagedFile = new File([blob], 'voice_' + Date.now() + '.' + ext, { type: blob.type });
+    sendStagedMedia();
+    input.value = typed;
 }
 
 // Envia o arquivo em espera com a legenda digitada (ação do usuário)

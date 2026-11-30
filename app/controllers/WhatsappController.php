@@ -670,7 +670,7 @@ class WhatsappController extends Controller
             $mediaType = 'image';
         } elseif (in_array($ext, ['mp4', 'avi', 'mov', '3gp'])) {
             $mediaType = 'video';
-        } elseif (in_array($ext, ['mp3', 'ogg', 'wav', 'aac', 'm4a'])) {
+        } elseif (in_array($ext, ['mp3', 'ogg', 'oga', 'opus', 'wav', 'aac', 'm4a', 'webm'])) {
             $mediaType = 'audio';
         } else {
             $mediaType = 'document';
@@ -1038,7 +1038,8 @@ class WhatsappController extends Controller
 
         $file = $_FILES['file'];
         $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
-        $mime = $file['type'];
+        // Remove parâmetros do mime (ex.: "audio/webm;codecs=opus") — inválidos em data URL
+        $mime = trim(explode(';', (string) $file['type'])[0]);
 
         // Determinar tipo de mídia
         if (in_array($ext, ['jpg', 'jpeg', 'png', 'gif', 'webp'])) {

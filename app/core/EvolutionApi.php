@@ -196,6 +196,7 @@ class EvolutionApi
         return $this->request('POST', "/message/sendWhatsAppAudio/{$this->instanceName}", [
             'number' => $this->normalizeNumber($number),
             'audio' => $audioBase64,
+            'encoding' => true, // converte webm/mp3 -> ogg/opus (nota de voz)
         ]);
     }
 
