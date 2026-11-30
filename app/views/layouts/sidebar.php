@@ -69,6 +69,19 @@
                     <i class="bi bi-folder"></i> Documentos
                 </a>
             </li>
+            <li class="nav-item">
+                <a class="nav-link <?= ($currentPage ?? '') === 'portal' ? 'active' : '' ?>" href="<?= baseUrl('portal') ?>">
+                    <i class="bi bi-briefcase"></i> Contratos e cobranças
+                </a>
+            </li>
+            <?php // RDO (somente leitura) — cliente vê os relatórios da empresa vinculada. ?>
+            <?php if (Permissions::canAccess($role, 'rdo')): ?>
+            <li class="nav-item">
+                <a class="nav-link <?= ($currentPage ?? '') === 'rdo' ? 'active' : '' ?>" href="<?= baseUrl('rdo') ?>">
+                    <i class="bi bi-journal-text"></i> Relatório Diário
+                </a>
+            </li>
+            <?php endif; ?>
             <?php
             $sidebarFullUser = (new User())->findById($user['id'] ?? 0);
             if ($sidebarFullUser && $sidebarFullUser['is_company_owner']): ?>
@@ -80,8 +93,8 @@
             <?php endif; ?>
             <?php endif; // fim cliente ?>
 
-            <?php // ===== Relatório Diário (RDO) — equipe interna ===== ?>
-            <?php if (Permissions::canAccess($role, 'rdo')): ?>
+            <?php // ===== Relatório Diário (RDO) — equipe interna (o cliente tem o próprio link acima) ===== ?>
+            <?php if ($role !== 'client' && Permissions::canAccess($role, 'rdo')): ?>
             <li class="nav-item">
                 <a class="nav-link <?= ($currentPage ?? '') === 'rdo' ? 'active' : '' ?>" href="<?= baseUrl('rdo') ?>">
                     <i class="bi bi-journal-text"></i> Relatório Diário
@@ -137,6 +150,7 @@
             // Cada link usa a rota real do controller (singular onde o controller
             // é singular: proposal/contract/provider/project).
             $esteiraItems = [
+                ['mod' => 'presentations',   'page' => 'presentations',   'route' => 'presentation',    'icon' => 'bi-easel',              'label' => 'Apresentação'],
                 ['mod' => 'proposals',       'page' => 'proposals',       'route' => 'proposal',        'icon' => 'bi-file-earmark-text',  'label' => 'Propostas'],
                 ['mod' => 'contracts',       'page' => 'contracts',       'route' => 'contract',        'icon' => 'bi-file-earmark-check', 'label' => 'Contratos'],
                 ['mod' => 'finance',         'page' => 'finance',         'route' => 'finance',         'icon' => 'bi-cash-coin',          'label' => 'Financeiro'],
@@ -202,6 +216,11 @@
                 </a>
             </li>
             <li class="nav-item">
+                <a class="nav-link <?= ($currentPage ?? '') === 'prospection_templates' ? 'active' : '' ?>" href="<?= baseUrl('prospection/templates') ?>">
+                    <i class="bi bi-file-earmark-richtext"></i> Templates
+                </a>
+            </li>
+            <li class="nav-item">
                 <a class="nav-link <?= ($currentPage ?? '') === 'prospection_inbox' ? 'active' : '' ?>" href="<?= baseUrl('prospection/inbox') ?>">
                     <i class="bi bi-inbox"></i> Caixa de Entrada
                 </a>
@@ -237,10 +256,22 @@
             <?php $canLinkedin = Permissions::canAccess($role, 'linkedin'); ?>
             <?php $canLeadcapture = Permissions::canAccess($role, 'leadcapture'); ?>
             <?php $canLeadcaptureAdmin = Permissions::canAccess($role, 'leadcapture_admin'); ?>
-            <?php $crmSectionActive = in_array($currentPage ?? '', ['crm', 'crm_dashboard', 'crm_commissions', 'crm_leads', 'crm_calls', 'crm_capture', 'crm_prospecting', 'crm_no_interest', 'sequences', 'linkedin_queue', 'linkedin_run', 'leadcapture_opps', 'leadcapture_config', 'leadcapture_health']); ?>
+            <?php
+            // Atividades do dia: quantas abertas até hoje (atrasadas + de hoje).
+            $activitiesOpen = 0;
+            try {
+                if (class_exists('SalesActivity') && SalesActivity::isAvailable() && !empty($_SESSION['user_id'])) {
+                    $activitiesOpen = (new SalesActivity())->countOpenUntilToday((int) $_SESSION['user_id']);
+                }
+            } catch (\Throwable $e) { $activitiesOpen = 0; }
+            ?>
+            <?php $crmSectionActive = in_array($currentPage ?? '', ['crm', 'crm_dashboard', 'crm_activities', 'crm_commissions', 'crm_leads', 'crm_calls', 'crm_capture', 'crm_prospecting', 'crm_no_interest', 'sequences', 'linkedin_queue', 'linkedin_run', 'leadcapture_opps', 'leadcapture_config', 'leadcapture_health']); ?>
             <li class="nav-item">
                 <a class="nav-link d-flex align-items-center justify-content-between <?= ($currentPage ?? '') === 'crm' ? 'active' : '' ?>" href="<?= baseUrl('crm') ?>">
                     <span class="nav-link-body"><i class="bi bi-kanban"></i> <span class="nav-text">CRM</span></span>
+                    <?php if ($activitiesOpen > 0): ?>
+                    <span class="badge rounded-pill bg-danger ms-auto me-1" id="nav-crm-activities-badge" style="font-size:0.62rem;" title="Atividades do dia abertas (atrasadas + de hoje)"><?= $activitiesOpen > 99 ? '99+' : $activitiesOpen ?></span>
+                    <?php endif; ?>
                     <i class="bi bi-chevron-down crm-caret <?= $crmSectionActive ? '' : 'collapsed-caret' ?>" onclick="event.preventDefault();event.stopPropagation();toggleCrmSub(this);" style="font-size:0.7rem;padding:4px;cursor:pointer;transition:transform 0.2s;"></i>
                 </a>
             </li>
@@ -248,6 +279,14 @@
                 <li class="nav-item">
                     <a class="nav-link <?= ($currentPage ?? '') === 'crm_dashboard' ? 'active' : '' ?>" href="<?= baseUrl('crm/dashboard') ?>" style="padding-left:2.6rem;font-size:0.85rem;">
                         <i class="bi bi-graph-up"></i> Dashboard CRM
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <a class="nav-link d-flex align-items-center <?= ($currentPage ?? '') === 'crm_activities' ? 'active' : '' ?>" href="<?= baseUrl('activities') ?>" style="padding-left:2.6rem;font-size:0.85rem;" id="nav-activities">
+                        <span><i class="bi bi-list-check"></i> Atividades do dia</span>
+                        <?php if ($activitiesOpen > 0): ?>
+                        <span class="badge rounded-pill bg-danger ms-auto" style="font-size:0.62rem;" title="Atividades abertas até hoje"><?= $activitiesOpen > 99 ? '99+' : $activitiesOpen ?></span>
+                        <?php endif; ?>
                     </a>
                 </li>
                 <?php if ($canApollo): ?>

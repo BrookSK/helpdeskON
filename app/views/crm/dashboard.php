@@ -79,60 +79,9 @@
         </div>
     </div>
 
-    <!-- Métricas de E-mail (prospecção + sequências) -->
-    <h6 class="mb-2 mt-2"><i class="bi bi-envelope"></i> E-mails de Prospecção & Follow-up</h6>
-    <?php if (empty($emailModuleReady)): ?>
-    <div class="alert alert-warning small"><i class="bi bi-exclamation-triangle"></i> O módulo de follow-up ainda não foi ativado no banco. Rode a migration <code>065_followup_sequences_module.sql</code> para começar a registrar métricas de e-mail.</div>
-    <?php endif; ?>
+    <!-- Métricas de E-mail (prospecção + sequências): relatório do período -->
+    <?php require APP_PATH . '/views/crm/_email_report.php'; ?>
     <?php if (true): ?>
-    <div class="row row-cols-2 row-cols-md-3 row-cols-lg-6 g-3 mb-3">
-        <div class="col">
-            <div class="card stat-card h-100" style="border-left-color:#1565c0">
-                <div class="stat-label">Enviados</div>
-                <div class="stat-value" style="color:#1565c0"><?= $emailStats['sent'] ?></div>
-                <small class="text-muted"><?= $emailStats['manual'] ?> manuais · <?= $emailStats['sequence'] ?> automáticos</small>
-            </div>
-        </div>
-        <div class="col">
-            <div class="card stat-card h-100" style="border-left-color:#00897b">
-                <div class="stat-label">Abertos</div>
-                <div class="stat-value" style="color:#00897b"><?= $emailStats['opened'] ?></div>
-                <small class="text-muted"><?= $emailStats['open_rate'] ?>% de abertura</small>
-            </div>
-        </div>
-        <div class="col">
-            <div class="card stat-card h-100" style="border-left-color:#7b1fa2">
-                <div class="stat-label">Cliques</div>
-                <div class="stat-value" style="color:#7b1fa2"><?= $emailStats['clicked'] ?></div>
-                <small class="text-muted"><?= $emailStats['click_rate'] ?>% de clique</small>
-            </div>
-        </div>
-        <div class="col">
-            <div class="card stat-card h-100" style="border-left-color:#2e7d32">
-                <div class="stat-label">Responderam</div>
-                <div class="stat-value" style="color:#2e7d32"><?= $emailStats['replied'] ?></div>
-                <small class="text-muted"><?= $emailStats['reply_rate'] ?>% de resposta</small>
-            </div>
-        </div>
-        <div class="col">
-            <div class="card stat-card h-100" style="border-left-color:#c62828">
-                <div class="stat-label">Bounces</div>
-                <div class="stat-value" style="color:#c62828"><?= $emailStats['bounced'] ?></div>
-                <small class="text-muted">endereços inválidos</small>
-            </div>
-        </div>
-        <div class="col">
-            <div class="card stat-card h-100" style="border-left-color:#f9a825">
-                <div class="stat-label">Melhor e-mail</div>
-                <?php if (!empty($emailStats['top_email'])): $te = $emailStats['top_email']; $tr = $te['sent'] > 0 ? round($te['opened']/$te['sent']*100) : 0; ?>
-                <div class="fw-semibold text-truncate" style="font-size:0.82rem;" title="<?= escape($te['subject']) ?>"><?= escape($te['subject'] ?: '(sem assunto)') ?></div>
-                <small class="text-muted"><?= $tr ?>% abertura · <?= (int)$te['replied'] ?> resp. · <?= (int)$te['sent'] ?> envios</small>
-                <?php else: ?>
-                <div class="text-muted small mt-2">Sem dados ainda</div>
-                <?php endif; ?>
-            </div>
-        </div>
-    </div>
 
     <?php if (!empty($emailModuleReady)): ?>
     <div class="card mb-4">

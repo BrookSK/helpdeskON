@@ -195,9 +195,30 @@ class ImapReader
                 'x_autoreply' => $h['x-autoreply'] ?? '',
                 'x_autorespond' => $h['x-autorespond'] ?? '',
                 'content_type' => $h['content-type'] ?? '',
+                'x_failed_recipients' => $h['x-failed-recipients'] ?? '',
             ];
         }
         return $messages;
+    }
+
+    /**
+     * Texto de uma notificação de falha de entrega (bounce): as partes de texto
+     * decodificadas mais o corpo cru (onde ficam "Final-Recipient", "Status" e o
+     * cabeçalho do e-mail original com o nosso Message-ID). Não marca como lida.
+     */
+    public function fetchBounceText($uid, $maxLen = 200000)
+    {
+        if (!$this->connection) return '';
+        try {
+            $structure = @imap_fetchstructure($this->connection, $uid, FT_UID);
+            $tmp = ['body_html' => '', 'body_text' => '', 'attachments' => []];
+            if ($structure) $this->extractParts($structure, $uid, $tmp);
+            $decoded = trim($tmp['body_text']) !== '' ? $tmp['body_text'] : EmailThreadRules::htmlToText((string) $tmp['body_html']);
+            $raw = (string) @imap_body($this->connection, $uid, FT_UID | FT_PEEK);
+            return mb_substr($decoded . "\n\n" . $raw, 0, $maxLen);
+        } catch (\Throwable $e) {
+            return '';
+        }
     }
 
     /**
@@ -227,6 +248,25 @@ class ImapReader
             $snippet = trim(implode(' ', $clean));
             if ($snippet === '') $snippet = trim((string) $text);
             return mb_substr($snippet, 0, $maxLen);
+        } catch (\Throwable $e) {
+            return '';
+        }
+    }
+
+    /**
+     * Texto completo que o remetente escreveu (com as quebras de linha), sem a
+     * citação do e-mail anterior. Guardado no histórico de e-mails do lead.
+     * Não marca como lida.
+     */
+    public function fetchReplyText($uid, $maxLen = EmailThreadRules::REPLY_MAX)
+    {
+        if (!$this->connection) return '';
+        try {
+            $structure = @imap_fetchstructure($this->connection, $uid, FT_UID);
+            $tmp = ['body_html' => '', 'body_text' => '', 'attachments' => []];
+            if ($structure) $this->extractParts($structure, $uid, $tmp);
+            $text = trim($tmp['body_text']) !== '' ? $tmp['body_text'] : EmailThreadRules::htmlToText((string) $tmp['body_html']);
+            return EmailThreadRules::replyText((string) $text, $maxLen);
         } catch (\Throwable $e) {
             return '';
         }
@@ -477,7 +517,10 @@ class ImapReader
 
     private function fetchPart($uid, $partNumber)
     {
-        return imap_fetchbody($this->connection, $uid, $partNumber, FT_UID);
+        // FT_PEEK: ler o corpo não marca como lido. A leitura automática das
+        // respostas (cron) não pode "apagar" o não lido da caixa do usuário;
+        // abrir o e-mail na Caixa de entrada marca como lido em readMessage().
+        return imap_fetchbody($this->connection, $uid, $partNumber, FT_UID | FT_PEEK);
     }
 
     private function decodePart($data, $encoding)

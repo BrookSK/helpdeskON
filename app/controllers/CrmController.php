@@ -758,6 +758,10 @@ class CrmController extends Controller
         if (isset($_POST['lead_email'])) {
             $em = trim($_POST['lead_email']);
             $data['lead_email'] = ($em && filter_var($em, FILTER_VALIDATE_EMAIL)) ? $em : null;
+            // E-mail corrigido: o bloqueio de "e-mail devolvido" era do endereço antigo.
+            if (EmailBounceRules::shouldClearBounce($contact['lead_email'] ?? null, $data['lead_email'])) {
+                $data['email_bounced'] = 0;
+            }
         }
 
         // Ao cadastrar um telefone real num lead captado (JID sintético lead_/manual_),
@@ -1352,12 +1356,8 @@ class CrmController extends Controller
         $stats = $this->boardModel->getDashboardStats();
         $trend = $this->boardModel->getMonthlyTrend(6);
 
-        // Métricas de e-mail (envios, aberturas, respostas, melhor e-mail).
-        // Sempre exibe a seção; se o módulo ainda não foi migrado, mostra zeros.
-        $emailStats = [
-            'sent' => 0, 'opened' => 0, 'clicked' => 0, 'replied' => 0, 'bounced' => 0,
-            'manual' => 0, 'sequence' => 0, 'open_rate' => 0, 'click_rate' => 0, 'reply_rate' => 0, 'top_email' => null,
-        ];
+        // Métricas de e-mail: relatório do período (EmailReport) + série de 6 meses.
+        // Sempre exibe a seção; se o módulo ainda não foi migrado, mostra o aviso.
         $emailTrend = [];
 
         // Detecta a existência da tabela de forma independente (não depende da query)
@@ -1370,12 +1370,15 @@ class CrmController extends Controller
         } catch (\Throwable $e) { $emailModuleReady = false; }
 
         $abResults = [];
+        // Relatório de e-mails do período (por dia, por etapa, por e-mail, por campanha).
+        $period = EmailReportRules::period($_GET, time());
+        $emailReport = null;
         if ($emailModuleReady) {
             try {
                 $seqModel = new EmailSequence();
-                $emailStats = $seqModel->emailDashboard();
                 $emailTrend = $seqModel->emailMonthlyTrend(6);
                 $abResults = $seqModel->abResults();
+                $emailReport = (new EmailReport())->build($period['start'], $period['end']);
             } catch (\Throwable $e) {
                 // Tabela existe mas a query falhou: loga e mantém zeros (não escondemos a seção)
                 Logger::error('emailDashboard falhou', ['error' => $e->getMessage()]);
@@ -1384,8 +1387,9 @@ class CrmController extends Controller
 
         $this->view('crm/dashboard', [
             'user' => $user, 'stats' => $stats, 'trend' => $trend,
-            'emailStats' => $emailStats, 'emailTrend' => $emailTrend,
+            'emailTrend' => $emailTrend,
             'emailModuleReady' => $emailModuleReady, 'abResults' => $abResults,
+            'period' => $period, 'emailReport' => $emailReport,
         ]);
     }
 
@@ -1454,11 +1458,56 @@ class CrmController extends Controller
 
         // Briefing comercial do contato vinculado (se houver)
         $briefing = null;
+        $apollo = [];
         if (!empty($card['contact_id'])) {
             $briefing = (new WhatsappContact())->getBriefing($card['contact_id']);
+            try {
+                $apollo = Database::getInstance()->fetch(
+                    "SELECT title, organization_name, organization_website, linkedin_url, email, phone, city, state, country
+                     FROM apollo_leads WHERE contact_id = ? ORDER BY id DESC LIMIT 1",
+                    [$card['contact_id']]
+                ) ?: [];
+            } catch (\Throwable $e) { $apollo = []; }
         }
 
-        $this->json(['card' => $card, 'activities' => $activities, 'briefing' => $briefing ?: null]);
+        // Dados do lead (e-mail, cargo, empresa, LinkedIn...) e origem do card,
+        // para aparecerem no card em vez de só nas observações do briefing.
+        $contactData = [
+            'lead_email' => $card['lead_email'] ?? null,
+            'phone' => ($card['contact_phone'] ?? null) ?: ($card['phone'] ?? null),
+            'job_title' => $card['job_title'] ?? null,
+            'company_name' => $card['company_name'] ?? null,
+            'linkedin_url' => $card['linkedin_url'] ?? null,
+        ];
+        $profile = LeadOriginRules::profile($contactData, $apollo, $card['briefing_notes'] ?? ($briefing['notes'] ?? null));
+        $profile['email_bounced'] = !empty($card['email_bounced']);
+        $origin = LeadOriginRules::originBadge($card['origin'] ?? null, $card['origin_detail'] ?? null);
+
+        // Contagem para a aba "E-mails" (o conteúdo carrega só ao abrir a aba).
+        $emailSummary = null;
+        if (!empty($card['contact_id'])) {
+            try { $emailSummary = (new LeadEmailHistory())->forContact((int) $card['contact_id'], false)['summary']; }
+            catch (\Throwable $e) { $emailSummary = null; }
+        }
+
+        $this->json(['card' => $card, 'activities' => $activities, 'briefing' => $briefing ?: null, 'profile' => $profile, 'origin' => $origin, 'email_summary' => $emailSummary]);
+    }
+
+    /**
+     * API: e-mails trocados com o lead do card (enviados, respostas do lead e
+     * nossas respostas), agrupados por conversa.
+     * GET crm/cardEmails/{cardId}
+     */
+    public function cardEmails($cardId = null)
+    {
+        $this->requireRole(['super_admin', 'attendant', 'whatsapp_agent', 'comercial']);
+        if (!$cardId) $this->json(['error' => 'ID obrigatório'], 400);
+        $card = $this->boardModel->findCard($cardId);
+        if (!$card) $this->json(['error' => 'Card não encontrado'], 404);
+        if (empty($card['contact_id'])) {
+            $this->json(['linked' => false] + EmailThreadRules::conversations([]));
+        }
+        $this->json(['linked' => true] + (new LeadEmailHistory())->forContact((int) $card['contact_id'], true));
     }
 
     /**
@@ -1958,6 +2007,25 @@ class CrmController extends Controller
             $campaigns = null;
         }
 
+        // Situação de cada campanha em linguagem simples (coluna Status da tabela).
+        $apollo = new ApolloApi();
+        if (!empty($campaigns)) {
+            $ctx = $this->campaignContexts($db, array_column($campaigns, 'id'));
+            $now = time();
+            foreach ($campaigns as &$c) {
+                $cc = $ctx[(int) $c['id']] ?? [];
+                // Nichos já separados (inclusive do formato antigo colado em q_keywords)
+                $c['niche_terms'] = ApolloNicheRules::nichesFromFilters(json_decode($c['search_filters'] ?? '{}', true) ?: []);
+                $c['diagnosis'] = ProspectingCampaignRules::diagnose($c, [
+                    'captured_today' => (int) $c['captured_today'],
+                    'last_run' => $cc['last_run'] ?? null,
+                    'credit_limit_today' => $cc['credit_limit_today'] ?? 0,
+                    'apollo_configured' => $apollo->isConfigured(),
+                ], $now);
+            }
+            unset($c);
+        }
+
         $boards = $this->boardModel->getAll();
         foreach ($boards as &$b) $b['columns'] = $this->boardModel->getColumns($b['id']);
         unset($b);
@@ -1965,7 +2033,6 @@ class CrmController extends Controller
         $sequences = [];
         try { $sequences = (new EmailSequence())->all(); } catch (\Throwable $e) {}
         $team = (new User())->getByRoles(['super_admin', 'comercial']);
-        $apollo = new ApolloApi();
 
         $this->view('crm/prospecting', [
             'user' => $user,
@@ -2156,6 +2223,15 @@ class CrmController extends Controller
         // tela interpretava como o genérico "Erro ao salvar").
         $optionalColumns = ['lead_source', 'global_dedupe', 'my_leads_filters', 'my_leads_ids'];
 
+        // Mudou a busca (nichos, cargos, filtros)? Recomeça da 1ª página: o cursor
+        // antigo apontava para outra busca.
+        if ($id) {
+            $old = $db->fetch("SELECT search_filters, icp_rules FROM apollo_campaigns WHERE id = ?", [$id]);
+            if ($old && (($old['search_filters'] ?? '') !== $data['search_filters'] || ($old['icp_rules'] ?? '') !== $data['icp_rules'])) {
+                $data['search_page'] = 1;
+            }
+        }
+
         $persist = function (array $payload) use ($db, $id, $user) {
             if ($id) {
                 $db->update('apollo_campaigns', $payload, 'id = ?', [$id]);
@@ -2241,7 +2317,11 @@ class CrmController extends Controller
             Logger::error('runCampaign manual', ['campaign' => $id, 'error' => $e->getMessage()]);
             $this->json(['error' => 'Erro ao executar: ' . $e->getMessage()], 500);
         }
-        $this->json(['success' => empty($result['error']), 'result' => $result]);
+        $this->json([
+            'success' => empty($result['error']),
+            'result' => $result,
+            'summary' => ProspectingCampaignRules::summarizeRun(is_array($result) ? $result : []),
+        ]);
     }
 
     /**
@@ -2320,16 +2400,121 @@ class CrmController extends Controller
         $this->json($res);
     }
 
-    /** Log recente de uma campanha (para acompanhar). GET crm/campaignLog/{id} */
+    /**
+     * Acompanhamento de uma campanha em linguagem simples: situação atual (está
+     * funcionando? o que fazer?), números de hoje, horário, filtros, leads
+     * captados e linha do tempo. O log cru segue em "log" (detalhes técnicos).
+     * GET crm/campaignLog/{id}
+     */
     public function campaignLog($id = null)
     {
         $this->requireRole(['super_admin', 'comercial']);
         if (!$id) $this->json(['error' => 'ID obrigatório'], 400);
-        $rows = Database::getInstance()->fetchAll(
-            "SELECT action, detail, credits, created_at FROM apollo_prospecting_log WHERE campaign_id = ? ORDER BY id DESC LIMIT 50",
+        $id = (int) $id;
+        $db = Database::getInstance();
+
+        $camp = $db->fetch("SELECT * FROM apollo_campaigns WHERE id = ?", [$id]);
+        if (!$camp) $this->json(['error' => 'Campanha não encontrada'], 404);
+
+        $rows = $db->fetchAll(
+            "SELECT l.action, l.detail, l.credits, l.created_at, wc.contact_name
+             FROM apollo_prospecting_log l
+             LEFT JOIN whatsapp_contacts wc ON l.contact_id = wc.id
+             WHERE l.campaign_id = ? ORDER BY l.id DESC LIMIT 300",
             [$id]
         );
-        $this->json(['success' => true, 'log' => $rows]);
+
+        $today = $db->fetch(
+            "SELECT
+                SUM(action = 'enrolled') AS captured,
+                SUM(CASE WHEN action IN ('reveal_email', 'reveal_phone') THEN credits ELSE 0 END) AS credits
+             FROM apollo_prospecting_log WHERE campaign_id = ? AND DATE(created_at) = CURDATE()",
+            [$id]
+        ) ?: [];
+        $runsToday = $db->fetchAll(
+            "SELECT detail FROM apollo_prospecting_log
+             WHERE campaign_id = ? AND action = 'done' AND DATE(created_at) = CURDATE()",
+            [$id]
+        );
+        $leads = $db->fetchAll(
+            "SELECT l.created_at, wc.id AS contact_id, wc.contact_name, wc.lead_email, wc.phone
+             FROM apollo_prospecting_log l
+             LEFT JOIN whatsapp_contacts wc ON l.contact_id = wc.id
+             WHERE l.campaign_id = ? AND l.action = 'enrolled'
+             ORDER BY l.id DESC LIMIT 20",
+            [$id]
+        );
+
+        $ctx = $this->campaignContexts($db, [$id])[$id] ?? [];
+        $now = time();
+        $captured = (int) ($today['captured'] ?? 0);
+        $sched = ProspectingCampaignRules::scheduleState($camp['days_of_week'] ?? '', $camp['window_start'] ?? null, $camp['window_end'] ?? null, $now);
+
+        $this->json([
+            'success' => true,
+            'campaign' => [
+                'id' => $id,
+                'name' => $camp['name'],
+                'is_active' => (int) $camp['is_active'],
+                'source' => ($camp['lead_source'] ?? 'apollo') === 'my_leads' ? 'my_leads' : 'apollo',
+            ],
+            'diagnosis' => ProspectingCampaignRules::diagnose($camp, [
+                'captured_today' => $captured,
+                'last_run' => $ctx['last_run'] ?? null,
+                'credit_limit_today' => $ctx['credit_limit_today'] ?? 0,
+                'apollo_configured' => (new ApolloApi())->isConfigured(),
+            ], $now),
+            'today' => array_merge(ProspectingCampaignRules::sumRuns(array_column($runsToday, 'detail')), [
+                'captured' => $captured,
+                'target' => (int) $camp['daily_target'],
+                'credits' => (int) ($today['credits'] ?? 0),
+            ]),
+            'schedule' => [
+                'label' => ProspectingCampaignRules::scheduleLabel($camp['days_of_week'] ?? '', $camp['window_start'] ?? null, $camp['window_end'] ?? null),
+                'inside' => $sched['inside'],
+                'next' => $sched['inside'] ? null : ProspectingCampaignRules::whenLabel($sched['next_ts'], $now),
+            ],
+            'last_run_ago' => !empty($ctx['last_run']) ? ProspectingCampaignRules::agoLabel($ctx['last_run']['created_at'], $now) : null,
+            'filters' => ProspectingCampaignRules::filtersSummary($camp),
+            'leads' => $leads,
+            'timeline' => ProspectingCampaignRules::timeline($rows),
+            'log' => array_slice($rows, 0, 50),
+        ]);
+    }
+
+    /**
+     * Última execução ('done') e bloqueios por crédito de hoje, por campanha.
+     * @return array<int,array{last_run:?array,credit_limit_today:int}>
+     */
+    private function campaignContexts($db, array $ids)
+    {
+        $ids = array_values(array_filter(array_map('intval', $ids)));
+        if (!$ids) return [];
+        $in = implode(',', array_fill(0, count($ids), '?'));
+        $out = [];
+        foreach ($ids as $i) $out[$i] = ['last_run' => null, 'credit_limit_today' => 0];
+        try {
+            $rows = $db->fetchAll(
+                "SELECT l.campaign_id, l.detail, l.created_at
+                 FROM apollo_prospecting_log l
+                 JOIN (SELECT campaign_id, MAX(id) AS mid FROM apollo_prospecting_log
+                       WHERE action = 'done' AND campaign_id IN ($in) GROUP BY campaign_id) x ON x.mid = l.id",
+                $ids
+            );
+            foreach ($rows as $r) {
+                $out[(int) $r['campaign_id']]['last_run'] = ['detail' => $r['detail'], 'created_at' => $r['created_at']];
+            }
+            $rows = $db->fetchAll(
+                "SELECT campaign_id, COUNT(*) AS t FROM apollo_prospecting_log
+                 WHERE action = 'credit_limit' AND DATE(created_at) = CURDATE() AND campaign_id IN ($in)
+                 GROUP BY campaign_id",
+                $ids
+            );
+            foreach ($rows as $r) $out[(int) $r['campaign_id']]['credit_limit_today'] = (int) $r['t'];
+        } catch (\Throwable $e) {
+            Logger::error('campaignContexts', ['error' => $e->getMessage()]);
+        }
+        return $out;
     }
 
     /**
@@ -2582,7 +2767,9 @@ class CrmController extends Controller
         if (!empty($_POST['f_person_locations'])) $f['person_locations'] = $toArr('f_person_locations');
         if (!empty($_POST['f_org_locations'])) $f['organization_locations'] = $toArr('f_org_locations');
         if (!empty($_POST['f_domains'])) $f['q_organization_domains_list'] = $toArr('f_domains');
-        if (!empty($_POST['f_keywords'])) $f['q_keywords'] = implode(' ', $toArr('f_keywords'));
+        // Nichos: lista (cada um vira segmento do Apollo na busca). Antes eram
+        // colados num texto só (q_keywords), o que exigia todos ao mesmo tempo.
+        if (!empty($_POST['f_keywords'])) $f['niches'] = array_values(array_unique($toArr('f_keywords')));
         // Faixas de nº de funcionários: cada faixa é um par "min,max". O separador
         // ENTRE faixas é ';' (a vírgula é usada DENTRO de cada faixa). Também aceita
         // o formato legado com vírgulas soltas, reagrupando os números em pares.
@@ -2914,6 +3101,7 @@ class CrmController extends Controller
                 'phone' => $lead['phone'] ?? null,
                 'linkedin_url' => $lead['linkedin_url'] ?? null,
                 'company' => $lead['organization_name'] ?? null,
+                'job_title' => $lead['title'] ?? null,
                 'source' => 'apollo',
                 'assigned_to' => $user['id'],
                 'briefing' => [
@@ -2926,7 +3114,7 @@ class CrmController extends Controller
                 $this->json(['error' => 'Não há uma instância de WhatsApp cadastrada para vincular os leads. Conecte o WhatsApp antes de importar.'], 400);
             }
 
-            // Board opcional: cria card na coluna escolhida
+            // Board: cria card na coluna escolhida, marcado como prospecção manual.
             if ($columnId) {
                 $this->boardModel->createCard([
                     'column_id' => $columnId,
@@ -2934,6 +3122,8 @@ class CrmController extends Controller
                     'contact_id' => $contactId,
                     'created_by' => $user['id'],
                     'assigned_to' => $user['id'],
+                    'origin' => LeadOriginRules::MANUAL,
+                    'origin_detail' => $user['name'] ?? null,
                 ]);
             }
 
@@ -2958,6 +3148,123 @@ class CrmController extends Controller
         }
 
         $this->json(['success' => true, 'imported' => $imported, 'skipped' => $skipped]);
+    }
+
+    /**
+     * Baixa a planilha modelo para importar leads (CSV que abre no Excel).
+     * GET crm/leadsSheetTemplate
+     */
+    public function leadsSheetTemplate()
+    {
+        $this->requireRole(['super_admin', 'comercial']);
+        header('Content-Type: text/csv; charset=UTF-8');
+        header('Content-Disposition: attachment; filename="modelo-importacao-leads.csv"');
+        header('Cache-Control: no-store');
+        echo LeadImportRules::templateCsv();
+        exit;
+    }
+
+    /**
+     * Importa leads de uma planilha (.csv ou .xlsx): modelo do sistema ou a
+     * exportação de contatos do Apollo. Cria/atualiza o lead em Meus Leads e o
+     * card no CRM (coluna escolhida), marcado como "Importado de planilha".
+     * POST crm/importLeadsSheet  (multipart) file, column_id, assigned_to?, sequence_id?
+     */
+    public function importLeadsSheet()
+    {
+        $this->requireRole(['super_admin', 'comercial']);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        @set_time_limit(300);
+        $user = $this->currentUser();
+
+        $file = $_FILES['file'] ?? null;
+        if (!$file || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK || !is_uploaded_file($file['tmp_name'])) {
+            $this->json(['error' => 'Selecione a planilha (.csv ou .xlsx).'], 400);
+        }
+        if ((int) $file['size'] > 5 * 1024 * 1024) $this->json(['error' => 'Arquivo muito grande (máx. 5 MB).'], 400);
+        $ext = strtolower(pathinfo((string) $file['name'], PATHINFO_EXTENSION));
+        if (!in_array($ext, ['csv', 'txt', 'xlsx'], true)) {
+            $this->json(['error' => 'Formato não aceito. Use .csv ou .xlsx (no Excel: Arquivo > Salvar como).'], 400);
+        }
+
+        $columnId = !empty($_POST['column_id']) ? (int) $_POST['column_id'] : 0;
+        $column = $columnId ? $this->boardModel->findColumn($columnId) : null;
+        if (!$column) $this->json(['error' => 'Selecione o board e a coluna do CRM onde os leads vão entrar.'], 400);
+
+        // Responsável: comercial importa para si; super_admin pode escolher alguém do comercial.
+        $ownerId = (int) $user['id'];
+        if (($user['role'] ?? '') === 'super_admin' && !empty($_POST['assigned_to'])) {
+            $owner = Database::getInstance()->fetch(
+                "SELECT id FROM users WHERE id = ? AND role IN ('super_admin','comercial') AND is_active = 1",
+                [(int) $_POST['assigned_to']]
+            );
+            if (!$owner) $this->json(['error' => 'Responsável inválido.'], 400);
+            $ownerId = (int) $owner['id'];
+        }
+        $sequenceId = !empty($_POST['sequence_id']) ? (int) $_POST['sequence_id'] : 0;
+
+        $rows = $ext === 'xlsx'
+            ? LeadImportRules::parseXlsx($file['tmp_name'])
+            : LeadImportRules::parseCsv((string) file_get_contents($file['tmp_name']));
+        if ($rows === null) $this->json(['error' => 'Não foi possível ler o arquivo .xlsx. Salve como CSV e tente de novo.'], 400);
+
+        $parsed = LeadImportRules::extract($rows);
+        if ($parsed['missing_headers']) {
+            $this->json(['error' => 'Não encontrei as colunas de Nome e de contato (E-mail, Telefone ou LinkedIn). Use a planilha modelo ou a exportação do Apollo.'], 400);
+        }
+        if (!$parsed['leads'] && !$parsed['errors']) $this->json(['error' => 'A planilha está vazia.'], 400);
+
+        $fileName = mb_substr(basename((string) $file['name']), 0, 120);
+        $resolver = new LeadResolver();
+        $engine = $sequenceId ? new SequenceEngine() : null;
+        $db = Database::getInstance();
+        $res = ['created' => 0, 'existing' => 0, 'cards' => 0, 'enrolled' => 0,
+                'errors' => $parsed['errors'], 'warnings' => $parsed['warnings']];
+
+        foreach ($parsed['leads'] as $lead) {
+            try {
+                $contactId = $resolver->resolve([
+                    'name' => $lead['name'],
+                    'email' => $lead['email'],
+                    'phone' => $lead['phone'],
+                    'linkedin_url' => $lead['linkedin'],
+                    'company' => $lead['company'],
+                    'job_title' => $lead['job_title'],
+                    'source' => 'import',
+                    'assigned_to' => $ownerId,
+                    'briefing' => ['notes' => LeadImportRules::briefingNotes($lead)],
+                ], $user['id']);
+                if (!$contactId) {
+                    $this->json(['error' => 'Não há uma instância de WhatsApp cadastrada para vincular os leads. Conecte o WhatsApp antes de importar.'] + $res, 400);
+                }
+                $resolver->lastWasCreated ? $res['created']++ : $res['existing']++;
+
+                // Um card por lead: não duplica se o lead já está no CRM.
+                if (!$db->fetch("SELECT id FROM crm_cards WHERE contact_id = ? LIMIT 1", [$contactId])) {
+                    $this->boardModel->createCard([
+                        'column_id' => $columnId,
+                        'title' => $lead['name'],
+                        'contact_id' => $contactId,
+                        'phone' => $lead['phone'],
+                        'created_by' => $user['id'],
+                        'assigned_to' => $ownerId,
+                        'origin' => LeadOriginRules::SHEET,
+                        'origin_detail' => $fileName,
+                    ]);
+                    $res['cards']++;
+                }
+                if ($engine) {
+                    $r = $engine->enroll($sequenceId, $contactId, $user['id']);
+                    if (!empty($r['success'])) $res['enrolled']++;
+                }
+            } catch (\Throwable $e) {
+                Logger::error('importLeadsSheet', ['line' => $lead['line'], 'error' => $e->getMessage()]);
+                $res['errors'][] = ['line' => $lead['line'], 'message' => 'Erro ao gravar: ' . $e->getMessage()];
+            }
+        }
+
+        usort($res['errors'], fn($a, $b) => $a['line'] <=> $b['line']);
+        $this->json(['success' => true] + $res);
     }
 
     /**

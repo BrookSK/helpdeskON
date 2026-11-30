@@ -15,7 +15,7 @@ class Mailer
     {
         $body = (string) $htmlBody;
         if (strpos($body, 'data-onsolu-signature') !== false) return $body;
-        if (strpos($body, 'ON Solutions Helpdesk') !== false) return $body; // template institucional
+        if (strpos($body, 'ON Solutions Helpdesk') !== false || strpos($body, 'data-onsolu-template') !== false) return $body; // template institucional
         try {
             return $body . EmailMessageService::signatureHtml();
         } catch (\Throwable $e) {
@@ -23,14 +23,18 @@ class Mailer
         }
     }
 
-    public static function send($to, $subject, $htmlBody)
+    /**
+     * @param array $attachments lista de anexos: cada item ['name','content','mime'].
+     *                           'content' é o conteúdo binário do arquivo.
+     */
+    public static function send($to, $subject, $htmlBody, array $attachments = [])
     {
         $host = Config::get('smtp_host');
         $port = Config::get('smtp_port', '587');
         $user = Config::get('smtp_username');
         $pass = Config::get('smtp_password');
         $encryption = Config::get('smtp_encryption', 'tls');
-        $fromName = Config::get('smtp_from_name', 'ON Solutions Helpdesk');
+        $fromName = Config::get('smtp_from_name') ?: (Brand::current()->name() . ' Helpdesk');
         $fromEmail = Config::get('smtp_from_email');
 
         if (empty($host) || empty($fromEmail)) {
@@ -49,13 +53,13 @@ class Mailer
 
             if (!$socket) {
                 // Fallback para mail() nativo
-                return self::sendViaMail($to, $subject, $htmlBody, $fromName, $fromEmail);
+                return self::sendViaMail($to, $subject, $htmlBody, $fromName, $fromEmail, $attachments);
             }
 
             $response = fgets($socket, 512);
             if (substr($response, 0, 3) !== '220') {
                 fclose($socket);
-                return self::sendViaMail($to, $subject, $htmlBody, $fromName, $fromEmail);
+                return self::sendViaMail($to, $subject, $htmlBody, $fromName, $fromEmail, $attachments);
             }
 
             // EHLO
@@ -102,10 +106,15 @@ class Mailer
             $headers .= "To: {$to}\r\n";
             $headers .= "Subject: {$subject}\r\n";
             $headers .= "MIME-Version: 1.0\r\n";
-            $headers .= "Content-Type: text/html; charset=UTF-8\r\n";
             $headers .= "Date: " . date('r') . "\r\n";
-            $headers .= "\r\n";
-            $headers .= $htmlBody . "\r\n";
+            if (!empty($attachments)) {
+                $boundary = 'onbnd_' . bin2hex(random_bytes(8));
+                $headers .= "Content-Type: multipart/mixed; boundary=\"{$boundary}\"\r\n\r\n";
+                $headers .= self::multipartBody($htmlBody, $attachments, $boundary);
+            } else {
+                $headers .= "Content-Type: text/html; charset=UTF-8\r\n\r\n";
+                $headers .= $htmlBody . "\r\n";
+            }
 
             fwrite($socket, $headers . ".\r\n");
             $dataResponse = self::readResponse($socket);
@@ -116,8 +125,31 @@ class Mailer
             return substr($dataResponse, 0, 3) === '250';
 
         } catch (Exception $e) {
-            return self::sendViaMail($to, $subject, $htmlBody, $fromName, $fromEmail);
+            return self::sendViaMail($to, $subject, $htmlBody, $fromName, $fromEmail, $attachments);
         }
+    }
+
+    /** Monta o corpo multipart/mixed (HTML + anexos em base64). */
+    private static function multipartBody(string $htmlBody, array $attachments, string $boundary): string
+    {
+        $nl = "\r\n";
+        $body = "--{$boundary}{$nl}";
+        $body .= "Content-Type: text/html; charset=UTF-8{$nl}";
+        $body .= "Content-Transfer-Encoding: 8bit{$nl}{$nl}";
+        $body .= $htmlBody . $nl . $nl;
+        foreach ($attachments as $att) {
+            $name = (string)($att['name'] ?? 'arquivo');
+            $mime = (string)($att['mime'] ?? 'application/octet-stream');
+            $content = (string)($att['content'] ?? '');
+            if ($content === '') continue;
+            $body .= "--{$boundary}{$nl}";
+            $body .= "Content-Type: {$mime}; name=\"{$name}\"{$nl}";
+            $body .= "Content-Transfer-Encoding: base64{$nl}";
+            $body .= "Content-Disposition: attachment; filename=\"{$name}\"{$nl}{$nl}";
+            $body .= chunk_split(base64_encode($content)) . $nl;
+        }
+        $body .= "--{$boundary}--{$nl}";
+        return $body;
     }
 
     private static function readResponse($socket)
@@ -130,8 +162,18 @@ class Mailer
         return $response;
     }
 
-    private static function sendViaMail($to, $subject, $htmlBody, $fromName, $fromEmail)
+    private static function sendViaMail($to, $subject, $htmlBody, $fromName, $fromEmail, array $attachments = [])
     {
+        if (!empty($attachments)) {
+            $boundary = 'onbnd_' . bin2hex(random_bytes(8));
+            $headers = implode("\r\n", [
+                "MIME-Version: 1.0",
+                "Content-Type: multipart/mixed; boundary=\"{$boundary}\"",
+                "From: {$fromName} <{$fromEmail}>",
+                "Reply-To: {$fromEmail}",
+            ]);
+            return @mail($to, $subject, self::multipartBody($htmlBody, $attachments, $boundary), $headers);
+        }
         $headers = implode("\r\n", [
             "MIME-Version: 1.0",
             "Content-Type: text/html; charset=UTF-8",
@@ -148,15 +190,19 @@ class Mailer
     {
         // Logo configurada nas Settings (exibida acima do nome, quando disponível)
         $logoHtml = '';
+        $brand = Brand::current();
+        $h = fn($v) => htmlspecialchars((string) $v, ENT_QUOTES, 'UTF-8');
         try {
-            $logoPath = Config::get('app_logo');
-            if (!empty($logoPath)) {
-                $logoUrl = baseUrl($logoPath);
-                $logoHtml = "<div style='margin-bottom:10px;'><img src='{$logoUrl}' alt='Logo' style='max-height:56px;max-width:200px;'></div>";
+            $logoUrl = $brand->logoUrl();
+            if ($logoUrl !== '') {
+                $logoHtml = "<div style='margin-bottom:10px;'><img src='{$logoUrl}' alt='" . $h($brand->name()) . "' style='max-height:56px;max-width:200px;'></div>";
             }
         } catch (\Exception $e) {
             $logoHtml = '';
         }
+        [$wm1, $wm2] = $brand->wordmark();
+        $wm1 = $h($wm1); $wm2 = $h($wm2);
+        $footerName = $h($brand->name());
 
         $font = "'Poppins', Arial, sans-serif";
         $year = date('Y');
@@ -167,13 +213,13 @@ class Mailer
             <meta charset='UTF-8'>
             <link href='https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap' rel='stylesheet'>
         </head>
-        <body style='font-family:{$font};background:#f5f7fa;padding:20px;margin:0;'>
+        <body data-onsolu-template='1' style='font-family:{$font};background:#f5f7fa;padding:20px;margin:0;'>
             <div style='max-width:560px;margin:0 auto;background:#fff;border-radius:12px;padding:30px;box-shadow:0 2px 10px rgba(0,0,0,0.05);'>
                 <div style='text-align:center;margin-bottom:20px;'>
                     {$logoHtml}
                     <div>
-                        <span style='font-family:{$font};color:#00BFA6;font-weight:700;font-size:1.4rem;'>ON</span>
-                        <span style='font-family:{$font};font-weight:600;font-size:1.1rem;color:#000;'> SOLUTIONS</span>
+                        <span style='font-family:{$font};color:#00BFA6;font-weight:700;font-size:1.4rem;'>{$wm1}</span>
+                        <span style='font-family:{$font};font-weight:600;font-size:1.1rem;color:#000;'> {$wm2}</span>
                     </div>
                     <div style='font-family:{$font};font-size:0.8rem;color:#999;margin-top:4px;'>Helpdesk</div>
                 </div>
@@ -182,7 +228,7 @@ class Mailer
                     {$bodyContent}
                 </div>
                 <hr style='border:none;border-top:1px solid #eee;margin:25px 0 15px;'>
-                <p style='font-family:{$font};color:#aaa;font-size:0.75rem;text-align:center;margin:0;'>ON Solutions Helpdesk &copy; {$year}</p>
+                <p style='font-family:{$font};color:#aaa;font-size:0.75rem;text-align:center;margin:0;'>{$footerName} Helpdesk &copy; {$year}</p>
             </div>
         </body>
         </html>";

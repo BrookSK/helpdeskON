@@ -54,6 +54,48 @@
         </div>
     </div>
 
+    <?php if (is_array($scheduled ?? null)): ?>
+    <?php $schToday = (int) $scheduled['today']; $schLater = (int) $scheduled['later']; ?>
+    <!-- E-mails das sequências que ainda saem hoje por esta conta -->
+    <div class="card mb-3" id="inbox-scheduled">
+        <div class="card-body py-2 px-3">
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                <i class="bi bi-send-check text-primary"></i>
+                <span class="small" title="Leads das sequências com o próximo e-mail marcado para hoje, respeitando o horário de envio e o limite diário de cada sequência.">
+                    <?php if ($schToday > 0): ?>
+                    <strong id="inbox-scheduled-count"><?= $schToday ?></strong> e-mail<?= $schToday !== 1 ? 's' : '' ?> programado<?= $schToday !== 1 ? 's' : '' ?> para sair até o fim do dia por esta conta
+                    <?php else: ?>
+                    <strong id="inbox-scheduled-count">0</strong> e-mails programados para sair até o fim do dia por esta conta
+                    <?php endif; ?>
+                </span>
+                <?php if ($schLater > 0): ?>
+                <span class="badge bg-light text-dark border fw-normal" id="inbox-scheduled-later">+<?= $schLater ?> fica<?= $schLater !== 1 ? 'm' : '' ?> para depois</span>
+                <?php endif; ?>
+                <?php if (!empty($scheduled['sequences'])): ?>
+                <button type="button" class="btn btn-sm btn-link p-0 ms-auto" data-bs-toggle="collapse" data-bs-target="#inbox-scheduled-detail" aria-expanded="false">Ver por sequência</button>
+                <?php endif; ?>
+            </div>
+            <?php if (!empty($scheduled['sequences'])): ?>
+            <div class="collapse" id="inbox-scheduled-detail">
+                <ul class="list-unstyled small mb-0 mt-2">
+                    <?php foreach ($scheduled['sequences'] as $sq): ?>
+                    <li class="d-flex flex-wrap justify-content-between gap-1 border-top py-1">
+                        <a href="<?= baseUrl('sequences/edit/' . (int) $sq['id']) ?>" class="text-truncate" style="max-width:100%;"><?= escape($sq['name']) ?></a>
+                        <span>
+                            <strong><?= (int) $sq['today'] ?></strong> hoje
+                            <?php if ((int) $sq['later'] > 0): ?>
+                            <span class="text-muted">· <?= (int) $sq['later'] ?> depois (<?= escape($sq['reason']) ?>)</span>
+                            <?php endif; ?>
+                        </span>
+                    </li>
+                    <?php endforeach; ?>
+                </ul>
+            </div>
+            <?php endif; ?>
+        </div>
+    </div>
+    <?php endif; ?>
+
     <?php if ($error): ?>
     <div class="alert alert-danger"><i class="bi bi-exclamation-triangle"></i> <?= escape($error) ?></div>
     <?php endif; ?>

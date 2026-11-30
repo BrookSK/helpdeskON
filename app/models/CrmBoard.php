@@ -83,6 +83,8 @@ class CrmBoard
             );
             $cardIds = array_column($cards, 'id');
 
+            $this->cancelCardCommissions($cardIds);
+
             // Atividades dos cards
             if (!empty($cardIds)) {
                 $cardPlaceholders = implode(',', array_fill(0, count($cardIds), '?'));
@@ -142,7 +144,25 @@ class CrmBoard
 
     public function deleteColumn($id)
     {
+        // Os cards da coluna saem junto (FK em cascata): cancela as comissões pendentes deles.
+        $this->cancelCardCommissions(array_column(
+            $this->db->fetchAll("SELECT id FROM crm_cards WHERE column_id = ?", [$id]), 'id'
+        ));
         return $this->db->delete('crm_columns', 'id = ?', [$id]);
+    }
+
+    /**
+     * Card excluído não paga comissão: as pendentes ligadas a ele viram
+     * canceladas (as já pagas ficam). Sem a migration 173, não faz nada.
+     */
+    private function cancelCardCommissions(array $cardIds): void
+    {
+        if (empty($cardIds)) return;
+        try {
+            (new CrmCommissionSync())->cancelPendingForCards($cardIds);
+        } catch (\Throwable $e) {
+            if (class_exists('Logger')) Logger::error('Falha ao cancelar comissões de cards excluídos', ['cards' => $cardIds, 'error' => $e->getMessage()]);
+        }
     }
 
     public function reorderColumns($boardId, $columnIds)
@@ -156,16 +176,27 @@ class CrmBoard
     // CARDS
     // =========================================
 
+    /** Colunas de perfil do contato (cargo/empresa/e-mail) para o card, conforme o schema. */
+    private function contactProfileSelect()
+    {
+        $sel = ", wc.lead_email";
+        $sel .= SchemaInfo::hasColumn('whatsapp_contacts', 'job_title') ? ", wc.job_title" : ", NULL AS job_title";
+        $sel .= SchemaInfo::hasColumn('whatsapp_contacts', 'company_name') ? ", wc.company_name" : ", NULL AS company_name";
+        $sel .= SchemaInfo::hasColumn('whatsapp_contacts', 'linkedin_url') ? ", wc.linkedin_url" : ", NULL AS linkedin_url";
+        return $sel;
+    }
+
     public function getCards($columnId)
     {
         return $this->db->fetchAll(
-            "SELECT c.*, u.name as assigned_name, wc.contact_name, wc.phone as contact_phone,
-                    cb.investment_range, cb.lead_temperature,
+            "SELECT c.*, u.name as assigned_name, wc.contact_name, wc.phone as contact_phone" . $this->contactProfileSelect() . ",
+                    cb.investment_range, cb.lead_temperature, cb.notes AS briefing_notes, ls.score AS engagement_score,
                     l.name as label_name, l.color as label_color
              FROM crm_cards c
              LEFT JOIN users u ON c.assigned_to = u.id
              LEFT JOIN whatsapp_contacts wc ON c.contact_id = wc.id
              LEFT JOIN commercial_briefings cb ON cb.contact_id = c.contact_id
+             LEFT JOIN lead_score ls ON ls.contact_id = c.contact_id
              LEFT JOIN whatsapp_labels l ON c.label_id = l.id
              WHERE c.column_id = ?
              ORDER BY c.position ASC",
@@ -192,8 +223,8 @@ class CrmBoard
     {
         return $this->db->fetch(
             "SELECT c.*, col.name as column_name, col.board_id,
-                    u.name as assigned_name, wc.contact_name, wc.phone as contact_phone,
-                    wc.remote_jid, cb.investment_range
+                    u.name as assigned_name, wc.contact_name, wc.phone as contact_phone" . $this->contactProfileSelect() . ",
+                    wc.remote_jid, COALESCE(wc.email_bounced, 0) AS email_bounced, cb.investment_range, cb.notes AS briefing_notes
              FROM crm_cards c
              JOIN crm_columns col ON c.column_id = col.id
              LEFT JOIN users u ON c.assigned_to = u.id
@@ -213,6 +244,12 @@ class CrmBoard
         );
         $data['position'] = ($last['max_pos'] ?? -1) + 1;
 
+        // Origem do card (migration 174): só grava se as colunas existirem.
+        foreach (['origin', 'origin_detail'] as $col) {
+            if (array_key_exists($col, $data) && !SchemaInfo::hasColumn('crm_cards', $col)) unset($data[$col]);
+        }
+        if (isset($data['origin_detail'])) $data['origin_detail'] = mb_substr((string) $data['origin_detail'], 0, 190);
+
         $cardId = $this->db->insert('crm_cards', $data);
 
         // Registrar atividade
@@ -221,9 +258,36 @@ class CrmBoard
         return $cardId;
     }
 
+    /** Campos do card que mexem na comissão automática do financeiro. */
+    private const COMMISSION_FIELDS = ['lead_outcome', 'value', 'converted_by', 'prospected_by'];
+
     public function updateCard($id, $data)
     {
-        return $this->db->update('crm_cards', $data, 'id = ?', [$id]);
+        $touchesCommission = !empty(array_intersect(array_keys($data), self::COMMISSION_FIELDS));
+        $previousOutcome = null;
+        if ($touchesCommission && array_key_exists('lead_outcome', $data)) {
+            $prev = $this->db->fetch("SELECT lead_outcome FROM crm_cards WHERE id = ?", [$id]);
+            $previousOutcome = $prev['lead_outcome'] ?? null;
+        }
+
+        $result = $this->db->update('crm_cards', $data, 'id = ?', [$id]);
+
+        if ($touchesCommission) {
+            // Card fechado gera a comissão "a pagar" no Controle Financeiro;
+            // valor/responsável alterado ou card reaberto acertam a pendente.
+            try {
+                $actor = $_SESSION['user_id'] ?? null;
+                (new CrmCommissionSync())->syncCard(
+                    (int)$id,
+                    ($data['lead_outcome'] ?? null) === 'converted',
+                    $previousOutcome,
+                    $actor ? (int)$actor : null
+                );
+            } catch (\Throwable $e) {
+                if (class_exists('Logger')) Logger::error('Falha ao lançar a comissão do card no financeiro', ['card' => $id, 'error' => $e->getMessage()]);
+            }
+        }
+        return $result;
     }
 
     public function moveCard($cardId, $newColumnId, $position = 0)
@@ -241,6 +305,7 @@ class CrmBoard
 
     public function deleteCard($id)
     {
+        $this->cancelCardCommissions([(int)$id]);
         return $this->db->delete('crm_cards', 'id = ?', [$id]);
     }
 

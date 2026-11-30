@@ -20,6 +20,12 @@
  */
 class VideocallController extends Controller
 {
+    /**
+     * Métodos públicos chamados só pelo cron (e pelos testes), nunca pela URL.
+     * O Router recusa estes nomes.
+     */
+    public const INTERNAL_METHODS = ['finalizeAbandonedSessions', 'completeTranscription', 'remuxPendingRecordings'];
+
     /** Papéis que podem CRIAR salas (qualquer usuário interno da equipe). */
     private $creatorRoles = ['super_admin', 'attendant', 'developer', 'analyst', 'comercial', 'marketing', 'whatsapp_agent'];
 
@@ -444,7 +450,456 @@ class VideocallController extends Controller
     }
 
     // ============================================================
-    // Gravação
+    // Gravação — PROTOCOLO v2 (chunks verificados + journal/manifesto)
+    //
+    // Reescrita conforme o diagnóstico de 14/10/2026. Os pedaços chegam com
+    // sequência + SHA-256, são persistidos de forma verificada por
+    // RecordingSessionStore (journal, lock, montagem com conferência de
+    // manifesto) e, ao finalizar, o arquivo é remuxado/validado por
+    // RecordingMedia antes de virar um registro via addRecording.
+    //
+    // IMPORTANTE: a publicação final usa o MESMO addRecording do fluxo legado,
+    // então toda a esteira que pende de uma gravação pronta (transcrição →
+    // ata → envio → CRM → assinatura) continua idêntica — só muda COMO o
+    // arquivo chega íntegro até aqui. Os endpoints legados (upload/recChunk/
+    // recFinalize) foram mantidos abaixo para não derrubar clientes que já
+    // estão numa sala aberta durante a transição.
+    // ============================================================
+
+    /** Diretório (fora de public/) onde ficam journals e chunks das sessões v2. */
+    private function recordingSessionsDir()
+    {
+        return BASE_PATH . '/storage/video-recordings';
+    }
+
+    /** Teto acumulado por sessão (env VIDEO_RECORDING_MAX_BYTES ou padrão 2 GiB). */
+    private function recordingMaxBytes()
+    {
+        $env = getenv('VIDEO_RECORDING_MAX_BYTES');
+        return RecordingSessionStore::resolveMaxSessionBytes($env === false ? null : (string)$env);
+    }
+
+    /**
+     * Autoriza a gravação na sala (allow_recording + regra de sala privada).
+     * Encerra com JSON de erro quando não permitido. Devolve o userId logado.
+     */
+    private function authorizeRecording($room)
+    {
+        $userId = $_SESSION['user_id'] ?? null;
+        if ((int)$room['allow_recording'] !== 1) {
+            $this->json(['error' => 'Gravação não permitida nesta sala.'], 403);
+        }
+        if (($room['visibility'] ?? 'public') === 'private' && !$this->model->isAdminUser($room, $userId)) {
+            $this->json(['error' => 'Apenas administradores podem gravar nesta sala.'], 403);
+        }
+        return $userId;
+    }
+
+    /**
+     * Publica um arquivo WebM já íntegro como gravação: move para
+     * public/uploads/recordings, aplica remux/validação (com fallback de
+     * Duration quando não há FFmpeg) e cria o registro via addRecording.
+     * Devolve [recToken, shareUrl, duration].
+     */
+    private function publishRecordingFile($roomId, $assembledPath, $recToken, $recordedBy, $recordedByName, $clientDuration = null, $isIncomplete = false)
+    {
+        $dir = PUBLIC_PATH . '/uploads/recordings';
+        if (!is_dir($dir)) @mkdir($dir, 0775, true);
+        $fileName = 'rec_' . $roomId . '_' . $recToken . '.webm';
+        $dest = $dir . '/' . $fileName;
+
+        // Move o arquivo montado para uploads (rename atômico; copy como fallback).
+        if (!@rename($assembledPath, $dest)) {
+            if (!@copy($assembledPath, $dest)) {
+                throw new RuntimeException('publish_move_failed');
+            }
+            @unlink($assembledPath);
+        }
+
+        // Remuxa para normalizar a timeline (seek/transcrição veem a reunião toda).
+        // Sem FFmpeg, mantém o arquivo e injeta Duration via parser EBML (fallback).
+        $duration = $clientDuration ? (int)$clientDuration : null;
+        $fixed = false;
+        $remuxDur = RecordingMedia::canRemuxInline((int)@filesize($dest))
+            ? RecordingMedia::remux($dest, $dest . '.remux.webm')
+            : null;
+        if ($remuxDur !== null && is_file($dest . '.remux.webm')) {
+            if (@rename($dest . '.remux.webm', $dest)) {
+                $duration = (int) round($remuxDur);
+                $fixed = true;
+            } else {
+                @unlink($dest . '.remux.webm');
+            }
+        } else {
+            @unlink($dest . '.remux.webm');
+            $calcDur = $this->injectWebmDuration($dest);
+            if ($calcDur !== null) {
+                $fixed = true;
+                if (!$duration) $duration = (int) round($calcDur);
+            }
+        }
+        // Sem duração no arquivo o player não avança: o cron remuxa depois.
+        if (!$fixed) $this->markRemuxPending($recToken);
+
+        $this->model->addRecording([
+            'room_id' => $roomId,
+            'token' => $recToken,
+            'file_path' => 'recordings/' . $fileName,
+            'file_size' => filesize($dest) ?: null,
+            'mime_type' => 'video/webm',
+            'duration_sec' => $duration,
+            'recorded_by' => $recordedBy,
+            'recorded_by_name' => $recordedByName,
+            'is_incomplete' => $isIncomplete ? 1 : 0,
+        ]);
+
+        return [$recToken, $this->publicBase() . '/videocall/share/' . $recToken, $duration];
+    }
+
+    /** [v2] Abre uma sessão de gravação e devolve o token final estável. */
+    public function recStart($token = null)
+    {
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $room = $this->requireActiveRoom($token, 2, true);
+        $userId = $this->authorizeRecording($room);
+        $userName = $_SESSION['user_name'] ?? null;
+        $this->releaseSession();
+
+        $sess = (string)($_POST['sess'] ?? '');
+        if (!RecordingSessionStore::isValidSess($sess)) {
+            $this->json(['error' => 'Sessão de gravação inválida.'], 422);
+        }
+        $recordedName = trim(substr((string)($_POST['recorded_by_name'] ?? ($userName ?? '')), 0, 120)) ?: null;
+
+        try {
+            $store = new RecordingSessionStore($this->recordingSessionsDir(), (int)$room['id'], $sess, $this->recordingMaxBytes());
+            // Token estável criado já no início: sobrevive a falha no insert/resposta.
+            $existing = $store->publishedToken();
+            $recToken = $existing ?: $this->model->generateToken();
+            $store->start($userId, $recordedName, $recToken);
+        } catch (\Throwable $e) {
+            $this->json(['error' => 'Não foi possível iniciar a gravação.'], 503);
+        }
+
+        $this->json(['success' => true, 'sess' => $sess, 'next_seq' => $store->nextSeq()]);
+    }
+
+    /** [v2] Recebe um pedaço verificado (seq + sha256) e confirma após persistir. */
+    public function recChunkV2($token = null)
+    {
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $room = $this->requireActiveRoom($token, 2, true);
+        $this->authorizeRecording($room);
+        $this->releaseSession();
+
+        $sess = (string)($_POST['sess'] ?? '');
+        if (!RecordingSessionStore::isValidSess($sess)) $this->json(['error' => 'Sessão inválida.'], 422);
+        $seq = (int)($_POST['seq'] ?? 0);
+        if ($seq < 1) $this->json(['error' => 'Sequência inválida.'], 422);
+        $sha = (string)($_POST['sha256'] ?? '');
+        if (empty($_FILES['chunk']) || $_FILES['chunk']['error'] !== UPLOAD_ERR_OK) {
+            $this->json(['error' => 'Pedaço ausente.'], 400);
+        }
+        $bytes = @file_get_contents($_FILES['chunk']['tmp_name']);
+        if ($bytes === false) $this->json(['error' => 'Falha ao ler o pedaço.'], 400);
+
+        try {
+            $store = new RecordingSessionStore($this->recordingSessionsDir(), (int)$room['id'], $sess, $this->recordingMaxBytes());
+            $r = $store->appendChunk($seq, $bytes, $sha);
+            $this->json(['success' => true, 'seq' => $r['seq'], 'size' => $r['size'], 'sha256' => $r['sha256'], 'bytes' => $r['bytes'], 'status' => $r['status']]);
+        } catch (\RangeException $e) {
+            // too_large (chunk) ou session_limit (teto acumulado atingido).
+            $msg = $e->getMessage() === 'session_limit' ? 'Limite da sessão atingido.' : 'Pedaço grande demais.';
+            $this->json(['error' => $msg, 'reason' => $e->getMessage()], 413);
+        } catch (\UnexpectedValueException $e) {
+            $this->json(['error' => 'Checksum do pedaço não confere.', 'reason' => 'checksum'], 422);
+        } catch (\DomainException $e) {
+            // seq_conflict | out_of_order:N — devolve a próxima esperada se houver.
+            $next = null;
+            if (strpos($e->getMessage(), 'out_of_order:') === 0) $next = (int)substr($e->getMessage(), strlen('out_of_order:'));
+            $this->json(['error' => 'Conflito de sequência.', 'reason' => $e->getMessage(), 'next_seq' => $next], 409);
+        } catch (\Throwable $e) {
+            $this->json(['error' => 'Falha ao persistir o pedaço.'], 507);
+        }
+    }
+
+    /**
+     * [v2] Recebe um segmento só de áudio (seq, início em segundos, SHA-256),
+     * gravado em paralelo ao vídeo para a transcrição no servidor. Idempotente
+     * por seq. Se a sessão já foi publicada, liga o segmento direto à gravação.
+     */
+    public function recAudioV2($token = null)
+    {
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $room = $this->requireActiveRoom($token, 2, true);
+        $this->authorizeRecording($room);
+        $this->releaseSession();
+
+        $sess = (string)($_POST['sess'] ?? '');
+        if (!RecordingSessionStore::isValidSess($sess)) $this->json(['error' => 'Sessão inválida.'], 422);
+        $seq = (int)($_POST['seq'] ?? 0);
+        if ($seq < 1) $this->json(['error' => 'Sequência inválida.'], 422);
+        $mime = (string)($_POST['mime'] ?? '');
+        if (RecordingSessionStore::audioExtForMime($mime) === null) {
+            $this->json(['error' => 'Tipo de áudio não aceito.', 'reason' => 'mime'], 422);
+        }
+        if (empty($_FILES['audio']) || $_FILES['audio']['error'] !== UPLOAD_ERR_OK) {
+            $this->json(['error' => 'Segmento de áudio ausente.'], 400);
+        }
+        if ((int)$_FILES['audio']['size'] > RecordingSessionStore::MAX_AUDIO_SEGMENT_BYTES) {
+            $this->json(['error' => 'Segmento de áudio grande demais.', 'reason' => 'too_large'], 413);
+        }
+        $bytes = @file_get_contents($_FILES['audio']['tmp_name']);
+        if ($bytes === false) $this->json(['error' => 'Falha ao ler o segmento.'], 400);
+
+        try {
+            $store = new RecordingSessionStore($this->recordingSessionsDir(), (int)$room['id'], $sess, $this->recordingMaxBytes());
+            // speakers (opcional): quem falou durante este segmento, medido pela sala.
+            $r = $store->appendAudioSegment($seq, $bytes, (string)($_POST['sha256'] ?? ''), (float)($_POST['start_sec'] ?? 0), $mime, (string)($_POST['speakers'] ?? ''));
+            // Segmento que chegou depois da publicação: liga direto à gravação.
+            if ($store->isFinalized() && $store->publishedToken()) {
+                $this->attachAudioSegments($store, $store->publishedToken());
+            }
+            $this->json(['success' => true, 'seq' => $r['seq'], 'size' => $r['size'], 'status' => $r['status']]);
+        } catch (\RangeException $e) {
+            $this->json(['error' => 'Segmento de áudio grande demais.', 'reason' => 'too_large'], 413);
+        } catch (\UnexpectedValueException $e) {
+            $this->json(['error' => 'Checksum do segmento não confere.', 'reason' => 'checksum'], 422);
+        } catch (\DomainException $e) {
+            $this->json(['error' => 'Segmento recusado.', 'reason' => $e->getMessage()], 409);
+        } catch (\Throwable $e) {
+            $this->json(['error' => 'Falha ao persistir o segmento.'], 507);
+        }
+    }
+
+    /**
+     * Liga os segmentos de áudio da sessão à gravação publicada e coloca a
+     * gravação na fila de transcrição. Nunca interrompe a publicação.
+     */
+    private function attachAudioSegments(RecordingSessionStore $store, $recToken)
+    {
+        try {
+            $rec = $this->model->findRecordingByToken($recToken);
+            if (!$rec) return 0;
+            return (new RecordingSegment())->attachFromSession($store, (int)$rec['id'], (string)$recToken);
+        } catch (\Throwable $e) {
+            if (class_exists('Logger')) Logger::error('attachAudioSegments falhou', ['rec' => $recToken, 'error' => $e->getMessage()]);
+            return 0;
+        }
+    }
+
+    /**
+     * Publica as sessões v2 sem atividade há mais de $idleSeconds (aba fechada
+     * sem parar a gravação). Monta os pedaços contíguos já recebidos, publica
+     * marcada como incompleta e libera a transcrição dos segmentos de áudio.
+     * Idempotente: sessão já publicada não gera outra gravação. Chamado pelo cron.
+     *
+     * @return int quantidade de gravações publicadas nesta execução
+     */
+    public function finalizeAbandonedSessions($idleSeconds = 900, $sessionsDir = null)
+    {
+        $published = 0;
+        $base = $sessionsDir ?: $this->recordingSessionsDir();
+        if (!is_dir($base)) return 0;
+        $idleSeconds = max(300, (int)$idleSeconds);
+
+        foreach (RecordingSessionStore::listSessions($base) as $s) {
+            try {
+                $store = new RecordingSessionStore($base, $s['room_id'], $s['sess'], $this->recordingMaxBytes());
+                if ($store->isFinalized()) continue;
+                $last = $store->lastActivityAt();
+                if ($last === null || (time() - $last) < $idleSeconds) continue;
+
+                $chunks = $store->confirmedChunks();
+                if (empty($chunks)) continue;
+                $bytes = array_sum(array_column($chunks, 'size'));
+                $assembled = $store->assemble(RecordingSessionStore::manifestHash($chunks), count($chunks), $bytes);
+                $meta = $store->meta();
+                $recToken = $meta['rec_token'] ?: $this->model->generateToken();
+
+                // Token já usado por uma gravação (falha depois do insert): só conclui a sessão.
+                if (!$this->model->findRecordingByToken($recToken)) {
+                    $this->publishRecordingFile(
+                        $s['room_id'], $assembled, $recToken,
+                        $meta['recorded_by'] ?? null, $meta['recorded_by_name'] ?? null,
+                        null, true
+                    );
+                    $published++;
+                } else {
+                    @unlink($assembled);
+                }
+                $store->markFinalized($recToken);
+                $store->cleanupChunks();
+                $this->attachAudioSegments($store, $recToken);
+            } catch (\Throwable $e) {
+                if (class_exists('Logger')) Logger::error('finalizeAbandonedSessions falhou', ['sess' => $s['sess'], 'error' => $e->getMessage()]);
+            }
+        }
+        return $published;
+    }
+
+    /** Pasta das marcas de remux pendente (uma por gravação, nome = token). */
+    private function remuxPendingDir($dir = null)
+    {
+        return rtrim($dir ?: BASE_PATH . '/storage/remux-pending', '/\\');
+    }
+
+    /** Marca a gravação para o cron remuxar (vídeo publicado sem duração). */
+    private function markRemuxPending($recToken, $dir = null)
+    {
+        if (!preg_match('/^[A-Za-z0-9]{8,64}$/', (string)$recToken)) return;
+        $dir = $this->remuxPendingDir($dir);
+        if (!is_dir($dir)) @mkdir($dir, 0775, true);
+        $marker = $dir . '/' . $recToken;
+        if (!is_file($marker)) @file_put_contents($marker, '0');
+    }
+
+    /**
+     * Remuxa as gravações publicadas sem duração (arquivo grande na requisição
+     * web, ou publicadas antes de haver FFmpeg). Uma por execução: uma reunião
+     * de horas leva alguns minutos. Sem FFmpeg as marcas ficam para depois.
+     * Arquivo que o FFmpeg recusa PENDING_REMUX_MAX_ATTEMPTS vezes sai da fila
+     * (marca renomeada para .failed) e fica como está. Chamado pelo cron.
+     *
+     * @return int gravações arrumadas nesta execução
+     */
+    public function remuxPendingRecordings($max = 1, $dir = null)
+    {
+        $dir = $this->remuxPendingDir($dir);
+        $markers = array_filter(glob($dir . '/*') ?: [], function ($p) {
+            return preg_match('/^[A-Za-z0-9]{8,64}$/', basename($p)) && is_file($p);
+        });
+        if (!$markers) return 0;
+        $ffmpeg = RecordingMedia::ffmpegBin();
+        if ($ffmpeg === null) return 0;
+
+        $fixed = 0;
+        $baseReal = realpath(PUBLIC_PATH . '/uploads/recordings');
+        foreach ($markers as $marker) {
+            if ($fixed >= max(1, (int)$max)) break;
+            $tok = basename($marker);
+            $rec = $this->model->findRecordingByToken($tok);
+            $real = $rec ? realpath(PUBLIC_PATH . '/uploads/' . ltrim((string)$rec['file_path'], '/')) : false;
+            if (!$rec || !$real || !$baseReal || strpos($real, $baseReal . DIRECTORY_SEPARATOR) !== 0) {
+                @unlink($marker); // gravação apagada ou arquivo fora do lugar: nada a fazer
+                continue;
+            }
+
+            $tmp = $real . '.remux.webm';
+            @unlink($tmp);
+            $dur = RecordingMedia::remux($real, $tmp, true, $ffmpeg);
+            if ($dur !== null && @rename($tmp, $real)) {
+                clearstatcache();
+                $this->model->updateRecording($tok, ['duration_sec' => (int)round($dur), 'file_size' => (int)filesize($real)]);
+                @unlink($marker);
+                $fixed++;
+                continue;
+            }
+            @unlink($tmp);
+            $attempts = (int)@file_get_contents($marker) + 1;
+            if ($attempts >= RecordingMedia::PENDING_REMUX_MAX_ATTEMPTS) {
+                @rename($marker, $marker . '.failed');
+                if (class_exists('Logger')) Logger::error('remuxPendingRecordings: FFmpeg recusou o vídeo; ficou como está', ['rec' => $tok]);
+            } else {
+                @file_put_contents($marker, (string)$attempts);
+            }
+        }
+        return $fixed;
+    }
+
+    /** [v2] Estado da sessão: próxima sequência e bytes confirmados. */
+    public function recStatus($token = null)
+    {
+        $room = $this->requireActiveRoom($token, 2, true);
+        $this->authorizeRecording($room);
+        $this->releaseSession();
+        $sess = (string)($_GET['sess'] ?? $_POST['sess'] ?? '');
+        if (!RecordingSessionStore::isValidSess($sess)) $this->json(['error' => 'Sessão inválida.'], 422);
+        try {
+            $store = new RecordingSessionStore($this->recordingSessionsDir(), (int)$room['id'], $sess, $this->recordingMaxBytes());
+            $this->json([
+                'success' => true,
+                'next_seq' => $store->nextSeq(),
+                'bytes' => $store->confirmedBytes(),
+                'finalized' => $store->isFinalized(),
+                'rec_token' => $store->publishedToken(),
+            ]);
+        } catch (\Throwable $e) {
+            $this->json(['error' => 'Sessão indisponível.'], 503);
+        }
+    }
+
+    /** [v2] Heartbeat/pausa — presença, sem finalizar por inatividade. */
+    public function recHeartbeat($token = null)
+    {
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $room = $this->requireActiveRoom($token, 2, true);
+        $this->authorizeRecording($room);
+        $this->releaseSession();
+        // Presença/pausa não altera o conteúdo; apenas confirma que a sessão vive.
+        // Registra a atividade para a pausa longa não ser tratada como sessão
+        // abandonada (finalizeAbandonedSessions).
+        $sess = (string)($_POST['sess'] ?? '');
+        if (RecordingSessionStore::isValidSess($sess)) {
+            try {
+                (new RecordingSessionStore($this->recordingSessionsDir(), (int)$room['id'], $sess, $this->recordingMaxBytes()))->touch();
+            } catch (\Throwable $e) { /* presença é opcional */ }
+        }
+        $this->json(['success' => true]);
+    }
+
+    /** [v2] Finaliza: confere manifesto/mídia, monta, remuxa e publica. */
+    public function recFinalizeV2($token = null)
+    {
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $room = $this->requireActiveRoom($token, 2, true);
+        $this->authorizeRecording($room);
+        $this->releaseSession();
+
+        $sess = (string)($_POST['sess'] ?? '');
+        if (!RecordingSessionStore::isValidSess($sess)) $this->json(['error' => 'Sessão inválida.'], 422);
+        if ((string)($_POST['ended'] ?? '') !== '1') $this->json(['error' => 'Finalização exige ended=1.'], 422);
+        $count = (int)($_POST['count'] ?? 0);
+        $bytes = (int)($_POST['bytes'] ?? 0);
+        $manifest = (string)($_POST['manifest'] ?? '');
+        // Parcial: o vídeo parou no teto do servidor; publica o que subiu como incompleto.
+        $partial = (string)($_POST['partial'] ?? '') === '1';
+
+        try {
+            $store = new RecordingSessionStore($this->recordingSessionsDir(), (int)$room['id'], $sess, $this->recordingMaxBytes());
+
+            // Idempotência: já publicado -> devolve o mesmo token sem republicar.
+            if ($store->isFinalized() && $store->publishedToken()) {
+                $tok = $store->publishedToken();
+                $this->json(['success' => true, 'token' => $tok, 'url' => $this->publicBase() . '/videocall/share/' . $tok, 'already' => true]);
+            }
+
+            $assembled = $store->assemble($manifest, $count, $bytes);
+            $meta = $store->meta();
+            $recToken = $store->publishedToken() ?: $this->model->generateToken();
+
+            [$recToken, $shareUrl, $duration] = $this->publishRecordingFile(
+                (int)$room['id'], $assembled, $recToken,
+                $meta['recorded_by'] ?? null, $meta['recorded_by_name'] ?? null,
+                (int)($_POST['duration_sec'] ?? 0) ?: null, $partial
+            );
+
+            // Só depois de arquivo + banco confirmados: marca finalizado e limpa chunks.
+            $store->markFinalized($recToken);
+            $store->cleanupChunks();
+            $this->attachAudioSegments($store, $recToken);
+
+            $this->json(['success' => true, 'token' => $recToken, 'url' => $shareUrl, 'duration_sec' => $duration, 'partial' => $partial]);
+        } catch (\DomainException $e) {
+            // manifest_mismatch | count_mismatch | bytes_mismatch | non_contiguous
+            $this->json(['error' => 'Verificação de integridade falhou.', 'reason' => $e->getMessage()], 422);
+        } catch (\Throwable $e) {
+            $this->json(['error' => 'Falha ao finalizar a gravação.', 'reason' => $e->getMessage()], 507);
+        }
+    }
+
+    // ============================================================
+    // Gravação — LEGADO (mantido durante a transição do protocolo v2)
     // ============================================================
 
     /**
@@ -701,9 +1156,7 @@ class VideocallController extends Controller
     /** Consulta o estado atual de transcrição/resumo de uma gravação. */
     public function recordingInfo($recToken = null)
     {
-        $recToken = $this->tokenFromUrl($recToken, 2);
-        $rec = $recToken ? $this->model->findRecordingByToken($recToken) : null;
-        if (!$rec) $this->json(['error' => 'Gravação não encontrada'], 404);
+        $rec = $this->requireRecordingAccess($recToken);
 
         $st = $rec['transcribe_status'] ?? 'none';
         // O campo summary agora armazena JSON estruturado da ata.
@@ -725,7 +1178,8 @@ class VideocallController extends Controller
             'minutes' => $rec['minutes'] ?? null,
             'minutes_structured' => $minutesObj,
             'minutes_status' => $rec['minutes_status'] ?? 'none',
-            'error_message' => ($st === 'error') ? ($rec['summary'] ?? 'Falha ao transcrever.') : null,
+            'minutes_sent_at' => $rec['minutes_sent_at'] ?? null,
+            'error_message' => ($st === 'error') ? ($rec['transcribe_error'] ?: ($rec['summary'] ?? 'Falha ao transcrever.')) : null,
             'url' => rtrim(baseUrl(''), '/') . '/videocall/recording/' . $rec['token'],
         ]);
     }
@@ -738,9 +1192,8 @@ class VideocallController extends Controller
     public function transcribeChunk($recToken = null)
     {
         if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
-        $recToken = $this->tokenFromUrl($recToken, 2);
-        $rec = $recToken ? $this->model->findRecordingByToken($recToken) : null;
-        if (!$rec) $this->json(['error' => 'Gravação não encontrada'], 404);
+        $rec = $this->requireRecordingAccess($recToken);
+        $recToken = $rec['token'];
 
         $ai = new OpenAiClient();
         if (!$ai->isConfigured()) $this->json(['error' => 'IA (OpenAI) não configurada no sistema.'], 400);
@@ -774,7 +1227,7 @@ class VideocallController extends Controller
         if (empty($r['success'])) $this->json(['error' => 'Falha ao transcrever o pedaço: ' . ($r['error'] ?? '')], 502);
 
         $segs = array_map(function ($s) use ($offset) {
-            return ['start' => $s['start'] + $offset, 'end' => $s['end'] + $offset, 'text' => $s['text']];
+            return ['start' => $s['start'] + $offset, 'end' => $s['end'] + $offset] + $s;
         }, $r['segments'] ?? []);
         $segs = $this->cleanTranscriptSegments($segs); // remove "pontinhos"/silêncio
 
@@ -787,9 +1240,8 @@ class VideocallController extends Controller
     public function saveTranscript($recToken = null)
     {
         if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
-        $recToken = $this->tokenFromUrl($recToken, 2);
-        $rec = $recToken ? $this->model->findRecordingByToken($recToken) : null;
-        if (!$rec) $this->json(['error' => 'Gravação não encontrada'], 404);
+        $rec = $this->requireRecordingAccess($recToken);
+        $recToken = $rec['token'];
 
         $raw = file_get_contents('php://input');
         $body = json_decode($raw, true);
@@ -828,25 +1280,44 @@ class VideocallController extends Controller
 
         // Minuta/ata automática: logo após a transcrição+resumo, gera a ata
         // estruturada (editável depois). Não interrompe o fluxo se a IA falhar.
-        $minutes = $this->generateMinutesContent($recToken, $transcript, $ai);
+        $minutes = $this->generateMinutesContent($recToken, $transcript, $ai, true);
 
         $this->json(['success' => true, 'summary' => $summary, 'minutes' => $minutes]);
     }
 
     /**
-     * Gera a MINUTA/ATA a partir da transcrição e salva em video_recordings.
-     * Usada tanto no fluxo automático (após saveTranscript) quanto no botão de
-     * "regerar". Devolve o conteúdo gerado (ou '' se não foi possível). Nunca
-     * lança: em falha, marca minutes_status='error' e segue.
-     *
-     * @param OpenAiClient|null $ai  Cliente já instanciado (reaproveita), ou null.
+     * Pós-transcrição feita pelo cron (RecordingTranscriber): gera a ata
+     * estruturada (summary) e a minuta a partir da transcrição já salva.
      */
-    private function generateMinutesContent($recToken, string $transcript, $ai = null): string
+    public function completeTranscription($recToken, $ai = null)
+    {
+        $rec = $this->model->findRecordingByToken($recToken);
+        if (!$rec || trim((string)$rec['transcript']) === '') return;
+        if (!$ai) $ai = new OpenAiClient();
+        if (!$ai->isConfigured()) return;
+        $summary = $this->generateMinutesJson((string)$rec['transcript'], $this->buildMeetingContext($rec), $ai);
+        if ($summary !== '') $this->model->updateRecording($recToken, ['summary' => $summary]);
+        $this->generateMinutesContent($recToken, (string)$rec['transcript'], $ai, true);
+    }
+
+    /**
+     * Gera a MINUTA/ATA a partir da transcrição e salva em video_recordings.
+     * Usada tanto no fluxo automático (após a transcrição) quanto no botão de
+     * "gerar de novo". Se a minuta ainda não foi enviada, segue a regra de
+     * dispatchNewMinutes (envio automático ou rascunho + aviso ao organizador).
+     * Devolve o conteúdo gerado (ou '' se não foi possível). Nunca lança: em
+     * falha, marca minutes_status='error' e segue.
+     *
+     * @param object|null $ai       Cliente de IA já instanciado (reaproveita), ou null.
+     * @param bool        $autoSend true só no fluxo automático pós-transcrição; o
+     *                              "gerar de novo" manual passa false (o usuário está revisando).
+     */
+    private function generateMinutesContent($recToken, string $transcript, $ai = null, bool $autoSend = false): string
     {
         if (!MeetingMinutesRules::canGenerate($transcript)) {
             return '';
         }
-        if (!($ai instanceof OpenAiClient)) $ai = new OpenAiClient();
+        if (!$ai) $ai = new OpenAiClient();
         if (!$ai->isConfigured()) {
             // Sem IA configurada: não é erro de execução, apenas não há como gerar.
             return '';
@@ -880,7 +1351,7 @@ class VideocallController extends Controller
                 // Fallback: gera a minuta em texto por IA (quando não há ata estruturada).
                 $res = $ai->chat(
                     MeetingMinutesRules::buildMessages($transcript, $title, $dateLabel),
-                    ['model' => 'gpt-4o-mini', 'temperature' => 0.3, 'max_tokens' => 1500]
+                    ['model' => 'gpt-4o-mini', 'temperature' => 0.3, 'max_tokens' => 4000, 'timeout' => 120]
                 );
                 if (empty($res['success']) || trim((string)($res['content'] ?? '')) === '') {
                     $this->model->updateRecording($recToken, ['minutes_status' => MeetingMinutesRules::STATUS_ERROR]);
@@ -894,11 +1365,7 @@ class VideocallController extends Controller
                 'minutes_status' => MeetingMinutesRules::STATUS_DONE,
                 'minutes_generated_at' => date('Y-m-d H:i:s'),
             ]);
-            // Envio automático do link da minuta (WhatsApp + e-mail) à equipe e ao
-            // cliente — só uma vez (idempotente por minutes_sent_at). Não interrompe.
-            try { $this->deliverMinutes($recToken); } catch (\Throwable $e) {
-                if (class_exists('Logger')) Logger::error('deliverMinutes falhou', ['rec' => $recToken, 'error' => $e->getMessage()]);
-            }
+            if (empty($rec['minutes_sent_at'])) $this->dispatchNewMinutes($recToken, $rec, $autoSend);
             return $minutes;
         } catch (\Throwable $e) {
             $this->model->updateRecording($recToken, ['minutes_status' => MeetingMinutesRules::STATUS_ERROR]);
@@ -910,21 +1377,81 @@ class VideocallController extends Controller
     }
 
     /**
+     * Destino de uma minuta recém-gerada e ainda não enviada. No fluxo
+     * automático, reunião externa, operacional ou interna envia o link na hora
+     * (deliverMinutes, idempotente). Reunião comercial, sala avulsa, o "gerar de
+     * novo" manual ou envio sem nenhum destinatário com canal ficam como
+     * rascunho e o organizador é avisado. Falha no envio não quebra a geração.
+     */
+    private function dispatchNewMinutes($recToken, ?array $rec, bool $autoSend): void
+    {
+        $sent = false;
+        if ($autoSend && $rec) {
+            try {
+                if (MeetingMinutesDelivery::shouldAutoSend($this->recordingMeetingType($rec))) {
+                    $sent = $this->deliverMinutes($recToken)['recipients'] > 0;
+                }
+            } catch (\Throwable $e) {
+                if (class_exists('Logger')) Logger::error('envio automatico da minuta falhou', ['rec' => $recToken, 'error' => $e->getMessage()]);
+            }
+        }
+        if (!$sent) $this->notifyMinutesReady($recToken);
+    }
+
+    /** Tipo da reunião da Agenda vinculada à sala da gravação (null em sala avulsa). */
+    private function recordingMeetingType(array $rec): ?string
+    {
+        $room = $this->model->findById($rec['room_id']);
+        if (!$room || empty($room['meeting_id'])) return null;
+        $row = Database::getInstance()->fetch(
+            "SELECT meeting_type FROM agenda_meetings WHERE id = ? LIMIT 1",
+            [(int)$room['meeting_id']]
+        );
+        return $row['meeting_type'] ?? null;
+    }
+
+    /**
+     * Avisa o organizador da reunião (responsável, senão quem criou a reunião ou
+     * a sala) que a minuta em rascunho está pronta para revisão.
+     */
+    private function notifyMinutesReady($recToken)
+    {
+        try {
+            $rec = $this->model->findRecordingByToken($recToken);
+            $room = $rec ? $this->model->findById($rec['room_id']) : null;
+            if (!$room) return;
+            $userId = null;
+            $title = $room['title'] ?? 'Reunião';
+            if (!empty($room['meeting_id'])) {
+                $meeting = (new AgendaMeeting())->findById((int)$room['meeting_id']);
+                if ($meeting) {
+                    $userId = $meeting['assigned_to'] ?: $meeting['created_by'];
+                    $title = $meeting['title'] ?: $title;
+                }
+            }
+            if (!$userId) $userId = $room['created_by'] ?? null;
+            if (!$userId) return;
+            Database::getInstance()->insert('notifications', [
+                'user_id' => (int)$userId,
+                'title' => 'Minuta pronta para revisão',
+                'message' => "A minuta da reunião \"{$title}\" está em rascunho. Revise antes de enviar ao cliente: "
+                    . $this->publicBase() . '/videocall/watch/' . $rec['token'],
+                'type' => 'system',
+            ]);
+        } catch (\Throwable $e) {
+            if (class_exists('Logger')) Logger::error('notifyMinutesReady falhou', ['rec' => $recToken, 'error' => $e->getMessage()]);
+        }
+    }
+
+    /**
      * (Re)gera a minuta de uma gravação já transcrita. Logado, com permissão.
      * Útil quando a geração automática falhou ou a transcrição foi refeita.
      */
     public function generateMinutes($recToken = null)
     {
-        $this->requireLogin();
         if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
-        $recToken = $this->tokenFromUrl($recToken, 2);
-        $rec = $recToken ? $this->model->findRecordingByToken($recToken) : null;
-        if (!$rec) $this->json(['error' => 'Gravação não encontrada'], 404);
-
-        $user = $this->currentUser();
-        if (!$this->model->canUserSeeRecording($rec, $user['id'], $user['role'])) {
-            $this->json(['error' => 'Sem permissão para esta gravação.'], 403);
-        }
+        $rec = $this->requireRecordingAccess($recToken);
+        $recToken = $rec['token'];
 
         $transcript = (string)($rec['transcript'] ?? '');
         if (!MeetingMinutesRules::canGenerate($transcript)) {
@@ -933,9 +1460,16 @@ class VideocallController extends Controller
 
         $this->releaseSession();
         @set_time_limit(0);
-        $minutes = $this->generateMinutesContent($recToken, $transcript);
+        // Gerar de novo refaz a ata estruturada a partir da transcrição e
+        // substitui as edições anteriores (a tela pede confirmação antes).
+        $ai = new OpenAiClient();
+        $summary = $this->generateMinutesJson($transcript, $this->buildMeetingContext($rec), $ai);
+        if ($summary === '') $this->json(['error' => 'Não foi possível gerar a minuta (verifique a IA).'], 502);
+        $this->model->updateRecording($recToken, ['summary' => $summary, 'minutes_edited_by' => null, 'minutes_edited_at' => null]);
+        // Manual: nunca dispara envio automático (o usuário está revisando).
+        $minutes = $this->generateMinutesContent($recToken, $transcript, $ai, false);
         if ($minutes === '') $this->json(['error' => 'Não foi possível gerar a minuta (verifique a IA).'], 502);
-        $this->json(['success' => true, 'minutes' => $minutes]);
+        $this->json(['success' => true, 'minutes' => $minutes, 'structured' => json_decode($summary, true)]);
     }
 
     /**
@@ -944,27 +1478,30 @@ class VideocallController extends Controller
      */
     public function saveMinutes($recToken = null)
     {
-        $this->requireLogin();
         if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
-        $recToken = $this->tokenFromUrl($recToken, 2);
-        $rec = $recToken ? $this->model->findRecordingByToken($recToken) : null;
-        if (!$rec) $this->json(['error' => 'Gravação não encontrada'], 404);
-
-        $user = $this->currentUser();
-        if (!$this->model->canUserSeeRecording($rec, $user['id'], $user['role'])) {
-            $this->json(['error' => 'Sem permissão para esta gravação.'], 403);
-        }
+        $rec = $this->requireRecordingAccess($recToken);
+        $recToken = $rec['token'];
 
         $raw = file_get_contents('php://input');
         $body = json_decode($raw, true);
         if (!is_array($body)) $body = $_POST;
-        $minutes = MeetingMinutesRules::sanitizeContent($body['minutes'] ?? '');
 
-        $this->model->updateRecording($recToken, [
-            'minutes' => $minutes,
+        $user = $this->currentUser();
+        $data = [
             'minutes_status' => MeetingMinutesRules::STATUS_DONE,
-        ]);
-        $this->json(['success' => true]);
+            'minutes_edited_by' => (int)$user['id'],
+            'minutes_edited_at' => date('Y-m-d H:i:s'),
+        ];
+        // Revisão pelos campos da ata (tela da gravação): o texto é derivado deles.
+        $structured = isset($body['structured']) ? MeetingMinutesRules::normalizeStructured($body['structured']) : null;
+        if ($structured !== null) {
+            $data['summary'] = json_encode($structured, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            $data['minutes'] = MeetingMinutesRules::textFromStructured($structured);
+        } else {
+            $data['minutes'] = MeetingMinutesRules::sanitizeContent($body['minutes'] ?? '');
+        }
+        $this->model->updateRecording($recToken, $data);
+        $this->json(['success' => true, 'minutes' => $data['minutes'], 'edited_at' => $data['minutes_edited_at']]);
     }
 
     /**
@@ -976,9 +1513,10 @@ class VideocallController extends Controller
      * lê e imprime/salva em PDF — não enviamos arquivo anexado.
      *
      * @param bool $force Reenvia mesmo que já tenha sido enviado (uso manual).
+     * @param array|null $chosen Destinatários escolhidos na tela; null usa os da reunião.
      * @return array{sent_whats:int,sent_email:int,recipients:int}
      */
-    private function deliverMinutes($recToken, bool $force = false): array
+    private function deliverMinutes($recToken, bool $force = false, ?array $chosen = null): array
     {
         $result = ['sent_whats' => 0, 'sent_email' => 0, 'recipients' => 0];
         $rec = $this->model->findRecordingByToken($recToken);
@@ -989,39 +1527,19 @@ class VideocallController extends Controller
         // Idempotência: já enviado e sem forçar -> não reenvia.
         if (!$force && !empty($rec['minutes_sent_at'])) return $result;
 
-        // Reúne destinatários a partir da reunião vinculada (equipe + cliente).
-        $participants = [];
-        $client = [];
-        $meetingTitle = null;
-        $room = $this->model->findById($rec['room_id']);
-        if ($room && !empty($room['meeting_id'])) {
-            try {
-                $agenda = new AgendaMeeting();
-                $meeting = $agenda->findById((int)$room['meeting_id']);
-                if ($meeting) {
-                    $meetingTitle = $meeting['title'] ?? null;
-                    $participants = $agenda->getParticipantContacts((int)$room['meeting_id']) ?: [];
-                    // Cliente: snapshot da reunião (client_*) ou dados do contato do CRM.
-                    $client = [
-                        'name' => $meeting['client_name'] ?? ($meeting['crm_contact_name'] ?? ''),
-                        'email' => $meeting['client_email'] ?? ($meeting['lead_email'] ?? null),
-                        'phone' => $meeting['client_phone'] ?? ($meeting['crm_contact_phone'] ?? null),
-                    ];
-                    // Pós-reunião: o lead volta ao CRM em "Análise interna" para
-                    // analisarmos os pré-requisitos antes de montar a proposta.
-                    if (!empty($meeting['contact_id']) && class_exists('CrmBoard')) {
-                        try {
-                            (new CrmBoard())->moveContactToColumn((int)$meeting['contact_id'], CrmRules::COLUMN_INTERNAL_ANALYSIS);
-                        } catch (\Throwable $e) { /* não interrompe o envio da minuta */ }
-                    }
-                }
-            } catch (\Throwable $e) { /* sem reunião vinculada: segue sem destinatários */ }
-        }
-        if ($meetingTitle === null) $meetingTitle = $room['title'] ?? null;
-
-        $recipients = MeetingMinutesDelivery::buildRecipients($participants, $client);
+        $meeting = $this->minutesMeeting($rec);
+        $meetingTitle = $meeting['title'];
+        $recipients = $chosen !== null ? MeetingMinutesDelivery::chosenRecipients($chosen) : $meeting['recipients'];
         $result['recipients'] = count($recipients);
         if (empty($recipients)) return $result;
+
+        // Pós-reunião: o lead volta ao CRM em "Análise interna" para
+        // analisarmos os pré-requisitos antes de montar a proposta.
+        if (!empty($meeting['contact_id']) && class_exists('CrmBoard')) {
+            try {
+                (new CrmBoard())->moveContactToColumn((int)$meeting['contact_id'], CrmRules::COLUMN_INTERNAL_ANALYSIS);
+            } catch (\Throwable $e) { /* não interrompe o envio da minuta */ }
+        }
 
         $link = $this->publicBase() . '/videocall/minutesView/' . $rec['token'];
         $companyName = trim((string) Config::get('app_name')) ?: null;
@@ -1045,26 +1563,111 @@ class VideocallController extends Controller
     }
 
     /**
+     * Destinatários da minuta vindos da reunião da Agenda vinculada à sala
+     * (equipe + cliente), o título e o contato do CRM. Sala avulsa: lista vazia.
+     *
+     * @return array{recipients:array,title:?string,contact_id:?int}
+     */
+    private function minutesMeeting(array $rec): array
+    {
+        $participants = [];
+        $client = [];
+        $otherClients = [];
+        $title = null;
+        $contactId = null;
+        $room = $this->model->findById($rec['room_id']);
+        if ($room && !empty($room['meeting_id'])) {
+            try {
+                $agenda = new AgendaMeeting();
+                $meeting = $agenda->findById((int)$room['meeting_id']);
+                if ($meeting) {
+                    $title = $meeting['title'] ?? null;
+                    $participants = $agenda->getParticipantContacts((int)$room['meeting_id']) ?: [];
+                    // Organizador entra na equipe mesmo sem se marcar como participante.
+                    try {
+                        $people = $this->meetingPeople($meeting);
+                        if ($people['organizer']) $participants[] = $people['organizer'];
+                        $otherClients = $people['clients'];
+                    } catch (\Throwable $e) { /* segue com participantes e cliente do snapshot */ }
+                    // Cliente: snapshot da reunião (client_*) ou dados do contato do CRM.
+                    $client = [
+                        'name' => $meeting['client_name'] ?? ($meeting['crm_contact_name'] ?? ''),
+                        'email' => $meeting['client_email'] ?? ($meeting['lead_email'] ?? null),
+                        'phone' => $meeting['client_phone'] ?? ($meeting['crm_contact_phone'] ?? null),
+                    ];
+                    $contactId = !empty($meeting['contact_id']) ? (int)$meeting['contact_id'] : null;
+                }
+            } catch (\Throwable $e) { /* sem reunião vinculada: segue sem destinatários */ }
+        }
+        if ($title === null) $title = $room['title'] ?? null;
+        return [
+            'recipients' => MeetingMinutesDelivery::buildRecipients($participants, $client, $otherClients),
+            'title' => $title,
+            'contact_id' => $contactId,
+        ];
+    }
+
+    /**
+     * Pessoas da reunião fora da lista de participantes internos: o organizador
+     * (assigned_to, senão created_by, com os dados de users) e o lado do cliente
+     * além do snapshot client_* (clientes de agenda_meeting_clients e convidados
+     * de external_guests).
+     *
+     * @param array $meeting Linha de agenda_meetings.
+     * @return array{organizer:?array,clients:array<int,array{name:string,email:?string,phone:?string}>}
+     */
+    private function meetingPeople(array $meeting): array
+    {
+        $organizer = null;
+        $orgId = (int)($meeting['assigned_to'] ?: $meeting['created_by']);
+        if ($orgId > 0) {
+            $u = Database::getInstance()->fetch("SELECT name, email, phone FROM users WHERE id = ? LIMIT 1", [$orgId]);
+            if ($u) $organizer = ['name' => (string)$u['name'], 'email' => $u['email'], 'phone' => $u['phone']];
+        }
+
+        $clients = [];
+        foreach ((new AgendaMeeting())->getClientContacts((int)$meeting['id']) as $c) {
+            $clients[] = ['name' => $c['name'], 'email' => $c['email'], 'phone' => $c['phone']];
+        }
+        $guests = json_decode((string)($meeting['external_guests'] ?? ''), true);
+        foreach (is_array($guests) ? $guests : [] as $g) {
+            if (!is_array($g)) continue;
+            $clients[] = [
+                'name' => trim((string)($g['name'] ?? '')),
+                'email' => $g['email'] ?? null,
+                'phone' => $g['phone'] ?? null,
+            ];
+        }
+        return ['organizer' => $organizer, 'clients' => $clients];
+    }
+
+    /**
      * Reenvia manualmente o link da minuta (botão na tela). Logado, com permissão.
      */
     public function sendMinutes($recToken = null)
     {
-        $this->requireLogin();
         if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
-        $recToken = $this->tokenFromUrl($recToken, 2);
-        $rec = $recToken ? $this->model->findRecordingByToken($recToken) : null;
-        if (!$rec) $this->json(['error' => 'Gravação não encontrada'], 404);
-
-        $user = $this->currentUser();
-        if (!$this->model->canUserSeeRecording($rec, $user['id'], $user['role'])) {
-            $this->json(['error' => 'Sem permissão para esta gravação.'], 403);
-        }
+        $rec = $this->requireRecordingAccess($recToken);
+        $recToken = $rec['token'];
         if (empty($rec['minutes'])) $this->json(['error' => 'Não há minuta para enviar.'], 400);
 
+        // Lista escolhida na tela (marcados + adicionados na hora); sem ela, os da reunião.
+        $body = json_decode((string)file_get_contents('php://input'), true);
+        $chosen = (is_array($body) && isset($body['recipients']) && is_array($body['recipients'])) ? $body['recipients'] : null;
+
+        $user = $this->currentUser();
         $this->releaseSession();
         @set_time_limit(0);
-        $r = $this->deliverMinutes($recToken, true);
-        $this->json(['success' => true] + $r);
+        $r = $this->deliverMinutes($recToken, true, $chosen);
+        if ($r['recipients'] === 0) {
+            $msg = $chosen !== null
+                ? 'Escolha ou adicione pelo menos um destinatário com WhatsApp ou e-mail.'
+                : 'A reunião não tem destinatários com WhatsApp ou e-mail para receber a minuta.';
+            $this->json(['error' => $msg] + $r, 422);
+        }
+        $this->model->updateRecording($recToken, ['minutes_sent_by' => (int)$user['id']]);
+        $after = $this->model->findRecordingByToken($recToken);
+        $this->json(['success' => true, 'sent_at' => $after['minutes_sent_at'] ?? null] + $r);
     }
 
     /**
@@ -1305,14 +1908,49 @@ class VideocallController extends Controller
         $this->renderPlayer($rec, true);
     }
 
+    /**
+     * Status PÚBLICO da transcrição pelo token (sem login), para a página do
+     * link público sair de "Na fila" sozinha quando a transcrição termina.
+     * Devolve só o que a página pública já mostra (ver RecordingShareRules).
+     */
+    public function shareStatus($recToken = null)
+    {
+        $recToken = $this->tokenFromUrl($recToken, 2);
+        $rec = $recToken ? $this->model->findRecordingByToken($recToken) : null;
+        if (!$rec) $this->json(['error' => 'Gravação não encontrada'], 404);
+        header('Cache-Control: no-store');
+        $this->json(RecordingShareRules::publicStatus($rec));
+    }
+
     /** Renderiza a view do player com os dados da gravação. */
     private function renderPlayer($rec, $isPublic)
     {
         $room = $this->model->findById($rec['room_id']);
+        $segmentCount = 0;
+        try { $segmentCount = count((new RecordingSegment())->listByRecording((int)$rec['id'])); } catch (\Throwable $e) {}
+        // Proposta gerada da minuta (só na tela interna, para quem tem o módulo comercial).
+        $canProposals = !$isPublic && Permissions::canAccess($_SESSION['user_role'] ?? null, 'proposals');
+        $linkedProposal = null;
+        if ($canProposals) {
+            try { $linkedProposal = (new ProposalFromRecording(null))->existingFor((int)$rec['id']); } catch (\Throwable $e) {}
+        }
+        // Sugestão de destinatários da minuta (tela interna): os da reunião e quem está logado.
+        $minutesRecipients = [];
+        $me = null;
+        if (!$isPublic) {
+            try { $minutesRecipients = $this->minutesMeeting($rec)['recipients']; } catch (\Throwable $e) {}
+            $u = !empty($_SESSION['user_id']) ? (new User())->findById((int)$_SESSION['user_id']) : null;
+            if ($u) $me = ['name' => (string)$u['name'], 'email' => $u['email'] ?? null, 'phone' => $u['phone'] ?? null];
+        }
         $this->view('videocall/watch', [
             'rec' => $rec,
+            'minutesRecipients' => $minutesRecipients,
+            'me' => $me,
             'room' => $room,
             'isPublic' => $isPublic,
+            'segmentCount' => $segmentCount,
+            'canProposals' => $canProposals,
+            'linkedProposal' => $linkedProposal,
             'videoUrl' => rtrim(baseUrl(''), '/') . '/videocall/recording/' . $rec['token'],
             'segments' => $rec['transcript_json'] ? json_decode($rec['transcript_json'], true) : [],
         ]);
@@ -1404,7 +2042,7 @@ class VideocallController extends Controller
                     if (empty($r['success'])) throw new \RuntimeException($r['error'] ?? 'erro no pedaço ' . $i);
                     $transcriptParts[] = $r['text'];
                     foreach (($r['segments'] ?? []) as $s) {
-                        $segments[] = ['start' => $s['start'] + $offset, 'end' => $s['end'] + $offset, 'text' => $s['text']];
+                        $segments[] = ['start' => $s['start'] + $offset, 'end' => $s['end'] + $offset] + $s;
                     }
                     // Avança o offset pela duração real do pedaço (ou 10 min).
                     $dur = $this->mediaDuration($ffmpeg, $chunk);
@@ -1432,6 +2070,7 @@ class VideocallController extends Controller
         }
         foreach ($tmpFiles as $f) @unlink($f);
 
+        $segments = $this->cleanTranscriptSegments($segments); // silêncio e repetições do Whisper
         // Texto plano com marca de tempo por linha (fácil de copiar/colar no GPT).
         $transcript = '';
         if (!empty($segments)) {
@@ -1464,7 +2103,7 @@ class VideocallController extends Controller
         // este fluxo (transcrição no servidor) não gerava a minuta de texto nem
         // disparava o envio; a unificação cobre isso de brinde. Não interrompe.
         if ($transcript !== '') {
-            try { $this->generateMinutesContent($recToken, $transcript, $ai); }
+            try { $this->generateMinutesContent($recToken, $transcript, $ai, true); }
             catch (\Throwable $e) { if (class_exists('Logger')) Logger::error('minuta pos-transcricao falhou', ['rec' => $recToken, 'error' => $e->getMessage()]); }
         }
         // Resposta já foi enviada ao cliente; nada a retornar aqui.
@@ -1495,16 +2134,10 @@ class VideocallController extends Controller
         return null;
     }
 
-    /** Localiza o binário do ffmpeg (Settings.ffmpeg_path ou PATH). Null se indisponível. */
+    /** Localiza o binário do ffmpeg (mesma regra do remux: RecordingMedia::ffmpegBin). Null se indisponível. */
     private function ffmpegBin()
     {
-        // Sem função de shell habilitada, não há como usar o ffmpeg.
-        if (!$this->fnEnabled('shell_exec') && !$this->fnEnabled('exec') && !$this->fnEnabled('proc_open')) return null;
-        $cfg = trim((string) Config::get('ffmpeg_path'));
-        if ($cfg !== '' && @is_file($cfg)) return $cfg;
-        $probe = $this->runShell('ffmpeg -version');
-        if ($probe && stripos($probe, 'ffmpeg version') !== false) return 'ffmpeg';
-        return null;
+        return RecordingMedia::ffmpegBin();
     }
 
     /** Duração (segundos) de um arquivo via ffmpeg. */
@@ -1588,36 +2221,29 @@ class VideocallController extends Controller
      */
     private function cleanTranscriptSegments($segments)
     {
-        if (!is_array($segments)) return [];
-        $clean = [];
-        foreach ($segments as $s) {
-            $text = trim((string)($s['text'] ?? ''));
-            // remove segmentos vazios ou compostos só de pontuação/reticências
-            $stripped = preg_replace('/[\p{P}\p{Z}\s]+/u', '', $text);
-            if ($stripped === '' || $stripped === null) continue;
-            $start = (float)($s['start'] ?? 0);
-            $end = (float)($s['end'] ?? $start);
-            if ($end < $start) $end = $start;
-            $clean[] = ['start' => $start, 'end' => $end, 'text' => $text];
-        }
-        // ordena por início (e por fim como desempate)
-        usort($clean, function ($a, $b) {
-            if ($a['start'] === $b['start']) return $a['end'] <=> $b['end'];
-            return $a['start'] <=> $b['start'];
-        });
-        // remove repetições consecutivas do mesmo texto no ~mesmo tempo
-        $out = [];
-        foreach ($clean as $seg) {
-            $prev = end($out);
-            if ($prev !== false && $prev['text'] === $seg['text'] && abs($prev['start'] - $seg['start']) < 1.0) continue;
-            $out[] = $seg;
-        }
-        return $out;
+        return TranscriptionQueueRules::cleanSegments($segments);
     }
 
     // ============================================================
     // Helpers
     // ============================================================
+
+    /**
+     * Exige login com o módulo de videochamada e permissão sobre a gravação.
+     * Encerra com JSON de erro; devolve a gravação quando permitido.
+     */
+    private function requireRecordingAccess($recToken)
+    {
+        $this->requireModule('videocall');
+        $recToken = $this->tokenFromUrl($recToken, 2);
+        $rec = $recToken ? $this->model->findRecordingByToken($recToken) : null;
+        if (!$rec) $this->json(['error' => 'Gravação não encontrada'], 404);
+        $user = $this->currentUser();
+        if (!$this->model->canUserSeeRecording($rec, $user['id'], $user['role'])) {
+            $this->json(['error' => 'Sem permissão para esta gravação.'], 403);
+        }
+        return $rec;
+    }
 
     /** Extrai o token da URL quando o roteador não passa como argumento. */
     private function tokenFromUrl($token, $index)
@@ -1688,6 +2314,9 @@ class VideocallController extends Controller
      */
     private function injectWebmDuration($path)
     {
+        // Arquivo grande não cabe na memória do PHP: o erro fatal derrubava o cron
+        // antes de gravar a gravação no banco, e ela nunca era publicada.
+        if (!RecordingMedia::canInjectDuration((int)@filesize($path))) return null;
         $data = @file_get_contents($path);
         if ($data === false || strlen($data) < 64) return null;
         $len = strlen($data);
@@ -1861,7 +2490,10 @@ class VideocallController extends Controller
      * Todos os campos são strings seguras para inserir no prompt.
      *
      * @param  array $rec  Linha de video_recordings
-     * @return array{title:string, meeting_type:string, meeting_at:string, participants:string}
+     * Também traz organizer (responsável pela reunião) e guests (nomes dos
+     * clientes e convidados externos, separados por vírgula).
+     *
+     * @return array{title:string, meeting_type:string, meeting_at:string, participants:string, organizer:string, guests:string}
      */
     private function buildMeetingContext(array $rec): array
     {
@@ -1870,6 +2502,8 @@ class VideocallController extends Controller
             'meeting_type' => '',
             'meeting_at'   => '',
             'participants' => '',
+            'organizer'    => '',
+            'guests'       => '',
         ];
 
         // 1) Sala de vídeo → título e meeting_id
@@ -1907,6 +2541,15 @@ class VideocallController extends Controller
                     if (!empty($parts)) {
                         $ctx['participants'] = implode(', ', array_column($parts, 'name'));
                     }
+
+                    // Organizador e convidados (clientes e convidados externos).
+                    $full = (new AgendaMeeting())->findById($meetingId);
+                    if ($full) {
+                        $people = $this->meetingPeople($full);
+                        $ctx['organizer'] = trim((string)($people['organizer']['name'] ?? ''));
+                        $names = array_merge([trim((string)($full['client_name'] ?? ''))], array_column($people['clients'], 'name'));
+                        $ctx['guests'] = implode(', ', array_values(array_unique(array_filter($names, 'strlen'))));
+                    }
                 }
             } catch (\Throwable $e) { /* ignora — usa o que já tem */ }
         }
@@ -1933,64 +2576,9 @@ class VideocallController extends Controller
      * @param  OpenAiClient $ai
      * @return string  JSON serializado (ou '' em caso de falha)
      */
-    private function generateMinutesJson(string $transcript, array $ctx, OpenAiClient $ai): string
+    private function generateMinutesJson(string $transcript, array $ctx, $ai): string
     {
-        if (!$ai->isConfigured() || $transcript === '') return '';
-
-        // Monta o cabeçalho de contexto para enriquecer o prompt.
-        $header = '';
-        if ($ctx['title'])        $header .= "Reunião: {$ctx['title']}\n";
-        if ($ctx['meeting_type']) $header .= "Tipo: {$ctx['meeting_type']}\n";
-        if ($ctx['meeting_at'])   $header .= "Data/hora: {$ctx['meeting_at']}\n";
-        if ($ctx['participants']) $header .= "Participantes: {$ctx['participants']}\n";
-        if ($header !== '')       $header .= "\n";
-
-        $systemPrompt =
-            'Você é um assistente especializado em gerar minutas de reunião em português do Brasil. ' .
-            'Analise a transcrição fornecida e produza uma minuta estruturada. ' .
-            'Responda SOMENTE com um objeto JSON válido com estas 5 chaves (sem nenhum texto fora do JSON): ' .
-            '"resumo" (string: parágrafo geral descrevendo o contexto e objetivo da reunião), ' .
-            '"topicos" (array de strings: principais tópicos discutidos e concluídos, em bullets), ' .
-            '"topicos_nao_resolvidos" (array de strings: tópicos citados mas sem conclusão, sem encaminhamento claro ou deixados em aberto), ' .
-            '"decisoes" (array de strings: decisões formalmente tomadas durante a reunião), ' .
-            '"proximos_passos" (array de strings: tarefas, ações e próximos passos identificados, ' .
-            'idealmente com responsável e prazo quando mencionados na transcrição). ' .
-            'Se uma seção não tiver conteúdo claro na transcrição, retorne array vazio []. ' .
-            'Seja direto e objetivo; evite repetir informações entre seções.';
-
-        $userPrompt = $header .
-            "Transcrição da reunião (formato [mm:ss] texto):\n\n" .
-            mb_substr($transcript, 0, 48000);
-
-        $res = $ai->chat(
-            [
-                ['role' => 'system', 'content' => $systemPrompt],
-                ['role' => 'user',   'content' => $userPrompt],
-            ],
-            [
-                'model'           => 'gpt-4o-mini',
-                'temperature'     => 0.3,
-                'max_tokens'      => 1200,
-                'response_format' => ['type' => 'json_object'],
-                'timeout'         => 60,
-            ]
-        );
-
-        if (empty($res['success'])) return '';
-
-        // Valida que veio um JSON com as chaves esperadas; normaliza se necessário.
-        $data = json_decode($res['content'], true);
-        if (!is_array($data)) return '';
-
-        $minutes = [
-            'resumo'                => trim((string)($data['resumo']          ?? '')),
-            'topicos'               => array_values(array_filter((array)($data['topicos']               ?? []), 'is_string')),
-            'topicos_nao_resolvidos'=> array_values(array_filter((array)($data['topicos_nao_resolvidos'] ?? []), 'is_string')),
-            'decisoes'              => array_values(array_filter((array)($data['decisoes']              ?? []), 'is_string')),
-            'proximos_passos'       => array_values(array_filter((array)($data['proximos_passos']       ?? []), 'is_string')),
-        ];
-
-        return json_encode($minutes, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        return (new MeetingMinutesGenerator($ai))->generate($transcript, $ctx);
     }
 
     /** Página simples de mensagem (link inválido/expirado/encerrado). */

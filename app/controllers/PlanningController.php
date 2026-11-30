@@ -4,6 +4,14 @@ class PlanningController extends Controller
 {
     private $cardModel;
 
+    /**
+     * Quantos cards renderizar por coluna no 1º carregamento do Kanban. O
+     * excedente vem por "Carregar mais" (columnCards). Valor alto o bastante
+     * para o uso diário caber de primeira, mas que evita pintar centenas de
+     * cards de uma vez (lag/altura gigante) em colunas como "Concluído".
+     */
+    private const KANBAN_PAGE_SIZE = 50;
+
     public function __construct()
     {
         $this->cardModel = new PlanningCard();
@@ -23,34 +31,16 @@ class PlanningController extends Controller
 
         $this->requireRole(['super_admin', 'attendant', 'whatsapp_agent', 'developer', 'analyst', 'comercial']);
 
-        $filters = [];
-        // Filtros de múltipla escolha (arrays). Aceita valores únicos por compatibilidade.
-        if (!empty($_GET['company_id'])) $filters['company_id'] = array_filter((array)$_GET['company_id'], fn($v) => $v !== '');
-        if (!empty($_GET['assigned_to'])) $filters['assigned_to'] = array_filter((array)$_GET['assigned_to'], fn($v) => $v !== '');
-        if (!empty($_GET['created_by'])) $filters['created_by'] = array_filter((array)$_GET['created_by'], fn($v) => $v !== '');
-        if (!empty($_GET['statuses'])) $filters['statuses'] = array_filter((array)$_GET['statuses'], fn($v) => $v !== '');
-        if (!empty($_GET['order'])) $filters['order'] = $_GET['order'];
+        $filters = $this->kanbanFiltersFromRequest($_GET, $user);
+        $allowedCompanies = $filters['allowed_companies'] ?? null;
 
-        // whatsapp_agent, developer e analyst só veem cards atribuídos a eles (forçar filtro)
-        if (in_array($user['role'], ['whatsapp_agent', 'developer', 'analyst', 'comercial'])) {
-            $filters['assigned_to'] = [$user['id']];
-        }
-
-        // Para super_admin e attendant: pré-filtrar pelo usuário logado por padrão
-        // a menos que o usuário explicitamente escolha "Todos" (via parâmetro show_all=1)
-        if (in_array($user['role'], ['super_admin', 'attendant'])) {
-            if (empty($_GET['show_all']) && empty($_GET['assigned_to'])) {
-                $filters['assigned_to'] = [$user['id']];
-            }
-        }
-
-        // Controle de acesso por empresa
-        $allowedCompanies = PlanningCard::getUserAllowedCompanies($user['id'], $user['role']);
-        if ($allowedCompanies !== null) {
-            $filters['allowed_companies'] = $allowedCompanies;
-        }
-
-        $grouped = $this->cardModel->getGroupedByStatus($filters);
+        // Kanban paginado: renderiza só o 1º lote por coluna (evita página gigante
+        // e lag quando uma coluna tem centenas de cards). O resto vem via
+        // columnCards() sob demanda ("Carregar mais"). As contagens totais
+        // alimentam o botão. KANBAN_PAGE_SIZE é grande o bastante para o uso
+        // normal caber de primeira, mas limita colunas enormes (ex.: Concluído).
+        $grouped = $this->cardModel->getGroupedByStatus($filters, self::KANBAN_PAGE_SIZE);
+        $columnCounts = $this->cardModel->getColumnCounts($filters);
 
         $companyModel = new Company();
         // Atendente/agent só vê empresas que tem acesso
@@ -72,15 +62,29 @@ class PlanningController extends Controller
             $teamMembers = $userModel->getByRoles(['super_admin', 'attendant', 'whatsapp_agent', 'analyst', 'developer']);
         }
 
-        // Listas específicas por papel para os seletores do card.
-        // "Atendente" é o DONO do card (assigned_to): inclui developer para que um
-        // desenvolvedor também possa ser dono, não só técnico responsável.
-        $attendantsList = $userModel->getByRoles(['super_admin', 'attendant', 'whatsapp_agent', 'analyst', 'developer']);
-        $techniciansList = $userModel->getByRoles(['developer']);
-        $analystsList = $userModel->getByRoles(['analyst']);
+        // Listas específicas por papel para os seletores do card. A elegibilidade
+        // de cada campo (Atendente/Técnico/Analista) vem de AssignmentRules —
+        // fonte única usada também na validação do servidor (store/update), para
+        // que dropdown e persistência nunca divirjam.
+        // Regra: atendente e analista PODEM ser técnico; developer (técnico) NÃO
+        // pode ser analista.
+        $attendantsList = $userModel->getByRoles(AssignmentRules::rolesForField(AssignmentRules::FIELD_ATTENDANT));
+        $techniciansList = $userModel->getByRoles(AssignmentRules::rolesForField(AssignmentRules::FIELD_TECHNICAL));
+        $analystsList = $userModel->getByRoles(AssignmentRules::rolesForField(AssignmentRules::FIELD_ANALYST));
 
         // Lista de solicitantes (criadores dos cards) para o filtro
         $requesters = $this->cardModel->getRequesters($allowedCompanies);
+
+        // (Atividade predecessora agora usa autocomplete via planning/searchCards,
+        // em vez de um <select> com todos os cards — inviável com muitos cards.)
+
+        // Contadores dos atalhos do Planejamento no celular. Cada um aplica os
+        // filtros atuais + o próprio atalho (é o número que a lista vai mostrar).
+        $quickCounts = [
+            'mine'  => $this->cardModel->countCards(array_merge(array_diff_key($filters, ['assigned_none' => 1]), ['assigned_to' => [$user['id']]])),
+            'late'  => $this->cardModel->countCards(array_merge($filters, ['deadline' => 'late'])),
+            'today' => $this->cardModel->countCards(array_merge($filters, ['deadline' => 'today'])),
+        ];
 
         $this->view('planning/index', [
             'user' => $user,
@@ -91,24 +95,307 @@ class PlanningController extends Controller
             'techniciansList' => $techniciansList,
             'analystsList' => $analystsList,
             'requesters' => $requesters,
+            'columnCounts' => $columnCounts,
+            'kanbanPageSize' => self::KANBAN_PAGE_SIZE,
             'filters' => $filters,
+            'quickCounts' => $quickCounts,
+            // Qual visão abrir (kanban|calendar) — preserva a aba ao filtrar.
+            'activeView' => (($_GET['view'] ?? '') === 'calendar') ? 'calendar' : 'kanban',
         ]);
     }
 
-    // API: Retornar cards para o calendário (JSON)
-    public function calendar()
+    /**
+     * Filtros do Kanban a partir da query string + escopo do usuário. Fonte
+     * única para index(), columnCards() e countCards(), para que o 1º lote, o
+     * "Carregar mais" e os contadores usem exatamente o mesmo recorte.
+     *
+     * - company_id[], assigned_to[] (com 'none'), created_by[], statuses[], order, q
+     * - priority[] (low|medium|high|urgent), technical[] (ids ou 'none'),
+     *   deadline (late|today|week) — usados pelos filtros da tela do celular.
+     * - Papéis whatsapp_agent/developer/analyst/comercial: só os próprios cards.
+     * - super_admin/attendant: sem show_all e sem responsável escolhido, pré-filtra
+     *   pelo próprio usuário.
+     */
+    private function kanbanFiltersFromRequest(array $src, array $user): array
+    {
+        $list = fn($key) => array_values(array_filter((array) ($src[$key] ?? []), fn($v) => $v !== '' && $v !== null));
+
+        $filters = [];
+        foreach (['company_id', 'assigned_to', 'created_by', 'statuses'] as $key) {
+            if (!empty($src[$key])) $filters[$key] = $list($key);
+        }
+        if (!empty($src['order'])) $filters['order'] = (string) $src['order'];
+        if (isset($src['q']) && trim((string) $src['q']) !== '') $filters['q'] = trim((string) $src['q']);
+
+        $prios = array_values(array_intersect(['low', 'medium', 'high', 'urgent'], $list('priority')));
+        if (!empty($prios)) $filters['priority'] = $prios;
+        $tech = array_values(array_filter($list('technical'), fn($v) => $v === 'none' || ctype_digit((string) $v)));
+        if (!empty($tech)) $filters['technical'] = $tech;
+        $deadline = (string) ($src['deadline'] ?? '');
+        if (in_array($deadline, ['late', 'today', 'week'], true)) $filters['deadline'] = $deadline;
+
+        if (in_array($user['role'], ['whatsapp_agent', 'developer', 'analyst', 'comercial'])) {
+            $filters['assigned_to'] = [$user['id']];
+        } elseif (in_array($user['role'], ['super_admin', 'attendant'])) {
+            if (empty($src['show_all']) && empty($src['assigned_to'])) {
+                $filters['assigned_to'] = [$user['id']];
+            }
+        }
+
+        $allowedCompanies = PlanningCard::getUserAllowedCompanies($user['id'], $user['role']);
+        if ($allowedCompanies !== null) {
+            $filters['allowed_companies'] = $allowedCompanies;
+        }
+
+        return $filters;
+    }
+
+    /**
+     * API: total de cards para um conjunto de filtros (mesmos parâmetros do
+     * Kanban). Usado pelo botão "Ver N cards" dos filtros no celular.
+     */
+    public function countCards()
+    {
+        $this->requireRole(['super_admin', 'attendant', 'whatsapp_agent', 'developer', 'analyst', 'comercial']);
+        $filters = $this->kanbanFiltersFromRequest($_GET, $this->currentUser());
+        $this->json(['total' => $this->cardModel->countCards($filters)]);
+    }
+
+    /**
+     * Exporta, em PDF, o cronograma consolidado das atividades do Planejamento
+     * agrupadas pela empresa responsável.
+     *
+     * Reaproveita os MESMOS filtros da tela (empresa, responsável, solicitante,
+     * status, busca) e o controle de acesso por empresa do Kanban — ou seja, o
+     * PDF reflete exatamente o recorte que o usuário está vendo.
+     *
+     * Por padrão mostra só as atividades ativas (próximas etapas), ocultando
+     * concluídas/negadas/arquivadas; o usuário escolhe na hora incluir todas
+     * passando ?all=1 (checkbox "Incluir concluídas/arquivadas" na tela).
+     *
+     * A montagem/ordenação/agrupamento fica em PlanningScheduleRules (regra pura
+     * testável), que é a fonte única de verdade com os testes.
+     */
+    public function exportSchedulePdf()
     {
         $this->requireRole(['super_admin', 'attendant', 'whatsapp_agent', 'developer', 'analyst', 'comercial']);
         $user = $this->currentUser();
 
-        $start = $_GET['start'] ?? date('Y-m-01');
-        $end = $_GET['end'] ?? date('Y-m-t 23:59:59');
+        // O cronograma em PDF agora é um CALENDÁRIO mensal visual (uma página
+        // por mês), fiel ao calendário da tela. O único filtro oferecido na
+        // exportação é a empresa (uma ou várias); "geral" = todas as que o
+        // usuário pode ver. As cores saem da mesma regra de prazo/status do
+        // calendário (PlanningScheduleRules::deadlineCategory).
+        $filters = [];
+        if (!empty($_GET['company_id'])) {
+            $filters['company_id'] = array_filter((array)$_GET['company_id'], fn($v) => $v !== '');
+        }
 
+        // whatsapp_agent/developer/analyst/comercial só exportam os próprios cards.
+        if (in_array($user['role'], ['whatsapp_agent', 'developer', 'analyst', 'comercial'])) {
+            $filters['assigned_to'] = [$user['id']];
+        }
+
+        // Controle de acesso por empresa (igual ao Kanban/calendário). Vale
+        // sempre, independente dos filtros: nunca exporta empresa sem acesso.
+        $allowedCompanies = PlanningCard::getUserAllowedCompanies($user['id'], $user['role']);
+        if ($allowedCompanies !== null) {
+            $filters['allowed_companies'] = $allowedCompanies;
+        }
+
+        // Só demandas ATIVAS entram no calendário (espelha o calendário da tela,
+        // que oculta concluídas/negadas/arquivadas do fluxo visual de datas).
+        $filters['statuses'] = array_values(array_filter(
+            array_keys(PlanningScheduleRules::STATUS_LABELS),
+            fn($s) => PlanningScheduleRules::isActive($s)
+        ));
+
+        // Busca todas as demandas (dentro do escopo/empresa). O recorte por mês
+        // é feito depois, a partir das datas reais das demandas.
+        $cards = $this->cardModel->getForSchedule($filters);
+
+        // Mantém apenas as demandas que têm pelo menos uma data (as sem data não
+        // aparecem no calendário) e descobre os meses a renderizar: um por mês
+        // tocado, do primeiro ao último (intervalo contíguo).
+        $dated = array_values(array_filter(
+            $cards,
+            fn($c) => !empty(PlanningScheduleRules::cardDays($c))
+        ));
+        $months = PlanningScheduleRules::monthsForCards($dated);
+        $total = count($dated);
+
+        if (!PdfGenerator::isAvailable()) {
+            $this->renderSchedulePdfUnavailable();
+            return;
+        }
+
+        // Pré-monta, para cada mês, as semanas do grid já com os SEGMENTOS
+        // contínuos (uma faixa por demanda ao longo dos dias, em vez de repetir
+        // a demanda em cada célula). A view só desenha o que vem pronto daqui.
+        $today = date('Y-m-d');
+        $viewMonths = [];
+        foreach ($months as $ym) {
+            $y = (int) substr($ym, 0, 4);
+            $m = (int) substr($ym, 5, 2);
+            $grid = PlanningScheduleRules::monthGrid($y, $m);
+            $weeks = [];
+            foreach ($grid as $weekDays) {
+                // Recorta as faixas ao mês da página: nada aparece sobre dias de
+                // outro mês; faixas que atravessam a virada continuam do dia 1.
+                $seg = PlanningScheduleRules::weekSegments($dated, $weekDays, $today, $ym);
+                $weeks[] = [
+                    'days'     => $weekDays,
+                    'segments' => $seg['segments'],
+                    'lanes'    => $seg['lanes'],
+                ];
+            }
+            $viewMonths[] = [
+                'ym'    => $ym,
+                'label' => PlanningScheduleRules::monthLabel($ym),
+                'weeks' => $weeks,
+            ];
+        }
+
+        // Monta o HTML do documento a partir da view dedicada.
+        ob_start();
+        $viewTotal = $total;
+        $viewWeekdays = PlanningScheduleRules::WEEKDAY_LABELS;
+        $viewLegend = PlanningScheduleRules::legendForCards($dated, $today);
+        $viewGeneratedAt = date('d/m/Y H:i');
+        // O único filtro escolhido pelo usuário na exportação é a empresa; o
+        // 'statuses' acima é regra fixa (só ativas), não entra no resumo.
+        $labelFilters = [];
+        if (!empty($filters['company_id'])) $labelFilters['company_id'] = $filters['company_id'];
+        $resolvedLabels = $this->scheduleFilterLabels($labelFilters, $allowedCompanies);
+        $viewFiltersLabel = PlanningScheduleRules::filtersSummary($resolvedLabels);
+
+        // ----- Dados da CAPA (1ª página) -----
+        // Empresa: nomes selecionados, ou "Todas as empresas" quando "Geral".
+        $viewCompanyLabel = trim((string) ($resolvedLabels['company'] ?? ''));
+        if ($viewCompanyLabel === '') {
+            $viewCompanyLabel = 'Todas as empresas';
+        }
+        // Período derivado dos meses com demanda (ex.: "Agosto 2026 – Setembro 2026").
+        $viewPeriodLabel = PlanningScheduleRules::periodLabel($months);
+
+        require APP_PATH . '/views/planning/schedule_pdf.php';
+        $html = ob_get_clean();
+
+        try {
+            // Documento HTML completo (com @page e CSS próprios): usamos
+            // fromDocument para o dompdf NÃO injetar o CSS genérico de tabela
+            // do wrap() (que quebrava a largura/bordas do calendário).
+            $pdf = PdfGenerator::fromDocument($html, APP_PATH, null, 'A4', 'landscape');
+        } catch (\Throwable $e) {
+            $this->renderSchedulePdfUnavailable($e->getMessage());
+            return;
+        }
+
+        $name = 'cronograma-planejamento-' . date('Y-m-d') . '.pdf';
+        header('Content-Type: application/pdf');
+        header('Content-Disposition: attachment; filename="' . $name . '"');
+        header('Content-Length: ' . strlen($pdf));
+        header('Cache-Control: private, no-store');
+        echo $pdf;
+        exit;
+    }
+
+    /**
+     * Resolve os nomes legíveis dos filtros aplicados, para o resumo no
+     * cabeçalho do PDF. Retorna o mapa esperado por
+     * PlanningScheduleRules::filtersSummary (chaves company/assigned/requester/
+     * statuses/q). Não expõe o escopo de empresas (allowed_companies), que é
+     * controle de acesso, não um filtro escolhido pelo usuário.
+     */
+    private function scheduleFilterLabels(array $filters, $allowedCompanies = null): array
+    {
+        $labels = [];
+
+        // Empresas.
+        if (!empty($filters['company_id'])) {
+            $ids = array_values(array_unique(array_filter(array_map('intval', (array)$filters['company_id']))));
+            if (!empty($ids)) {
+                $companyModel = new Company();
+                $names = [];
+                foreach ($companyModel->getAll() as $c) {
+                    if (in_array((int)$c['id'], $ids, true)) $names[] = $c['name'];
+                }
+                if (!empty($names)) $labels['company'] = implode(', ', $names);
+            }
+        }
+
+        // Responsáveis (com 'none' = sem responsável).
+        if (!empty($filters['assigned_to'])) {
+            $raw = (array)$filters['assigned_to'];
+            $ids = array_values(array_unique(array_filter(array_map('intval', $raw))));
+            $names = [];
+            if (!empty($ids)) {
+                $userModel = new User();
+                foreach ($userModel->getByRoles(['super_admin', 'attendant', 'whatsapp_agent', 'analyst', 'developer', 'comercial']) as $u) {
+                    if (in_array((int)$u['id'], $ids, true)) $names[] = $u['name'];
+                }
+            }
+            if (in_array('none', $raw, true)) $names[] = 'Sem responsável';
+            if (!empty($names)) $labels['assigned'] = implode(', ', $names);
+        }
+
+        // Solicitantes.
+        if (!empty($filters['created_by'])) {
+            $ids = array_values(array_unique(array_filter(array_map('intval', (array)$filters['created_by']))));
+            if (!empty($ids)) {
+                $names = [];
+                foreach ($this->cardModel->getRequesters($allowedCompanies) as $r) {
+                    if (in_array((int)$r['id'], $ids, true)) $names[] = $r['name'];
+                }
+                if (!empty($names)) $labels['requester'] = implode(', ', $names);
+            }
+        }
+
+        // Status.
+        if (!empty($filters['statuses'])) {
+            $sts = array_values(array_filter((array)$filters['statuses'], fn($v) => $v !== ''));
+            if (!empty($sts)) {
+                $labels['statuses'] = implode(', ', array_map(
+                    fn($s) => PlanningScheduleRules::statusLabel($s),
+                    $sts
+                ));
+            }
+        }
+
+        // Busca livre.
+        if (isset($filters['q']) && trim((string)$filters['q']) !== '') {
+            $labels['q'] = '"' . trim((string)$filters['q']) . '"';
+        }
+
+        return $labels;
+    }
+
+    /** Mensagem amigável quando o gerador de PDF não está disponível. */
+    private function renderSchedulePdfUnavailable(string $detail = ''): void
+    {
+        http_response_code(503);
+        $msg = 'Não foi possível gerar o PDF do cronograma.';
+        if ($detail !== '') {
+            $msg .= ' ' . $detail;
+        }
+        header('Content-Type: text/plain; charset=UTF-8');
+        echo $msg;
+        exit;
+    }
+
+    /**
+     * Monta os filtros do calendário a partir do $_GET + escopo do usuário.
+     * Reutilizado por calendar() e calendarUndated() para não duplicar as
+     * regras de empresa/responsável/busca.
+     */
+    private function calendarFilters(array $user): array
+    {
         $filters = [];
         if (!empty($_GET['company_id'])) $filters['company_id'] = array_filter((array)$_GET['company_id'], fn($v) => $v !== '');
         if (!empty($_GET['assigned_to'])) $filters['assigned_to'] = array_filter((array)$_GET['assigned_to'], fn($v) => $v !== '');
         if (!empty($_GET['statuses'])) $filters['statuses'] = array_filter((array)$_GET['statuses'], fn($v) => $v !== '');
         if (!empty($_GET['hide_completed'])) $filters['hide_completed'] = true;
+        if (isset($_GET['q']) && trim((string)$_GET['q']) !== '') $filters['q'] = trim((string)$_GET['q']);
 
         // whatsapp_agent/developer/analyst/comercial só veem os próprios cards
         if (in_array($user['role'], ['whatsapp_agent', 'developer', 'analyst', 'comercial'])) {
@@ -120,6 +407,20 @@ class PlanningController extends Controller
         if ($allowedCompanies !== null) {
             $filters['allowed_companies'] = $allowedCompanies;
         }
+
+        return $filters;
+    }
+
+    // API: Retornar cards para o calendário (JSON)
+    public function calendar()
+    {
+        $this->requireRole(['super_admin', 'attendant', 'whatsapp_agent', 'developer', 'analyst', 'comercial']);
+        $user = $this->currentUser();
+
+        $start = $_GET['start'] ?? date('Y-m-01');
+        $end = $_GET['end'] ?? date('Y-m-t 23:59:59');
+
+        $filters = $this->calendarFilters($user);
 
         $cards = $this->cardModel->getForCalendar($start, $end, $filters);
 
@@ -138,7 +439,174 @@ class PlanningController extends Controller
             ];
         }
 
-        $this->json($events);
+        // Contagem de demandas ATIVAS sem nenhuma data (não entram no calendário).
+        // Alimenta o aviso "X demandas sem data" + botão Revisar.
+        $undatedCount = count($this->cardModel->getUndated($filters));
+
+        // Períodos de recesso visíveis na faixa, para o calendário pintar as
+        // faixas de "ninguém trabalha". Tolerante a ambiente sem a tabela.
+        $recess = [];
+        try {
+            $recessModel = new RecessPeriod();
+            foreach ($recessModel->getForRange($start, $end) as $rp) {
+                $recess[] = [
+                    'id'         => (int) $rp['id'],
+                    'title'      => $rp['title'],
+                    'start_date' => $rp['start_date'],
+                    'end_date'   => $rp['end_date'],
+                    'company_id' => $rp['company_id'] !== null ? (int) $rp['company_id'] : null,
+                ];
+            }
+        } catch (\Throwable $e) {
+            $recess = [];
+        }
+
+        $this->json(['events' => $events, 'undated_count' => $undatedCount, 'recess' => $recess]);
+    }
+
+    /**
+     * API: Lista as demandas ATIVAS sem data (para o modal "Revisar").
+     * Mesmo escopo/filtros do calendário.
+     */
+    public function calendarUndated()
+    {
+        $this->requireRole(['super_admin', 'attendant', 'whatsapp_agent', 'developer', 'analyst', 'comercial']);
+        $user = $this->currentUser();
+
+        $filters = $this->calendarFilters($user);
+        $cards = $this->cardModel->getUndated($filters);
+
+        $out = [];
+        foreach ($cards as $card) {
+            $out[] = [
+                'id' => $card['id'],
+                'title' => $card['title'],
+                'priority' => $card['priority'],
+                'status' => $card['status'],
+                'assigned_name' => $card['assigned_name'] ?? 'Não atribuído',
+                'company_name' => $card['company_name'] ?? '',
+            ];
+        }
+
+        $this->json(['cards' => $out]);
+    }
+
+    /**
+     * API: busca de cards para o autocomplete de "atividade predecessora".
+     * ?q=termo&exclude=cardId — retorna até 30 cards (id, título, empresa, status).
+     * Respeita o escopo de empresas do usuário.
+     */
+    public function searchCards()
+    {
+        $this->requireRole(['super_admin', 'attendant', 'whatsapp_agent', 'developer', 'analyst', 'comercial']);
+        $user = $this->currentUser();
+
+        $q = trim((string) ($_GET['q'] ?? ''));
+        $exclude = !empty($_GET['exclude']) ? (int) $_GET['exclude'] : null;
+
+        $allowedCompanies = PlanningCard::getUserAllowedCompanies($user['id'], $user['role']);
+        $cards = $this->cardModel->getSelectableCards($exclude, $allowedCompanies, $q, 30);
+
+        $out = [];
+        foreach ($cards as $c) {
+            $out[] = [
+                'id' => (int) $c['id'],
+                'title' => $c['title'],
+                'company_name' => $c['company_name'] ?? '',
+                'status' => $c['status'],
+            ];
+        }
+        $this->json(['cards' => $out]);
+    }
+
+    /**
+     * Períodos de recesso (datas em que ninguém trabalha). Cadastro usado pela
+     * cascata de atividade predecessora para deslocar automaticamente cards que
+     * cairiam dentro do recesso.
+     *
+     * - GET  planning/recessPeriods        -> lista todos (JSON).
+     * - POST planning/recessPeriods        -> cria (title, start_date, end_date,
+     *                                          company_id opcional).
+     * Apenas super_admin gerencia (regra global que afeta todo o cronograma).
+     */
+    public function recessPeriods()
+    {
+        $this->requireRole(['super_admin']);
+        $recessModel = new RecessPeriod();
+
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            $title = trim((string) ($_POST['title'] ?? ''));
+            $start = trim((string) ($_POST['start_date'] ?? ''));
+            $end = trim((string) ($_POST['end_date'] ?? ''));
+            $companyId = !empty($_POST['company_id']) ? (int) $_POST['company_id'] : null;
+
+            if ($title === '' || $start === '' || $end === '') {
+                $this->json(['error' => 'Título, início e fim são obrigatórios.'], 400);
+            }
+            $startTs = strtotime($start);
+            $endTs = strtotime($end);
+            if ($startTs === false || $endTs === false) {
+                $this->json(['error' => 'Datas inválidas.'], 400);
+            }
+            if ($endTs < $startTs) {
+                $this->json(['error' => 'O fim do recesso não pode ser antes do início.'], 400);
+            }
+
+            $user = $this->currentUser();
+            $id = $recessModel->create([
+                'title'      => $title,
+                'start_date' => date('Y-m-d', $startTs),
+                'end_date'   => date('Y-m-d', $endTs),
+                'company_id' => $companyId,
+                'created_by' => $user['id'] ?? null,
+            ]);
+            $this->json(['success' => true, 'recess' => $recessModel->findById($id)]);
+        }
+
+        // GET: lista todos.
+        $this->json(['recess' => $recessModel->all()]);
+    }
+
+    /**
+     * Exclui um período de recesso. POST planning/deleteRecess/{id}.
+     * Só super_admin. Excluir um recesso NÃO recalcula cards já gravados —
+     * o deslocamento só reage a mudanças de data em cascata.
+     */
+    public function deleteRecess($id = null)
+    {
+        $this->requireRole(['super_admin']);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$id) {
+            $this->json(['error' => 'Requisição inválida'], 400);
+        }
+        $recessModel = new RecessPeriod();
+        $recessModel->delete((int) $id);
+        $this->json(['success' => true]);
+    }
+
+    /**
+     * API: próximo lote de cards de UMA coluna do Kanban (paginação por coluna).
+     * Recebe ?status=&offset= e os mesmos filtros do Kanban. Devolve os cards já
+     * com os campos usados pelo card do board, para o front injetar sem reload.
+     */
+    public function columnCards()
+    {
+        $this->requireRole(['super_admin', 'attendant', 'whatsapp_agent', 'developer', 'analyst', 'comercial']);
+        $user = $this->currentUser();
+
+        $status = $_GET['status'] ?? '';
+        $validStatuses = ['open', 'in_progress', 'em_revisao_interna', 'waiting_client', 'em_homologacao', 'aprovado_producao', 'completed', 'denied', 'archived'];
+        if (!in_array($status, $validStatuses, true)) {
+            $this->json(['error' => 'Status inválido'], 400);
+        }
+        $offset = max(0, (int) ($_GET['offset'] ?? 0));
+
+        // Reconstrói os mesmos filtros do Kanban (index), para o lote bater com o
+        // que já está na tela.
+        $filters = $this->kanbanFiltersFromRequest($_GET, $user);
+
+        $cards = $this->cardModel->getColumnCards($status, $filters, $offset, self::KANBAN_PAGE_SIZE);
+
+        $this->json(['cards' => $cards, 'status' => $status, 'offset' => $offset, 'page_size' => self::KANBAN_PAGE_SIZE]);
     }
 
     // Criar card
@@ -175,10 +643,62 @@ class PlanningController extends Controller
             'end_date' => !empty($_POST['end_date']) ? $_POST['end_date'] : null,
             'client_start_date' => !empty($_POST['client_start_date']) ? $_POST['client_start_date'] : null,
             'client_end_date' => !empty($_POST['client_end_date']) ? $_POST['client_end_date'] : null,
+            'predecessor_id' => !empty($_POST['predecessor_id']) ? (int) $_POST['predecessor_id'] : null,
+            'predecessor_lag_days' => isset($_POST['predecessor_lag_days']) ? max(0, (int) $_POST['predecessor_lag_days']) : 0,
             'position' => 0,
         ];
 
+        // Valida a elegibilidade dos responsáveis informados (Atendente/Técnico/
+        // Analista) contra AssignmentRules. Na criação todos os três campos são
+        // "novos", então todos os que vierem preenchidos são validados.
+        $assignError = $this->validateAssignments([
+            AssignmentRules::FIELD_ATTENDANT => $data['assigned_to'],
+            AssignmentRules::FIELD_TECHNICAL => $data['technical_responsible_id'],
+            AssignmentRules::FIELD_ANALYST   => $data['analyst_id'],
+        ]);
+        if ($assignError !== null) {
+            if ($this->isAjax()) {
+                $this->json(['error' => $assignError], 422);
+            }
+            flash('error', $assignError);
+            $this->redirect('planning');
+        }
+
         $cardId = $this->cardModel->create($data);
+
+        // Se o card nasce com predecessor e ainda não tem datas próprias, já as
+        // deriva do término do predecessor (começa logo após ele). A cascata
+        // em PlanningRules respeita o due_date como teto.
+        if ($data['predecessor_id']) {
+            $predecessor = $this->cardModel->findById($data['predecessor_id']);
+            if ($predecessor && !empty($predecessor['end_date'])) {
+                // Recessos aplicáveis à empresa do card (globais + da empresa),
+                // para o cálculo automático já nascer pulando o recesso.
+                $recess = [];
+                try {
+                    $recessModel = new RecessPeriod();
+                    $recess = $recessModel->getApplicable(
+                        !empty($data['company_id']) ? (int) $data['company_id'] : null
+                    );
+                } catch (\Throwable $e) {
+                    $recess = [];
+                }
+                $newDates = PlanningRules::recalcDependentDatesWithRecess(
+                    $predecessor['end_date'],
+                    $data['start_date'],
+                    $data['end_date'],
+                    $data['due_date'],
+                    $data['predecessor_lag_days'],
+                    $recess
+                );
+                if ($newDates !== null) {
+                    $this->cardModel->update($cardId, [
+                        'start_date' => $newDates['start_date'],
+                        'end_date'   => $newDates['end_date'],
+                    ]);
+                }
+            }
+        }
 
         // Notificar responsável se atribuído
         if ($data['assigned_to'] && $data['assigned_to'] != $user['id']) {
@@ -232,6 +752,7 @@ class PlanningController extends Controller
             'comments' => $comments,
             'attachments' => $attachments,
             'tasks' => $this->cardModel->getTasks($id),
+            'history' => $this->cardModel->getHistory($id),
         ];
 
         // Se o card está vinculado a uma demanda, buscar dados da demanda
@@ -295,6 +816,19 @@ class PlanningController extends Controller
         if (isset($_POST['end_date'])) $data['end_date'] = $_POST['end_date'] ?: null;
         if (isset($_POST['client_start_date'])) $data['client_start_date'] = $_POST['client_start_date'] ?: null;
         if (isset($_POST['client_end_date'])) $data['client_end_date'] = $_POST['client_end_date'] ?: null;
+        // Atividade predecessora (dependência de cronograma). Valida ciclo antes
+        // de aceitar: um card não pode depender de si mesmo nem formar laço.
+        if (isset($_POST['predecessor_id'])) {
+            $predId = !empty($_POST['predecessor_id']) ? (int) $_POST['predecessor_id'] : null;
+            if ($predId !== null) {
+                $map = $this->cardModel->getPredecessorMap();
+                if (PlanningRules::wouldCreateCycle((int) $id, $predId, $map)) {
+                    $this->json(['error' => 'Vínculo inválido: criaria uma dependência circular entre os cards.'], 400);
+                }
+            }
+            $data['predecessor_id'] = $predId;
+        }
+        if (isset($_POST['predecessor_lag_days'])) $data['predecessor_lag_days'] = max(0, (int) $_POST['predecessor_lag_days']);
         // Campos CX Hub
         if (isset($_POST['cx_hub_number'])) $data['cx_hub_number'] = trim($_POST['cx_hub_number']) ?: null;
         if (isset($_POST['cx_hub_name'])) $data['cx_hub_name'] = trim($_POST['cx_hub_name']) ?: null;
@@ -306,13 +840,74 @@ class PlanningController extends Controller
             $this->json(['error' => 'Nenhum campo para atualizar'], 400);
         }
 
+        // Valida a elegibilidade APENAS dos responsáveis que mudaram nesta
+        // requisição (o modal envia os três sempre). Preserva cards antigos com
+        // um valor fora da regra atual: sem isso, trocar só o Atendente falhava
+        // por causa do Técnico/Analista que já estava gravado.
+        $assignError = $this->validateAssignments(AssignmentRules::changedForValidation($card, $data));
+        if ($assignError !== null) {
+            $this->json(['error' => $assignError], 422);
+        }
+
         // Se o prazo (due_date) mudou, zera o carimbo do lembrete de vencimento
         // para que o NOVO prazo volte a ser elegível ao aviso de <24h do cron.
         if (PlanningRules::dueDateChanged($card, $data)) {
             $data['due_reminder_sent_at'] = null;
         }
 
+        // Snapshot das datas ANTES da cascata, para registrar no histórico dos
+        // dependentes o que o recálculo automático mudou (ver abaixo).
+        $dependentsBefore = [];
+        if (PlanningRules::scheduleChanged($card, $data)) {
+            foreach ($this->cardModel->getDependentsDeep((int) $id) as $dep) {
+                $dependentsBefore[(int) $dep['id']] = $dep;
+            }
+        }
+
         $this->cardModel->update($id, $data);
+
+        // Histórico: registra a edição MANUAL (diff entre o card antigo e os
+        // campos gravados), com quem alterou. Antes da resposta, para garantir
+        // que fica persistido mesmo que as notificações (lentas) falhem.
+        $manualChanges = PlanningRules::diffCardChanges($card, $data);
+        if (!empty($manualChanges)) {
+            $this->cardModel->logHistory((int) $id, $user['id'] ?? null, $manualChanges, 'manual');
+        }
+
+        // Atividade predecessora: se a data de término (ou o prazo) deste card
+        // mudou, recalcula em cascata as datas dos cards que dependem dele —
+        // sempre respeitando o due_date de cada dependente (ver PlanningRules).
+        // A lista de afetados vai na resposta para o board atualizar sem reload.
+        $affectedCards = [];
+        if (PlanningRules::scheduleChanged($card, $data)) {
+            $affectedCards = $this->cardModel->cascadeRecalcDependents((int) $id);
+
+            // Histórico dos dependentes: registra o deslocamento AUTOMÁTICO
+            // (source=cascade), comparando as datas de cada dependente antes e
+            // depois do recálculo, para o histórico explicar a mudança "sozinha".
+            foreach ($affectedCards as $aff) {
+                $before = $dependentsBefore[(int) $aff['id']] ?? null;
+                if (!$before) continue;
+                $cascadeChanges = PlanningRules::diffCardChanges($before, [
+                    'start_date' => $aff['start_date'] ?? null,
+                    'end_date'   => $aff['end_date'] ?? null,
+                ]);
+                if (!empty($cascadeChanges)) {
+                    $this->cardModel->logHistory((int) $aff['id'], $user['id'] ?? null, $cascadeChanges, 'cascade');
+                }
+            }
+        }
+
+        // Resposta IMEDIATA ao navegador: devolve o card já atualizado e encerra
+        // a conexão do cliente ANTES de rodar as notificações. As notificações
+        // (WhatsApp/e-mail/webhook) são chamadas de rede síncronas e lentas; se
+        // rodassem antes da resposta, segurariam o salvamento por vários
+        // segundos. Aqui o UPDATE (rápido) já foi persistido, então respondemos
+        // na hora e disparamos os avisos em segundo plano.
+        $updatedCard = $this->cardModel->findById($id);
+        $this->respondAndContinue(['success' => true, 'card' => $updatedCard, 'affected_cards' => $affectedCards]);
+
+        // ===== A partir daqui roda em segundo plano (resposta já enviada) =====
 
         // Notificar responsável se mudou
         if (isset($data['assigned_to']) && $data['assigned_to'] != $card['assigned_to'] && $data['assigned_to'] != $user['id']) {
@@ -331,8 +926,47 @@ class PlanningController extends Controller
             $ticketModel->updateStatus($card['ticket_id'], $data['status']);
         }
 
-        $updatedCard = $this->cardModel->findById($id);
-        $this->json(['success' => true, 'card' => $updatedCard]);
+        exit;
+    }
+
+    /**
+     * Envia a resposta JSON e libera o navegador imediatamente, permitindo que
+     * o restante do script (notificações lentas) continue em segundo plano.
+     *
+     * Em FPM usa fastcgi_finish_request(); fora dele, fecha a conexão via
+     * Content-Length + flush. Também encerra a sessão (session_write_close) para
+     * não travar outras requisições do mesmo usuário enquanto os avisos saem.
+     *
+     * Observação: NÃO dá exit aqui — o chamador segue executando o trabalho de
+     * segundo plano e encerra com exit ao final.
+     */
+    private function respondAndContinue($data): void
+    {
+        $payload = json_encode($data);
+
+        @set_time_limit(0);
+        @ignore_user_abort(true);
+
+        http_response_code(200);
+        header('Content-Type: application/json');
+
+        // Libera o lock da sessão: já lemos o usuário e não gravamos mais nela.
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            @session_write_close();
+        }
+
+        if (function_exists('fastcgi_finish_request')) {
+            echo $payload;
+            fastcgi_finish_request();
+        } else {
+            // Fallback (Apache mod_php / CLI server): declara o tamanho e manda
+            // fechar a conexão para o cliente não ficar aguardando o restante.
+            header('Connection: close');
+            header('Content-Length: ' . strlen($payload));
+            echo $payload;
+            @ob_end_flush();
+            @flush();
+        }
     }
 
     // Atualizar status via drag-and-drop (Kanban)
@@ -1071,6 +1705,44 @@ class PlanningController extends Controller
                 WhatsappNotifier::sendToGroup($company['whatsapp_group_jid'], $baseMsg);
             }
         }
+    }
+
+    /**
+     * Valida os responsáveis informados para um card contra AssignmentRules.
+     *
+     * $assignments: mapa campo (AssignmentRules::FIELD_*) => id do usuário (ou
+     * null/'' = sem atribuição, que é sempre permitido). Para cada id não-vazio,
+     * busca o papel real do usuário e checa se ele pode ocupar aquele campo.
+     *
+     * Retorna null quando tudo é válido, ou uma mensagem de erro (string) com o
+     * primeiro problema encontrado — para o controller responder ao cliente.
+     */
+    private function validateAssignments(array $assignments): ?string
+    {
+        $labels = [
+            AssignmentRules::FIELD_ATTENDANT => 'Atendente',
+            AssignmentRules::FIELD_TECHNICAL => 'Técnico',
+            AssignmentRules::FIELD_ANALYST   => 'Analista',
+        ];
+        $userModel = new User();
+
+        foreach ($assignments as $field => $userId) {
+            // Sem atribuição (vazio/null) é permitido: significa "não atribuído".
+            if (empty($userId)) {
+                continue;
+            }
+            $assignee = $userModel->findById((int) $userId);
+            if (!$assignee) {
+                return 'Usuário selecionado para ' . ($labels[$field] ?? $field) . ' não existe.';
+            }
+            if (!AssignmentRules::canAssign($field, $assignee['role'] ?? null)) {
+                return 'O usuário "' . ($assignee['name'] ?? '')
+                    . '" (' . roleLabel($assignee['role'] ?? '')
+                    . ') não pode ser vinculado como ' . ($labels[$field] ?? $field) . '.';
+            }
+        }
+
+        return null;
     }
 
     // Notificação de atribuição (sistema + email + webhook)

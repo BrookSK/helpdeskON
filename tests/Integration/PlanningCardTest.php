@@ -243,4 +243,350 @@ final class PlanningCardTest extends TestCase
         $this->assertContains($comDono, $ids);
         $this->assertContains($semDono, $ids);
     }
+
+    /**
+     * Helper: coleta os IDs de cards retornados pelo calendário num range amplo.
+     */
+    private function idsCalendario(string $start, string $end, array $filters = []): array
+    {
+        $cards = $this->cards->getForCalendar($start, $end, $filters);
+        return array_map(fn($c) => (int) $c['id'], $cards);
+    }
+
+    public function testCalendarioNaoMostraCardArquivadoComPrazo(): void
+    {
+        // Card ATIVO com prazo dentro do range: deve aparecer.
+        $ativo = $this->novoCard([
+            'title'    => 'Ativo com prazo',
+            'status'   => 'in_progress',
+            'due_date' => '2026-05-15 10:00:00',
+        ]);
+
+        // Card ARQUIVADO com o MESMO prazo: não deve aparecer, apesar da data.
+        $arquivado = $this->novoCard([
+            'title'    => 'Arquivado com prazo',
+            'status'   => 'archived',
+            'due_date' => '2026-05-15 10:00:00',
+        ]);
+
+        $ids = $this->idsCalendario('2026-05-01 00:00:00', '2026-05-31 23:59:59');
+
+        $this->assertContains($ativo, $ids, 'Card ativo com prazo deveria aparecer no calendário.');
+        $this->assertNotContains($arquivado, $ids, 'Card arquivado não deveria aparecer no calendário.');
+    }
+
+    public function testCalendarioNaoMostraCardArquivadoComJanelaDeDesenvolvimento(): void
+    {
+        // Card arquivado com start_date/end_date (janela de desenvolvimento)
+        // que intersecta o range também deve ser ocultado.
+        $arquivado = $this->novoCard([
+            'title'      => 'Arquivado com janela',
+            'status'     => 'archived',
+            'start_date' => '2026-06-05 09:00:00',
+            'end_date'   => '2026-06-10 18:00:00',
+        ]);
+
+        $ids = $this->idsCalendario('2026-06-01 00:00:00', '2026-06-30 23:59:59');
+
+        $this->assertNotContains($arquivado, $ids, 'Card arquivado com janela de desenvolvimento não deveria aparecer no calendário.');
+    }
+
+    public function testCalendarioAindaMostraCardConcluidoComPrazo(): void
+    {
+        // A correção mira SÓ em arquivadas. Concluídas continuam visíveis.
+        $concluido = $this->novoCard([
+            'title'    => 'Concluido com prazo',
+            'status'   => 'completed',
+            'due_date' => '2026-07-15 10:00:00',
+        ]);
+
+        $ids = $this->idsCalendario('2026-07-01 00:00:00', '2026-07-31 23:59:59');
+
+        $this->assertContains($concluido, $ids, 'Card concluído com prazo deveria continuar aparecendo no calendário.');
+    }
+
+    public function testBuscaNoKanbanFiltraPorTituloEDescricao(): void
+    {
+        $alvo = $this->novoCard([
+            'title'       => 'Implementar relatorio financeiro',
+            'description' => '<p>Gerar PDF com totais</p>',
+        ]);
+        $porDescricao = $this->novoCard([
+            'title'       => 'Tarefa qualquer',
+            'description' => '<p>Ajustar o relatorio mensal do cliente</p>',
+        ]);
+        $foraDaBusca = $this->novoCard([
+            'title'       => 'Configurar servidor',
+            'description' => '<p>Deploy em producao</p>',
+        ]);
+
+        // Busca por um termo presente no título de um e na descrição de outro.
+        $ids = $this->idsAgrupados(['q' => 'relatorio']);
+
+        $this->assertContains($alvo, $ids, 'Deve achar pelo título.');
+        $this->assertContains($porDescricao, $ids, 'Deve achar pela descrição.');
+        $this->assertNotContains($foraDaBusca, $ids, 'Card sem o termo não deve aparecer.');
+    }
+
+    public function testBuscaNoCalendarioFiltraPorTituloEDescricao(): void
+    {
+        $alvo = $this->novoCard([
+            'title'    => 'Migracao de banco',
+            'status'   => 'in_progress',
+            'due_date' => '2026-08-12 10:00:00',
+        ]);
+        $outro = $this->novoCard([
+            'title'    => 'Reuniao de alinhamento',
+            'status'   => 'in_progress',
+            'due_date' => '2026-08-13 10:00:00',
+        ]);
+
+        $ids = $this->idsCalendario('2026-08-01 00:00:00', '2026-08-31 23:59:59', ['q' => 'Migracao']);
+
+        $this->assertContains($alvo, $ids, 'Card com o termo deve aparecer no calendário.');
+        $this->assertNotContains($outro, $ids, 'Card sem o termo não deve aparecer no calendário.');
+    }
+
+    // ================= Atividade predecessora =================
+
+    public function testPredecessorIdEhPersistido(): void
+    {
+        $muro = $this->novoCard(['title' => 'Construir muro']);
+        $emassar = $this->novoCard([
+            'title'          => 'Emassar muro',
+            'predecessor_id' => $muro,
+            'predecessor_lag_days' => 2,
+        ]);
+
+        $card = $this->cards->findById($emassar);
+        $this->assertSame($muro, (int) $card['predecessor_id']);
+        $this->assertSame(2, (int) $card['predecessor_lag_days']);
+    }
+
+    public function testGetDependentsTrazSomenteOsQueDependem(): void
+    {
+        $muro = $this->novoCard(['title' => 'Construir muro']);
+        $emassar = $this->novoCard(['title' => 'Emassar', 'predecessor_id' => $muro]);
+        $pintar = $this->novoCard(['title' => 'Pintar', 'predecessor_id' => $emassar]);
+
+        $depsDoMuro = array_map(fn($c) => (int) $c['id'], $this->cards->getDependents($muro));
+        $this->assertContains($emassar, $depsDoMuro);
+        $this->assertNotContains($pintar, $depsDoMuro, 'Pintar depende de emassar, não do muro (dependência direta).');
+    }
+
+    public function testGetSelectableCardsExcluiOProprioEOsEncerrados(): void
+    {
+        $a = $this->novoCard(['title' => 'Atividade A', 'status' => 'in_progress']);
+        $concluido = $this->novoCard(['title' => 'Já concluída', 'status' => 'completed']);
+
+        $ids = array_map(fn($c) => (int) $c['id'], $this->cards->getSelectableCards($a));
+        $this->assertNotContains($a, $ids, 'Não pode escolher a si mesmo como predecessor.');
+        $this->assertNotContains($concluido, $ids, 'Card concluído não deve ser selecionável.');
+    }
+
+    public function testCascataDeslocaDependenteQuandoPredecessorAtrasa(): void
+    {
+        // Muro termina 10/01; emassar (2 dias) começa depois; prazo 31/01.
+        $muro = $this->novoCard([
+            'title'      => 'Construir muro',
+            'start_date' => '2026-01-05 08:00:00',
+            'end_date'   => '2026-01-10 18:00:00',
+        ]);
+        $emassar = $this->novoCard([
+            'title'          => 'Emassar muro',
+            'predecessor_id' => $muro,
+            'start_date'     => '2026-01-11 08:00:00',
+            'end_date'       => '2026-01-13 08:00:00', // 2 dias
+            'due_date'       => '2026-01-31 23:59:00',
+        ]);
+
+        // Muro atrasa: novo fim 20/01. A cascata deve reagendar o emassar.
+        $this->cards->update($muro, ['end_date' => '2026-01-20 18:00:00']);
+        $afetados = $this->cards->cascadeRecalcDependents($muro);
+
+        $this->assertNotEmpty($afetados, 'A cascata deveria ter afetado o dependente.');
+        $dep = $this->cards->findById($emassar);
+        // Começa no fim do predecessor (20/01 18:00) e mantém ~2 dias.
+        $this->assertStringStartsWith('2026-01-20 18:00', (string) $dep['start_date']);
+        $this->assertStringStartsWith('2026-01-22 18:00', (string) $dep['end_date']);
+    }
+
+    public function testCascataRespeitaPrazoFinalDoDependente(): void
+    {
+        // Muro atrasa MUITO (termina 30/01), mas o emassar tem prazo final 31/01.
+        $muro = $this->novoCard([
+            'title'    => 'Construir muro',
+            'end_date' => '2026-01-10 00:00:00',
+        ]);
+        $emassar = $this->novoCard([
+            'title'          => 'Emassar muro',
+            'predecessor_id' => $muro,
+            'start_date'     => '2026-01-11 00:00:00',
+            'end_date'       => '2026-01-16 00:00:00', // 5 dias
+            'due_date'       => '2026-01-31 00:00:00', // prazo final
+        ]);
+
+        $this->cards->update($muro, ['end_date' => '2026-01-30 00:00:00']);
+        $this->cards->cascadeRecalcDependents($muro);
+
+        $dep = $this->cards->findById($emassar);
+        // O fim não pode passar do prazo final (31/01).
+        $this->assertLessThanOrEqual(
+            strtotime('2026-01-31 00:00:00'),
+            strtotime((string) $dep['end_date']),
+            'A cascata não pode ultrapassar o prazo final do dependente.'
+        );
+    }
+
+    public function testCascataEmCadeiaDeTresAtividades(): void
+    {
+        // muro -> emassar -> pintar. Atrasar o muro empurra os dois seguintes.
+        $muro = $this->novoCard([
+            'title'    => 'Construir muro',
+            'end_date' => '2026-01-10 00:00:00',
+        ]);
+        $emassar = $this->novoCard([
+            'title'          => 'Emassar',
+            'predecessor_id' => $muro,
+            'start_date'     => '2026-01-11 00:00:00',
+            'end_date'       => '2026-01-13 00:00:00', // 2 dias
+            'due_date'       => '2026-03-01 00:00:00',
+        ]);
+        $pintar = $this->novoCard([
+            'title'          => 'Pintar',
+            'predecessor_id' => $emassar,
+            'start_date'     => '2026-01-14 00:00:00',
+            'end_date'       => '2026-01-15 00:00:00', // 1 dia
+            'due_date'       => '2026-03-01 00:00:00',
+        ]);
+
+        $this->cards->update($muro, ['end_date' => '2026-01-20 00:00:00']);
+        $this->cards->cascadeRecalcDependents($muro);
+
+        $emassarCard = $this->cards->findById($emassar);
+        $pintarCard = $this->cards->findById($pintar);
+
+        // Emassar começa quando o muro termina (20/01) e dura 2 dias → fim 22/01.
+        $this->assertStringStartsWith('2026-01-20 00:00', (string) $emassarCard['start_date']);
+        $this->assertStringStartsWith('2026-01-22 00:00', (string) $emassarCard['end_date']);
+        // Pintar começa quando emassar termina (22/01) e dura 1 dia → fim 23/01.
+        $this->assertStringStartsWith('2026-01-22 00:00', (string) $pintarCard['start_date']);
+        $this->assertStringStartsWith('2026-01-23 00:00', (string) $pintarCard['end_date']);
+    }
+
+    // ================= Demandas sem data (aviso "Revisar") =================
+
+    public function testGetUndatedTrazSomenteCardsAtivosSemData(): void
+    {
+        // Sem nenhuma data e ativo: deve aparecer.
+        $semData = $this->novoCard(['title' => 'Sem data', 'status' => 'open']);
+        // Com prazo: não aparece (tem data).
+        $comPrazo = $this->novoCard(['title' => 'Com prazo', 'due_date' => '2026-05-10 10:00:00']);
+        // Com janela de desenvolvimento: não aparece (tem data).
+        $comJanela = $this->novoCard([
+            'title'      => 'Com janela',
+            'start_date' => '2026-05-01 09:00:00',
+            'end_date'   => '2026-05-03 18:00:00',
+        ]);
+
+        $ids = array_map(fn($c) => (int) $c['id'], $this->cards->getUndated([]));
+
+        $this->assertContains($semData, $ids, 'Card sem data deveria aparecer.');
+        $this->assertNotContains($comPrazo, $ids, 'Card com prazo não deveria aparecer.');
+        $this->assertNotContains($comJanela, $ids, 'Card com janela não deveria aparecer.');
+    }
+
+    public function testGetUndatedIgnoraEncerrados(): void
+    {
+        // Sem data mas já encerrados (concluído/negado/arquivado): não precisam
+        // de agendamento, então não entram na revisão.
+        $concluido = $this->novoCard(['title' => 'Concluido sem data', 'status' => 'completed']);
+        $negado    = $this->novoCard(['title' => 'Negado sem data', 'status' => 'denied']);
+        $arquivado = $this->novoCard(['title' => 'Arquivado sem data', 'status' => 'archived']);
+        $aberto    = $this->novoCard(['title' => 'Aberto sem data', 'status' => 'open']);
+
+        $ids = array_map(fn($c) => (int) $c['id'], $this->cards->getUndated([]));
+
+        $this->assertContains($aberto, $ids);
+        $this->assertNotContains($concluido, $ids);
+        $this->assertNotContains($negado, $ids);
+        $this->assertNotContains($arquivado, $ids);
+    }
+
+    public function testGetUndatedRespeitaFiltroSemResponsavel(): void
+    {
+        $semDono = $this->novoCard(['title' => 'Sem dono sem data', 'assigned_to' => null]);
+        $comDono = $this->novoCard(['title' => 'Com dono sem data', 'assigned_to' => $this->userId]);
+
+        $ids = array_map(fn($c) => (int) $c['id'], $this->cards->getUndated(['assigned_to' => ['none']]));
+
+        $this->assertContains($semDono, $ids);
+        $this->assertNotContains($comDono, $ids);
+    }
+
+    // ================= Paginação por coluna do Kanban =================
+
+    public function testColumnCountsEContaTotalPorStatus(): void
+    {
+        // Cria 3 cards "open" desta empresa; conta deve refletir pelo menos eles.
+        $a = $this->novoCard(['status' => 'open', 'company_id' => $this->companyId]);
+        $b = $this->novoCard(['status' => 'open', 'company_id' => $this->companyId]);
+        $c = $this->novoCard(['status' => 'open', 'company_id' => $this->companyId]);
+
+        $counts = $this->cards->getColumnCounts(['company_id' => [$this->companyId]]);
+        $this->assertArrayHasKey('open', $counts);
+        $this->assertSame(3, (int) $counts['open'], 'Deve contar os 3 cards open da empresa.');
+    }
+
+    public function testGetColumnCardsPaginaComOffsetELimit(): void
+    {
+        // 5 cards open na empresa; pagina de 2 em 2.
+        for ($i = 0; $i < 5; $i++) {
+            $this->novoCard(['status' => 'open', 'company_id' => $this->companyId, 'title' => 'Pag ' . $i]);
+        }
+        $filtro = ['company_id' => [$this->companyId]];
+
+        $pag1 = $this->cards->getColumnCards('open', $filtro, 0, 2);
+        $pag2 = $this->cards->getColumnCards('open', $filtro, 2, 2);
+        $pag3 = $this->cards->getColumnCards('open', $filtro, 4, 2);
+
+        $this->assertCount(2, $pag1);
+        $this->assertCount(2, $pag2);
+        $this->assertCount(1, $pag3, 'A última página traz o card restante.');
+
+        // Sem sobreposição entre as páginas (offsets distintos).
+        $ids = array_merge(
+            array_column($pag1, 'id'),
+            array_column($pag2, 'id'),
+            array_column($pag3, 'id')
+        );
+        $this->assertSame(count($ids), count(array_unique($ids)), 'Páginas não devem repetir cards.');
+    }
+
+    // ================= Busca de cards (autocomplete predecessor) =================
+
+    public function testGetSelectableCardsBuscaPorTituloEExcluiProprio(): void
+    {
+        $alvo  = $this->novoCard(['title' => 'Construir muro ZZZ', 'status' => 'open', 'company_id' => $this->companyId]);
+        $outro = $this->novoCard(['title' => 'Pintar portão', 'status' => 'open', 'company_id' => $this->companyId]);
+
+        // Busca por "muro" acha o alvo e não o outro.
+        $r = $this->cards->getSelectableCards(null, null, 'muro ZZZ', 30);
+        $ids = array_map(fn($x) => (int) $x['id'], $r);
+        $this->assertContains($alvo, $ids);
+        $this->assertNotContains($outro, $ids);
+
+        // Excluir o próprio card: não volta nos resultados.
+        $r2 = $this->cards->getSelectableCards($alvo, null, 'muro ZZZ', 30);
+        $ids2 = array_map(fn($x) => (int) $x['id'], $r2);
+        $this->assertNotContains($alvo, $ids2, 'O card excluído não pode aparecer na busca.');
+    }
+
+    public function testGetSelectableCardsBuscaPorNumero(): void
+    {
+        $alvo = $this->novoCard(['title' => 'Qualquer', 'status' => 'open', 'company_id' => $this->companyId]);
+        $r = $this->cards->getSelectableCards(null, null, '#' . $alvo, 30);
+        $ids = array_map(fn($x) => (int) $x['id'], $r);
+        $this->assertContains($alvo, $ids, 'Busca por #id deve achar o card.');
+    }
 }

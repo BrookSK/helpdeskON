@@ -1,5 +1,7 @@
 <style>
-#canvas-wrap { position:relative; overflow:auto; height:calc(100vh - 220px); min-height:420px; background:
+#sel-marquee { position:absolute; border:1px dashed var(--primary); background:rgba(0,191,166,.08); pointer-events:none; z-index:20; }
+#canvas.selecting, #canvas.selecting .seq-node { cursor:crosshair; }
+#canvas-wrap { position:relative; overflow:auto; height:calc(100vh - 260px); min-height:420px; background:
     linear-gradient(90deg, rgba(0,0,0,.03) 1px, transparent 1px) 0 0/24px 24px,
     linear-gradient(rgba(0,0,0,.03) 1px, transparent 1px) 0 0/24px 24px, #f8f9fb; }
 /* Drawer flutuante de Propriedades */
@@ -7,6 +9,8 @@
     background:#fff; box-shadow:-4px 0 20px rgba(0,0,0,.12); z-index:1200; transform:translateX(100%);
     transition:transform .2s ease; display:flex; flex-direction:column; }
 #inspector-drawer.open { transform:translateX(0); }
+#inspector-drawer.wide { width:480px; }
+#inspector-drawer .ql-editor { min-height:200px; }
 #inspector-drawer .drawer-hd { padding:12px 16px; border-bottom:1px solid #eee; display:flex; justify-content:space-between; align-items:center; }
 #inspector-drawer .drawer-bd { padding:16px; overflow-y:auto; flex:1; }
 .seq-node { position:absolute; width:190px; background:#fff; border:2px solid #dee2e6; border-radius:10px;
@@ -52,7 +56,8 @@ const SEQUENCES = <?= json_encode(array_map(fn($s) => ['id'=>$s['id'],'name'=>$s
 let EMAIL_TEMPLATES = [], WA_TEMPLATES = [], LINKEDIN_TEMPLATES = [];
 
 let nodes = [];       // {id, type, x, y, data, next, nextYes, nextNo, _el}
-let selectedId = null;
+let selectedId = null;          // bloco aberto no painel de Propriedades
+const selection = new Set();    // blocos selecionados (um ou vários)
 let linkFrom = null;
 
 <?php if ($sequence && $sequence['graph']): ?>
@@ -98,7 +103,11 @@ function applyZoom() {
 }
 function zoomStep(delta) { ZOOM = Math.min(1.6, Math.max(0.4, Math.round((ZOOM + delta) * 10) / 10)); applyZoom(); }
 function zoomReset() { ZOOM = 1; applyZoom(); }
-function uid() { return 'n' + Math.random().toString(36).slice(2, 8); }
+function uid() {
+    let id;
+    do { id = 'n' + Math.random().toString(36).slice(2, 8); } while (nodes.some(n => n.id === id));
+    return id;
+}
 
 // ================= Render (uma vez; depois updates pontuais) =================
 function buildAll() {
@@ -152,12 +161,17 @@ function buildNodeEl(n) {
     });
     // Corpo: drag OU finalizar ligação OU selecionar
     el.addEventListener('mousedown', (e)=>{
+        if (e.button !== 0) return;
         if (e.target.classList.contains('port') || e.target.classList.contains('x')) return;
         if (linkFrom) { finishLink(n.id); return; }
+        // Shift/Ctrl+clique: põe ou tira o bloco da seleção, sem abrir Propriedades
+        if (e.shiftKey || e.ctrlKey || e.metaKey) { e.preventDefault(); toggleInSelection(n.id); return; }
+        // Bloco que já faz parte de uma seleção múltipla: arrasta o grupo todo
+        if (selection.has(n.id) && selection.size > 1) { startDrag(e, n); return; }
         selectNode(n.id);
         startDrag(e, n);
     });
-    if (n.id === selectedId) el.classList.add('sel');
+    if (selection.has(n.id)) el.classList.add('sel');
     return el;
 }
 
@@ -170,7 +184,7 @@ function nodeSummary(n) {
     const d = n.data || {};
     switch (n.type) {
         case 'send': return d.subject ? ('Assunto: ' + escapeHtml(d.subject)) : '<em>sem assunto</em>';
-        case 'whatsapp': return d.body ? escapeHtml(d.body.slice(0,50)) : '<em>sem mensagem</em>';
+        case 'whatsapp': return d.body ? escapeHtml((window.WaFormat ? WaFormat.strip(d.body) : d.body).slice(0,50)) : '<em>sem mensagem</em>';
         case 'wait': return 'Aguardar ' + (d.amount||0) + ' ' + ({minutes:'min',hours:'h',days:'dias'}[d.unit]||'dias');
         case 'condition': return 'Se ' + ({replied:'respondeu',opened:'abriu',clicked:'clicou'}[d.kind]||'?') + '?';
         case 'ai': {
@@ -222,28 +236,198 @@ function drawEdges() {
 }
 
 // ================= Drag fluido (sem recriar DOM) =================
+// Arrasta o bloco; se ele fizer parte de uma seleção múltipla, move o grupo
+// inteiro mantendo a distância entre os blocos.
 function startDrag(e, n) {
-    const el = n._el;
-    const startX = e.clientX, startY = e.clientY, ox = n.x, oy = n.y;
-    el.style.cursor = 'grabbing'; el.style.zIndex = 10;
+    const group = (selection.has(n.id) && selection.size > 1) ? nodes.filter(x => selection.has(x.id)) : [n];
+    const origin = group.map(g => ({ g, x: g.x, y: g.y }));
+    const minX = Math.min(...origin.map(o => o.x)), minY = Math.min(...origin.map(o => o.y));
+    const startX = e.clientX, startY = e.clientY;
+    let moved = false;
+    group.forEach(g => { if (g._el) { g._el.style.cursor = 'grabbing'; g._el.style.zIndex = 10; } });
     let raf = null;
     function move(ev) {
-        n.x = Math.max(0, ox + (ev.clientX - startX) / ZOOM);
-        n.y = Math.max(0, oy + (ev.clientY - startY) / ZOOM);
+        // Não deixa nenhum bloco do grupo sair pela esquerda/topo do quadro
+        const dx = Math.max(-minX, (ev.clientX - startX) / ZOOM);
+        const dy = Math.max(-minY, (ev.clientY - startY) / ZOOM);
+        if (!moved && Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) < 3) return;
+        moved = true;
+        origin.forEach(o => { o.g.x = o.x + dx; o.g.y = o.y + dy; });
         if (!raf) raf = requestAnimationFrame(() => {
             raf = null;
-            el.style.transform = `translate(${n.x}px, ${n.y}px)`;
+            group.forEach(g => { if (g._el) g._el.style.transform = `translate(${g.x}px, ${g.y}px)`; });
             drawEdges();
         });
     }
     function up() {
         document.removeEventListener('mousemove', move);
         document.removeEventListener('mouseup', up);
-        el.style.cursor = 'grab'; el.style.zIndex = '';
+        group.forEach(g => { if (g._el) { g._el.style.cursor = 'grab'; g._el.style.zIndex = ''; } });
+        // Clique simples (sem arrastar) num bloco do grupo: abre só esse bloco
+        if (!moved && group.length > 1) selectNode(n.id);
     }
     document.addEventListener('mousemove', move);
     document.addEventListener('mouseup', up);
     e.preventDefault();
+}
+
+// ================= Seleção por área (arrastar no fundo do quadro) =================
+function canvasPoint(ev) {
+    const r = canvas().getBoundingClientRect();
+    return { x: (ev.clientX - r.left) / ZOOM, y: (ev.clientY - r.top) / ZOOM };
+}
+function nodesInRect(x1, y1, x2, y2) {
+    const L = Math.min(x1, x2), R = Math.max(x1, x2), T = Math.min(y1, y2), B = Math.max(y1, y2);
+    return nodes.filter(n => {
+        const w = 190, h = (n._el && n._el.offsetHeight) || 70;
+        return n.x < R && n.x + w > L && n.y < B && n.y + h > T;
+    }).map(n => n.id);
+}
+function onCanvasMouseDown(e) {
+    if (e.button !== 0 || e.target !== canvas()) return;   // só no fundo vazio
+    if (linkFrom) { cancelLink(); return; }
+    e.preventDefault();
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+    const base = additive ? new Set(selection) : new Set();
+    const start = canvasPoint(e);
+    let box = null, moved = false;
+    function move(ev) {
+        const p = canvasPoint(ev);
+        if (!moved && Math.abs(p.x - start.x) + Math.abs(p.y - start.y) < 4) return;
+        if (!moved) {
+            moved = true;
+            hideInspector();
+            box = document.createElement('div'); box.id = 'sel-marquee';
+            canvas().appendChild(box); canvas().classList.add('selecting');
+        }
+        box.style.left = Math.min(start.x, p.x) + 'px'; box.style.top = Math.min(start.y, p.y) + 'px';
+        box.style.width = Math.abs(p.x - start.x) + 'px'; box.style.height = Math.abs(p.y - start.y) + 'px';
+        const ids = new Set(base);
+        nodesInRect(start.x, start.y, p.x, p.y).forEach(id => ids.add(id));
+        setSelection(ids);
+    }
+    function up() {
+        document.removeEventListener('mousemove', move);
+        document.removeEventListener('mouseup', up);
+        if (box) box.remove();
+        canvas().classList.remove('selecting');
+        if (!moved && !additive) clearSelection();   // clique no fundo: limpa a seleção
+    }
+    document.addEventListener('mousemove', move);
+    document.addEventListener('mouseup', up);
+}
+
+// ================= Copiar / colar / duplicar =================
+// A área de transferência fica no navegador (localStorage): dá para copiar
+// blocos de uma sequência e colar em outra.
+const CLIP_KEY = 'helpdeskon.seqClipboard.v1';
+const LINK_PORTS = ['next', 'nextYes', 'nextNo', 'nextReply'];
+let pasteRound = 0;
+
+/**
+ * Cópia independente dos blocos, com ids novos. Ligações entre blocos copiados
+ * são refeitas entre as cópias; ligações para blocos que ficaram de fora caem
+ * (a cópia não "puxa" o fluxo original).
+ */
+function cloneNodes(list, dx, dy, takenIds) {
+    const used = new Set(takenIds || nodes.map(n => n.id));
+    const map = {};
+    list.forEach(n => {
+        let id;
+        do { id = 'n' + Math.random().toString(36).slice(2, 8); } while (used.has(id));
+        used.add(id); map[n.id] = id;
+    });
+    return list.map(n => {
+        const c = { id: map[n.id], type: n.type, x: Math.max(0, n.x + dx), y: Math.max(0, n.y + dy),
+                    data: JSON.parse(JSON.stringify(n.data || {})) };
+        LINK_PORTS.forEach(p => { if (n[p] && map[n[p]]) c[p] = map[n[p]]; });
+        return c;
+    });
+}
+function plainNode(n) {
+    const o = { id: n.id, type: n.type, x: n.x, y: n.y, data: JSON.parse(JSON.stringify(n.data || {})) };
+    LINK_PORTS.forEach(p => { if (n[p]) o[p] = n[p]; });
+    return o;
+}
+function selectedNodes() { return nodes.filter(n => selection.has(n.id)); }
+function readClipboard() {
+    try { const c = JSON.parse(localStorage.getItem(CLIP_KEY) || 'null'); return (c && Array.isArray(c.nodes) && c.nodes.length) ? c : null; }
+    catch (e) { return null; }
+}
+function blocksLabel(k) { return k === 1 ? '1 bloco' : k + ' blocos'; }
+
+function insertNodes(list) {
+    list.forEach(c => {
+        // Bloco "Conexão de sequência" colado na própria sequência de destino não pode apontar para ela mesma.
+        if (c.type === 'connect' && SEQ_ID && String((c.data || {}).sequence_id) === String(SEQ_ID)) c.data.sequence_id = '';
+        nodes.push(c);
+        c._el = buildNodeEl(c);
+        canvas().appendChild(c._el);
+    });
+    drawEdges();
+    hideInspector();
+    setSelection(list.map(c => c.id));
+}
+function duplicateSelection() {
+    const src = selectedNodes();
+    if (!src.length) return;
+    const copies = cloneNodes(src, 40, 40);
+    insertNodes(copies);
+    showSelToast(blocksLabel(copies.length) + ' duplicado' + (copies.length === 1 ? '' : 's') + '. Arraste para posicionar.');
+}
+function copySelection(cut) {
+    const src = selectedNodes();
+    if (!src.length) return;
+    try {
+        localStorage.setItem(CLIP_KEY, JSON.stringify({ seq: SEQ_ID, cut: !!cut, at: Date.now(), nodes: src.map(plainNode) }));
+    } catch (e) { alert('Não foi possível copiar (armazenamento do navegador cheio ou bloqueado).'); return; }
+    pasteRound = cut ? 0 : 1;
+    updateSelBar();
+    showSelToast(blocksLabel(src.length) + (cut ? ' recortado' : ' copiado') + (src.length === 1 ? '' : 's') + '. Cole com Ctrl+V aqui ou em outra sequência.');
+}
+function pasteClipboard() {
+    const clip = readClipboard();
+    if (!clip) { showSelToast('Nada copiado ainda. Selecione blocos e use Copiar (Ctrl+C).'); return; }
+    let dx, dy;
+    if (clip.seq === SEQ_ID) {
+        // Mesma sequência: cada colagem desloca um pouco para não ficar por cima
+        // (recortar + colar volta ao mesmo lugar na primeira colagem).
+        if (pasteRound === 0 && !clip.cut) pasteRound = 1;
+        dx = dy = 40 * pasteRound;
+        pasteRound++;
+    } else {
+        // Outra sequência: cola no canto visível do quadro
+        const wrap = document.getElementById('canvas-wrap');
+        const minX = Math.min(...clip.nodes.map(n => n.x)), minY = Math.min(...clip.nodes.map(n => n.y));
+        dx = (wrap ? wrap.scrollLeft / ZOOM : 0) + 60 - minX;
+        dy = (wrap ? wrap.scrollTop / ZOOM : 0) + 60 - minY;
+    }
+    const copies = cloneNodes(clip.nodes, dx, dy);
+    insertNodes(copies);
+    showSelToast(blocksLabel(copies.length) + ' colado' + (copies.length === 1 ? '' : 's') + '.');
+}
+function deleteSelection(skipConfirm) {
+    const ids = Array.from(selection);
+    if (!ids.length) return;
+    if (ids.length > 1 && !skipConfirm && !confirm('Excluir ' + ids.length + ' blocos selecionados?')) return;
+    ids.forEach(id => delNode(id));
+    clearSelection();
+}
+function nudgeSelection(dx, dy) {
+    const list = selectedNodes();
+    if (!list.length) return;
+    const minX = Math.min(...list.map(n => n.x)), minY = Math.min(...list.map(n => n.y));
+    dx = Math.max(-minX, dx); dy = Math.max(-minY, dy);
+    list.forEach(n => { n.x += dx; n.y += dy; if (n._el) n._el.style.transform = `translate(${n.x}px, ${n.y}px)`; });
+    drawEdges();
+}
+let selToastTimer = null;
+function showSelToast(msg) {
+    const t = document.getElementById('sel-toast');
+    if (!t) return;
+    t.textContent = msg; t.style.display = 'block';
+    clearTimeout(selToastTimer);
+    selToastTimer = setTimeout(() => { t.style.display = 'none'; }, 3200);
 }
 
 // ================= Adicionar / remover =================
@@ -281,23 +465,55 @@ function delNode(id) {
     if (n && n._el) n._el.remove();
     nodes = nodes.filter(x=>x.id!==id);
     nodes.forEach(x=>{ if(x.next===id)delete x.next; if(x.nextYes===id)delete x.nextYes; if(x.nextNo===id)delete x.nextNo; if(x.nextReply===id)delete x.nextReply; });
+    if (selection.delete(id)) updateSelBar();
     if (selectedId===id) { selectedId=null; renderInspector(); }
     drawEdges();
 }
 
 // ================= Seleção =================
+// Clique num bloco: seleciona só ele e abre Propriedades.
 function selectNode(id) {
-    if (selectedId) { const p = nodes.find(x=>x.id===selectedId); if (p && p._el) p._el.classList.remove('sel'); }
+    setSelection([id]);
     selectedId = id;
-    const n = nodes.find(x=>x.id===id); if (n && n._el) n._el.classList.add('sel');
     renderInspector();
     openInspector();
 }
+// Aplica a seleção (um ou vários blocos) e atualiza o destaque e a barra.
+function setSelection(ids) {
+    selection.clear();
+    Array.from(ids).forEach(id => { if (nodes.some(n => n.id === id)) selection.add(id); });
+    nodes.forEach(n => { if (n._el) n._el.classList.toggle('sel', selection.has(n.id)); });
+    updateSelBar();
+}
+function toggleInSelection(id) {
+    const ids = new Set(selection);
+    if (ids.has(id)) ids.delete(id); else ids.add(id);
+    hideInspector();
+    setSelection(ids);
+}
+function selectAllNodes() { hideInspector(); setSelection(nodes.map(n => n.id)); }
+function clearSelection() { hideInspector(); setSelection([]); }
+function updateSelBar() {
+    const k = selection.size;
+    const cnt = document.getElementById('sel-count');
+    if (cnt) {
+        cnt.textContent = k === 0 ? 'Nenhum bloco selecionado' : (k === 1 ? '1 bloco selecionado' : k + ' blocos selecionados');
+        cnt.classList.toggle('on', k > 0);
+    }
+    ['sel-dup', 'sel-copy', 'sel-del', 'sel-clear'].forEach(id => { const b = document.getElementById(id); if (b) b.disabled = k === 0; });
+    const paste = document.getElementById('sel-paste');
+    if (paste) paste.disabled = !readClipboard();
+}
 function openInspector() { document.getElementById('inspector-drawer').classList.add('open'); }
-function closeInspector() {
+// Fecha o painel de Propriedades sem mexer na seleção.
+function hideInspector() {
     document.getElementById('inspector-drawer').classList.remove('open');
-    if (selectedId) { const p = nodes.find(x=>x.id===selectedId); if (p && p._el) p._el.classList.remove('sel'); }
     selectedId = null;
+}
+// Botão X do painel: fecha e tira a seleção.
+function closeInspector() {
+    hideInspector();
+    setSelection([]);
 }
 
 // ================= Ligações =================
@@ -334,15 +550,21 @@ function renderInspector() {
     if (n.type==='send') {
         h += templatePicker('email');
         h += field('Assunto', `<input id="insp-subject" class="form-control form-control-sm" value="${escapeAttr(n.data.subject||'')}" oninput="setData('subject',this.value)">`);
-        h += `<label class="form-label small mb-1">Mensagem (HTML)</label>` + varChipsHtml() +
-             `<textarea id="insp-body" class="form-control form-control-sm" rows="6" oninput="setData('body',this.value)">${escapeHtml(n.data.body||'')}</textarea>`;
+        h += `<label class="form-label small mb-1">Mensagem</label>` +
+             `<div id="insp-rich-chips"></div><div id="insp-rich" data-key="body"></div>` +
+             `<div class="d-flex justify-content-between align-items-center mt-1 gap-2">
+                <small class="text-muted">Negrito, itálico, listas e links chegam formatados, com assinatura e layout.</small>
+                <button type="button" class="btn btn-sm btn-outline-primary py-0 text-nowrap" id="insp-preview" onclick="previewNodeEmail('')"><i class="bi bi-eye"></i> Ver como chega</button>
+             </div>`;
         // Teste A/B
         h += abBlock(n, 'email');
     } else if (n.type==='whatsapp') {
         h += templatePicker('whatsapp');
         h += `<label class="form-label small mb-1">Mensagem</label>` + varChipsHtml() +
-             `<textarea id="insp-body" class="form-control form-control-sm" rows="6" oninput="setData('body',this.value)">${escapeHtml(n.data.body||'')}</textarea>`;
-        h += `<small class="text-muted d-block mt-1">Enviada pela conexão de WhatsApp.</small>`;
+             `<div id="insp-wa-toolbar"></div>` +
+             `<textarea id="insp-body" class="form-control form-control-sm" rows="6" oninput="setData('body',this.value)">${escapeHtml(n.data.body||'')}</textarea>` +
+             waPreviewDetails('insp-wa-preview');
+        h += `<small class="text-muted d-block mt-1">Enviada pela conexão de WhatsApp. Negrito, itálico, tachado e listas chegam formatados. O WhatsApp não tem cor de letra: use os emojis de "Destaque".</small>`;
         h += abBlock(n, 'whatsapp');
     } else if (n.type==='wait') {
         h += field('Quantidade', `<input type="number" min="1" class="form-control form-control-sm" value="${n.data.amount||1}" oninput="setData('amount',parseInt(this.value)||1)">`);
@@ -552,6 +774,21 @@ function renderInspector() {
     }
     box.innerHTML = h;
     bindInspectorVars();
+    mountInspectorRich(n);
+    mountInspectorWa(n);
+}
+// Prévia recolhível "como chega no WhatsApp" (o painel lateral é estreito)
+function waPreviewDetails(id) {
+    return `<details class="mt-1"><summary class="small text-primary" style="cursor:pointer;">Ver como chega no WhatsApp</summary>`
+         + `<div id="${id}" class="mt-1"></div><small class="text-muted">Variáveis com dados de exemplo.</small></details>`;
+}
+// Barra de formatação do WhatsApp nos corpos A e B do bloco "Enviar WhatsApp"
+function mountInspectorWa(n) {
+    if (!n || n.type !== 'whatsapp' || typeof WaEditor === 'undefined') return;
+    [['insp-body', 'insp-wa-toolbar', 'insp-wa-preview'], ['insp-body-b', 'insp-wa-toolbar-b', 'insp-wa-preview-b']].forEach(([t, tb, pv]) => {
+        const ta = document.getElementById(t);
+        if (ta) WaEditor.attach(ta, { toolbar: document.getElementById(tb), preview: document.getElementById(pv) });
+    });
 }
 function field(label, input) { return `<div class="mb-2"><label class="form-label small mb-1">${label}</label>${input}</div>`; }
 
@@ -571,9 +808,11 @@ function bindInspectorVars() {
 // Seletor de template para preencher o bloco
 function templatePicker(channel) {
     const list = channel === 'whatsapp' ? WA_TEMPLATES : EMAIL_TEMPLATES;
-    if (!list.length) return '<div class="mb-2"><small class="text-muted">Nenhum template ' + (channel==='whatsapp'?'de WhatsApp':'de e-mail') + '. Crie em Sequências → Templates.</small></div>';
+    const manage = `<a href="${BASE}prospection/templates" target="_blank" rel="noopener" class="small"><i class="bi bi-pencil-square"></i> Criar / editar templates</a>`;
+    if (!list.length) return '<div class="mb-2"><small class="text-muted">Nenhum template ' + (channel==='whatsapp'?'de WhatsApp':'de e-mail') + '.</small> ' + manage + '</div>';
     const opts = '<option value="">— usar template —</option>' + list.map(t=>`<option value="${t.id}">${escapeHtml(t.name)}</option>`).join('');
-    return field('Template', `<select class="form-select form-select-sm" onchange="applyTemplate('${channel}', this.value)">${opts}</select>`);
+    return `<div class="mb-2"><div class="d-flex justify-content-between align-items-end"><label class="form-label small mb-1">Template</label>${manage}</div>`
+         + `<select class="form-select form-select-sm" id="insp-template" onchange="applyTemplate('${channel}', this.value)">${opts}</select></div>`;
 }
 function applyTemplate(channel, id) {
     if (!id) return;
@@ -582,7 +821,11 @@ function applyTemplate(channel, id) {
     const n = nodes.find(x=>x.id===selectedId); if (!n) return;
     if (channel === 'email' && t.subject) { n.data.subject = t.subject; const s=document.getElementById('insp-subject'); if(s)s.value=t.subject; }
     n.data.body = t.body || '';
-    const b = document.getElementById('insp-body'); if (b) b.value = n.data.body;
+    delete n.data.template_id;
+    const b = document.getElementById('insp-body'); if (b) { b.value = n.data.body; if (b._wa) b._wa.refresh(); }
+    // E-mail: o template entra FORMATADO no editor e continua editável.
+    const rich = document.getElementById('insp-rich');
+    if (rich && rich._richEditor) rich._richEditor.set(n.data.body);
     refreshNodeBody(n);
 }
 // Seletor de template de LinkedIn: preenche a mensagem base do nó.
@@ -611,10 +854,46 @@ function abBlock(n, channel) {
         if (channel === 'email') {
             h += field('Assunto B', `<input class="form-control form-control-sm" value="${escapeAttr(n.data.subject_b||'')}" oninput="setData('subject_b',this.value)">`);
         }
-        h += `<label class="form-label small mb-1">Mensagem B</label>` + varChipsHtml('b') +
-             `<textarea id="insp-body-b" class="form-control form-control-sm" rows="5" oninput="setData('body_b',this.value)">${escapeHtml(n.data.body_b||'')}</textarea>`;
+        if (channel === 'email') {
+            h += `<label class="form-label small mb-1">Mensagem B</label>` +
+                 `<div id="insp-rich-b-chips"></div><div id="insp-rich-b" data-key="body_b"></div>` +
+                 `<div class="text-end mt-1"><button type="button" class="btn btn-sm btn-outline-primary py-0" onclick="previewNodeEmail('b')"><i class="bi bi-eye"></i> Ver como chega (B)</button></div>`;
+        } else {
+            const wa = channel === 'whatsapp';
+            h += `<label class="form-label small mb-1">Mensagem B</label>` + varChipsHtml('b') +
+                 (wa ? `<div id="insp-wa-toolbar-b"></div>` : '') +
+                 `<textarea id="insp-body-b" class="form-control form-control-sm" rows="5" oninput="setData('body_b',this.value)">${escapeHtml(n.data.body_b||'')}</textarea>` +
+                 (wa ? waPreviewDetails('insp-wa-preview-b') : '');
+        }
     }
     return h;
+}
+
+// Editor formatado do bloco "Enviar e-mail" (corpo A e, se houver, corpo B).
+// Grava o HTML no próprio bloco a cada alteração.
+function mountInspectorRich(n) {
+    const drawer = document.getElementById('inspector-drawer');
+    drawer.classList.toggle('wide', n && n.type === 'send');
+    if (!n || n.type !== 'send' || typeof RichEditor === 'undefined') return;
+    [['insp-rich', 'insp-rich-chips', 'body'], ['insp-rich-b', 'insp-rich-b-chips', 'body_b']].forEach(([id, chipsId, key]) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        RichEditor.mount(el, {
+            html: n.data[key] || '',
+            chips: document.getElementById(chipsId),
+            placeholder: 'Olá {{primeiro_nome}}, ...',
+            onChange: (html) => { n.data[key] = html; if (key === 'body') delete n.data.template_id; refreshNodeBody(n); },
+        });
+    });
+}
+function previewNodeEmail(variant) {
+    const n = nodes.find(x => x.id === selectedId); if (!n) return;
+    const b = variant === 'b';
+    openEmailPreview({
+        subject: (b && n.data.subject_b) ? n.data.subject_b : (n.data.subject || ''),
+        body: b ? (n.data.body_b || '') : (n.data.body || ''),
+        account_id: (document.getElementById('seq-account') || {}).value || '',
+    });
 }
 function toggleAb(on) { setData('ab_enabled', on ? 1 : 0); renderInspector(); bindInspectorVars(); }
 
@@ -709,6 +988,23 @@ function onMoveBoardChange(boardId) {
 }
 
 // ================= Salvar / participantes =================
+// Explica o intervalo entre WhatsApps com um exemplo (20 mensagens).
+function seqGapHint() {
+    const el = document.getElementById('seq-gap-hint');
+    if (!el) return;
+    let a = parseInt(document.getElementById('seq-gap-min').value, 10) || 0;
+    let b = parseInt(document.getElementById('seq-gap-max').value, 10) || 0;
+    if (a > b) [a, b] = [b, a];
+    if (b <= 0) { el.textContent = 'Sem intervalo: os WhatsApps saem todos de uma vez (risco de bloqueio por spam).'; el.className = 'd-block text-danger small'; return; }
+    const fmt = (m) => m >= 60 ? (Math.floor(m / 60) + 'h' + (m % 60 ? String(m % 60).padStart(2, '0') : '')) : (m + ' min');
+    const avg = Math.round(19 * (a + b) / 2);
+    el.className = 'd-block text-muted small';
+    el.textContent = a === b
+        ? `Sempre ${a} min entre uma mensagem e outra (ritmo fixo é mais fácil de o WhatsApp perceber).`
+        : `Cada envio espera um tempo diferente entre ${a} e ${b} min. Ex.: 20 mensagens levam cerca de ${fmt(avg)} para sair, dentro do horário da sequência.`;
+}
+seqGapHint();
+
 function buildGraph() {
     const start = nodes.length ? nodes[0].id : null;
     return { start, nodes: nodes.map(n => ({ id:n.id, type:n.type, x:n.x, y:n.y, data:n.data, next:n.next, nextYes:n.nextYes, nextNo:n.nextNo, nextReply:n.nextReply })) };
@@ -726,6 +1022,10 @@ function saveSeq() {
     fd.append('window_start', document.getElementById('seq-wstart').value + ':00');
     fd.append('window_end', document.getElementById('seq-wend').value + ':00');
     fd.append('send_weekends', document.getElementById('seq-weekends').checked ? 1 : 0);
+    const gapMin = document.getElementById('seq-gap-min'), gapMax = document.getElementById('seq-gap-max');
+    if (gapMin && gapMax) { fd.append('wa_gap_min_minutes', gapMin.value); fd.append('wa_gap_max_minutes', gapMax.value); }
+    const replyAct = document.getElementById('seq-reply-activity');
+    if (replyAct) fd.append('reply_creates_activity', replyAct.checked ? 1 : 0);
     fd.append('is_active', document.getElementById('seq-active').checked ? 1 : 0);
     fd.append('graph', JSON.stringify(buildGraph()));
     fetch(BASE + 'sequences/save', { method:'POST', body:fd, headers:{'X-Requested-With':'XMLHttpRequest'} })
@@ -772,19 +1072,46 @@ function addSelectedLead() {
     fetch(BASE + 'sequences/addLeads', {method:'POST',body:fd,headers:{'X-Requested-With':'XMLHttpRequest'}})
         .then(r=>r.json()).then(d=>{ if(d.errors&&d.errors.length)alert(d.errors.join('\n')); loadParticipants(); });
 }
+let PARTICIPANTS = [];
+const PART_STATUS = {active:['Ativo','success'],finished:['Concluído','secondary'],stopped:['Interrompido','warning'],failed:['Falha','danger'],paused:['Pausado','info']};
+const PART_REASON = { completed:'Concluiu o fluxo', replied:'Respondeu', unsubscribed:'Descadastrado', manual:'Removido à mão',
+    bounce:'E-mail inválido (voltou)', no_email:'Sem e-mail', no_account:'Sem conta de envio', connected:'Foi para outra sequência', no_interest:'Sem interesse' };
+
 function loadParticipants() {
     fetch(BASE + 'sequences/detail/' + SEQ_ID, {headers:{'X-Requested-With':'XMLHttpRequest'}})
-        .then(r=>r.json()).then(d=>{
-            const box = document.getElementById('part-list'); const ps = d.participants||[];
-            if (!ps.length) { box.innerHTML = '<p class="text-muted small text-center py-3 mb-0">Nenhum lead nesta sequência.</p>'; return; }
-            const stMap = {active:['Ativo','success'],finished:['Concluído','secondary'],stopped:['Interrompido','warning'],failed:['Falha','danger'],paused:['Pausado','info']};
-            box.innerHTML = `<table class="table table-sm mb-0" style="font-size:0.82rem;"><tbody>` + ps.map(p=>{
-                const s = stMap[p.status]||[p.status,'secondary'];
-                return `<tr><td>${escapeHtml(p.lead_name||p.lead_email)}<br><small class="text-muted">${escapeHtml(p.lead_email||'')}</small></td>
-                    <td><span class="badge bg-${s[1]}">${s[0]}</span>${p.stop_reason?'<br><small class="text-muted">'+p.stop_reason+'</small>':''}</td>
-                    <td class="text-end"><button class="btn btn-sm btn-link text-danger p-0" onclick="removePart(${p.id})"><i class="bi bi-x-lg"></i></button></td></tr>`;
-            }).join('') + `</tbody></table>`;
-        });
+        .then(r=>r.json()).then(d=>{ PARTICIPANTS = d.participants || []; renderParticipants(); });
+}
+// Busca sem acento e sem maiúsculas.
+function partNorm(s) { return String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
+function partHighlight(text, q) {
+    const t = String(text ?? '');
+    if (!q) return escapeHtml(t);
+    const i = partNorm(t).indexOf(q);
+    if (i < 0) return escapeHtml(t);
+    return escapeHtml(t.slice(0, i)) + '<mark>' + escapeHtml(t.slice(i, i + q.length)) + '</mark>' + escapeHtml(t.slice(i + q.length));
+}
+function renderParticipants() {
+    const box = document.getElementById('part-list');
+    const count = document.getElementById('part-count');
+    const q = partNorm((document.getElementById('part-search') || {}).value || '').trim();
+    const st = (document.getElementById('part-status') || {}).value || '';
+    const ps = PARTICIPANTS;
+    if (!ps.length) { box.innerHTML = '<p class="text-muted small text-center py-3 mb-0">Nenhum lead nesta sequência.</p>'; if (count) count.textContent = ''; return; }
+    const list = ps.filter(p => {
+        if (st === 'bounce') { if (!(p.stop_reason === 'bounce' || p.email_bounced == 1)) return false; }
+        else if (st && p.status !== st) return false;
+        return !q || partNorm(p.lead_name).includes(q) || partNorm(p.lead_email).includes(q);
+    });
+    if (count) count.textContent = (q || st) ? `${list.length} de ${ps.length} leads` : `${ps.length} ${ps.length === 1 ? 'lead' : 'leads'}`;
+    if (!list.length) { box.innerHTML = '<p class="text-muted small text-center py-3 mb-0">Nenhum lead encontrado com essa pesquisa.</p>'; return; }
+    box.innerHTML = `<table class="table table-sm mb-0" style="font-size:0.82rem;"><tbody>` + list.map(p=>{
+        const s = PART_STATUS[p.status]||[p.status,'secondary'];
+        const reason = p.stop_reason ? (PART_REASON[p.stop_reason] || p.stop_reason) : '';
+        const bad = p.email_bounced == 1 ? ' <span class="badge bg-danger-subtle text-danger border border-danger-subtle" title="Este e-mail voltou como inexistente; novos e-mails para ele ficam bloqueados">e-mail inválido</span>' : '';
+        return `<tr data-part="${p.id}"><td>${partHighlight(p.lead_name||p.lead_email, q)}<br><small class="text-muted">${partHighlight(p.lead_email||'', q)}</small>${bad}</td>
+            <td><span class="badge bg-${s[1]}">${s[0]}</span>${reason?'<br><small class="text-muted">'+escapeHtml(reason)+'</small>':''}</td>
+            <td class="text-end"><button class="btn btn-sm btn-link text-danger p-0" onclick="removePart(${p.id})" title="Tirar da sequência"><i class="bi bi-x-lg"></i></button></td></tr>`;
+    }).join('') + `</tbody></table>`;
 }
 function removePart(id) {
     const fd = new FormData(); fd.append('participant_id', id);
@@ -795,10 +1122,38 @@ function removePart(id) {
 function escapeHtml(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function escapeAttr(s){return escapeHtml(s);}
 
-// ESC cancela ligação
-document.addEventListener('keydown', (e)=>{ if (e.key==='Escape' && linkFrom) cancelLink(); });
+// Atalhos do quadro. Não valem enquanto se digita (campos, editor de texto) nem com janela aberta.
+function isTypingTarget(el) {
+    return !!(el && el.closest && el.closest('input, textarea, select, [contenteditable="true"], .ql-editor'));
+}
+document.addEventListener('keydown', (e)=>{
+    if (e.key === 'Escape') {
+        if (linkFrom) { cancelLink(); return; }
+        if (selection.size && !isTypingTarget(e.target) && !document.querySelector('.modal.show')) clearSelection();
+        return;
+    }
+    if (isTypingTarget(e.target) || document.querySelector('.modal.show')) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const k = (e.key || '').toLowerCase();
+    if (mod && k === 'a') { e.preventDefault(); selectAllNodes(); }
+    else if (mod && k === 'c') { if (selection.size) { e.preventDefault(); copySelection(false); } }
+    else if (mod && k === 'x') { if (selection.size) { e.preventDefault(); copySelection(true); deleteSelection(true); } }
+    else if (mod && k === 'v') { if (readClipboard()) { e.preventDefault(); pasteClipboard(); } }
+    else if (mod && k === 'd') { if (selection.size) { e.preventDefault(); duplicateSelection(); } }
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && selection.size) { e.preventDefault(); deleteSelection(); }
+    else if (e.key.startsWith('Arrow') && selection.size && !mod) {
+        e.preventDefault();
+        const step = e.shiftKey ? 50 : 10;
+        const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+        if (d) nudgeSelection(d[0], d[1]);
+    }
+});
+// Copiou em outra aba/sequência: libera o "Colar" aqui.
+window.addEventListener('storage', (e) => { if (e.key === CLIP_KEY) updateSelBar(); });
 
 loadTemplatesForEditor();
 buildAll();
+canvas().addEventListener('mousedown', onCanvasMouseDown);
+updateSelBar();
 applyZoom();
 </script>

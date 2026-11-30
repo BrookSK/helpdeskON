@@ -43,6 +43,9 @@ class EmailMessageService
      */
     public static function signatureForSender($fromEmail, $userName = null)
     {
+        // Modo padrão: assinatura sempre da marca (ON), qualquer que seja a conta que envia.
+        if (Brand::current()->signatureMode() === Brand::SIGNATURE_BRAND) return self::signatureHtml($userName);
+
         $sig = null;
         try {
             $email = trim((string)$fromEmail);
@@ -93,14 +96,15 @@ class EmailMessageService
 
     public static function signatureHtml($userName = null)
     {
-        $name = htmlspecialchars((string) ($userName ?? ''), ENT_QUOTES, 'UTF-8');
+        $brand = Brand::current();
+        $h = fn($v) => htmlspecialchars((string) $v, ENT_QUOTES, 'UTF-8');
+        $name = $h($userName ?? '');
 
         $logoHtml = '';
         try {
-            $logoPath = Config::get('app_logo');
-            if (!empty($logoPath)) {
-                $logoUrl = baseUrl($logoPath);
-                $logoHtml = '<img src="' . htmlspecialchars($logoUrl, ENT_QUOTES, 'UTF-8') . '" alt="ON Solutions Brasil" style="max-height:56px;margin-bottom:8px;">';
+            $logoUrl = $brand->logoUrl();
+            if ($logoUrl !== '') {
+                $logoHtml = '<img src="' . $h($logoUrl) . '" alt="' . $h($brand->name()) . '" style="max-height:56px;margin-bottom:8px;">';
             }
         } catch (\Throwable $e) { $logoHtml = ''; }
 
@@ -112,15 +116,15 @@ class EmailMessageService
 <div data-onsolu-signature="1" style="margin-top:28px;padding-top:16px;border-top:1px solid #e5e7eb;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#333;line-height:1.5;">
     ' . $logoHtml . '
     ' . $nameBlock . '
-    <div style="margin-top:6px;">Atenciosamente,<br><strong>Equipe ON Solutions Brasil</strong></div>
-    <div style="color:#666;margin-top:2px;">Tecnologia • Desenvolvimento • Automação</div>
+    <div style="margin-top:6px;">Atenciosamente,<br><strong>Equipe ' . $h($brand->name()) . '</strong></div>
+    <div style="color:#666;margin-top:2px;">' . $h($brand->specialties()) . '</div>
     <div style="margin-top:8px;">
-        📧 <a href="mailto:contato@onsolutionsbrasil.com.br" style="color:#00997D;text-decoration:none;">contato@onsolutionsbrasil.com.br</a><br>
-        🌐 <a href="https://www.onsolutionsbrasil.com.br" style="color:#00997D;text-decoration:none;">www.onsolutionsbrasil.com.br</a>
+        📧 <a href="mailto:' . $h($brand->contactEmail()) . '" style="color:#00997D;text-decoration:none;">' . $h($brand->contactEmail()) . '</a><br>
+        🌐 <a href="' . $h($brand->siteUrl()) . '" style="color:#00997D;text-decoration:none;">' . $h($brand->site()) . '</a>
     </div>
     <div style="margin-top:8px;color:#888;font-size:12px;">
-        <strong>ON Solutions Brasil</strong><br>
-        Soluções inteligentes para transformar processos e negócios.
+        <strong>' . $h($brand->name()) . '</strong><br>
+        ' . $h($brand->tagline()) . '
     </div>
 </div>';
     }
@@ -131,7 +135,9 @@ class EmailMessageService
         $account = $params['account'];
         $to = trim($params['to']);
         $subject = trim($params['subject']);
-        $body = $params['body_html'];
+        // Texto puro vira parágrafos e a formatação do editor vira estilo inline
+        // (o layout e a assinatura entram na camada SMTP, EmailProspection::sendEmail).
+        $body = EmailHtmlRules::prepareBody($params['body_html']);
         $origin = $params['origin'] ?? 'manual';
 
         // Assinatura padrão: anexada quando add_signature=true (ex.: e-mails de
@@ -410,6 +416,8 @@ class EmailMessageService
                 'recipient_email' => $msg['from_email'] ?? null,
                 'subject' => $this->clip($msg['subject'] ?? null, 300),
                 'reply_snippet' => $snippet !== '' ? $snippet : null,
+                // Texto completo da resposta (aba "E-mails" do card no CRM).
+                'body' => trim((string) ($msg['reply_text'] ?? '')) !== '' ? $msg['reply_text'] : null,
                 'imap_uid' => $uid ?: null,
                 'status' => 'received',
                 'received_at' => $receivedAt,
@@ -437,6 +445,52 @@ class EmailMessageService
         (new SequenceEngine())->routeReplyToTriage($contactId, 'replied');
 
         return true;
+    }
+
+    /**
+     * Guarda no histórico do lead um e-mail que ELE mandou e que não responde a
+     * um envio rastreado (ex.: resposta a uma resposta enviada pela Caixa de
+     * entrada). É só registro para a aba "E-mails" do card no CRM: não pontua,
+     * não mexe em sequência e não grava reply_snippet, que é o texto que a
+     * triagem por IA lê.
+     *
+     * @param array $msg mensagem do IMAP (uid, from_email, subject, date, message_id, in_reply_to, references, reply_text)
+     * @return bool true se gravou; false se já existia ou falhou
+     */
+    public function recordLeadEmail(array $msg, int $contactId, $accountId = null)
+    {
+        $uid = (int) ($msg['uid'] ?? 0);
+        try {
+            if ($uid > 0 && $accountId) {
+                $dup = $this->db->fetch(
+                    "SELECT id FROM email_messages WHERE email_account_id = ? AND imap_uid = ? AND direction='inbound' LIMIT 1",
+                    [$accountId, $uid]
+                );
+                if ($dup) return false;
+            }
+            $text = trim((string) ($msg['reply_text'] ?? ''));
+            $this->db->insert('email_messages', [
+                'contact_id' => $contactId,
+                'email_account_id' => $accountId,
+                'direction' => 'inbound',
+                'origin' => 'manual',
+                'message_id' => $this->clip($msg['message_id'] ?? null, 255),
+                'in_reply_to' => $this->clip($msg['in_reply_to'] ?? null, 255),
+                'references_header' => $msg['references'] ?? null,
+                'thread_key' => $this->normalize($msg['from_email'] ?? ''),
+                'recipient_email' => $msg['from_email'] ?? null,
+                'subject' => $this->clip($msg['subject'] ?? null, 300),
+                'body' => $text !== '' ? $text : null,
+                'imap_uid' => $uid ?: null,
+                'status' => 'received',
+                'received_at' => !empty($msg['date']) ? date('Y-m-d H:i:s', strtotime($msg['date'])) : date('Y-m-d H:i:s'),
+            ]);
+            return true;
+        } catch (\Throwable $e) {
+            // Schema sem as colunas da migration 140: não quebra a detecção.
+            Logger::error('recordLeadEmail', ['error' => $e->getMessage(), 'contact' => $contactId]);
+            return false;
+        }
     }
 
     /** Corta uma string para caber numa coluna, preservando null. */
@@ -477,15 +531,103 @@ class EmailMessageService
     }
 
     /** Marca bounce e bloqueia. */
-    public function registerBounce($contactId, $hard = true)
+    public function registerBounce($contactId, $hard = true, $detail = null)
     {
         if ($hard) {
             $this->db->update('whatsapp_contacts', ['email_bounced' => 1], 'id = ?', [$contactId]);
             (new SequenceEngine())->stopForContact($contactId, 'bounce');
         }
-        (new LeadTimelineService())->add($contactId, 'bounce', $hard ? 'Bounce definitivo (hard)' : 'Bounce temporário (soft)');
+        $title = $hard ? 'E-mail devolvido (definitivo)' : 'E-mail devolvido (temporário)';
+        if ($detail) $title .= ': ' . $detail;
+        if ($hard) $title .= '. Lead tirado das sequências; novos e-mails para ele ficam bloqueados.';
+        (new LeadTimelineService())->add($contactId, 'bounce', mb_substr($title, 0, 250));
         (new LeadScoreService())->add($contactId, LeadScoreService::W_BOUNCE, 'bounce');
         return true;
+    }
+
+    /**
+     * Trata uma notificação de falha de entrega (bounce) lida na caixa.
+     *
+     * Acha o NOSSO envio que voltou (pelo Message-ID original citado na
+     * notificação; senão pelo último envio para o endereço que falhou). Se for
+     * definitivo (endereço não existe), marca o e-mail do lead como inválido,
+     * tira o lead de todas as sequências e bloqueia novos envios, inclusive nos
+     * cadastros duplicados com o mesmo e-mail. Temporário só fica registrado.
+     * A mesma notificação não é tratada duas vezes.
+     *
+     * @return array {handled, already, hard, reason, email, contact_id, contact_name, stopped}
+     */
+    public function processBounce(array $msg, string $text, $accountId = null)
+    {
+        $p = EmailBounceRules::parse($msg, $text);
+        $out = ['handled' => false, 'already' => false, 'hard' => $p['hard'], 'reason' => $p['reason'],
+                'email' => null, 'contact_id' => null, 'contact_name' => null, 'stopped' => 0];
+
+        $outbound = null;
+        $cols = "id, contact_id, recipient_email, error_message";
+        if ($p['token']) {
+            $outbound = $this->db->fetch("SELECT $cols FROM email_messages WHERE track_token = ? AND direction='outbound' LIMIT 1", [$p['token']]);
+        }
+        if (!$outbound) {
+            // Sem o Message-ID: só os endereços dos campos de falha; os demais
+            // citados no corpo entram apenas se a notificação não trouxe nenhum.
+            $candidates = $p['recipients'] ?: $p['mentioned'];
+            foreach ($candidates as $email) {
+                $outbound = $this->db->fetch(
+                    "SELECT $cols FROM email_messages WHERE direction='outbound' AND LOWER(recipient_email) = ? ORDER BY id DESC LIMIT 1",
+                    [$email]
+                );
+                if ($outbound) break;
+            }
+        }
+        if (!$outbound) return $out; // não voltou um e-mail nosso
+
+        $email = $this->normalize($outbound['recipient_email']);
+        $contactId = (int) $outbound['contact_id'];
+        $contact = $this->db->fetch("SELECT contact_name, push_name, email_bounced FROM whatsapp_contacts WHERE id = ?", [$contactId]);
+        $out['email'] = $email;
+        $out['contact_id'] = $contactId;
+        $out['contact_name'] = $contact ? ($contact['contact_name'] ?: $contact['push_name']) : null;
+
+        $dup = $this->db->fetch("SELECT id FROM email_events WHERE message_id = ? AND event_type = 'bounce' LIMIT 1", [$outbound['id']]);
+        if ($dup) {
+            $out['already'] = true;
+            return $out;
+        }
+
+        $this->db->insert('email_events', [
+            'message_id' => $outbound['id'], 'contact_id' => $contactId, 'event_type' => 'bounce',
+        ]);
+        // O motivo fica no próprio envio (aparece na aba "E-mails" do card).
+        $this->db->update('email_messages', [
+            'error_message' => mb_substr('Devolvido: ' . $p['reason'], 0, 1000),
+        ], 'id = ?', [$outbound['id']]);
+
+        if ($p['hard']) {
+            // O mesmo e-mail em outros cadastros (lead duplicado) também é bloqueado.
+            $ids = [$contactId];
+            foreach ($this->db->fetchAll(
+                "SELECT id FROM whatsapp_contacts WHERE LOWER(lead_email) = ? AND COALESCE(email_bounced,0) = 0",
+                [$email]
+            ) as $r) {
+                $ids[] = (int) $r['id'];
+            }
+            $before = (int) ($this->db->fetch(
+                "SELECT COUNT(*) c FROM sequence_participants WHERE contact_id IN (" . implode(',', array_map('intval', array_unique($ids))) . ") AND status IN ('active','paused')"
+            )['c'] ?? 0);
+            foreach (array_unique($ids) as $cid) {
+                $row = $cid === $contactId ? $contact : $this->db->fetch("SELECT email_bounced FROM whatsapp_contacts WHERE id = ?", [$cid]);
+                if ($cid === $contactId || empty($row['email_bounced'])) {
+                    $this->registerBounce($cid, true, $email . ' — ' . $p['reason']);
+                }
+            }
+            $out['stopped'] = $before;
+        } else {
+            $this->registerBounce($contactId, false, $email . ' — ' . $p['reason']);
+        }
+
+        $out['handled'] = true;
+        return $out;
     }
 
     // ---- tracking ----

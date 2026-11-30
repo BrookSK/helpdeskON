@@ -96,6 +96,8 @@ class AgendaController extends Controller
         }
         $meeting['briefing'] = $briefing;
         $meeting['participants'] = $this->model->getParticipants($id);
+        // Clientes da reunião (N por reunião). O front repopula as linhas do modal.
+        $meeting['clients'] = $this->model->getClients($id);
 
         // Link para a ata: token da gravação mais recente com ata gerada para esta reunião.
         $minutesToken = $this->model->getLatestMinutesToken($id);
@@ -156,6 +158,16 @@ class AgendaController extends Controller
         $isOperational = $meetingType === 'operacional' || $meetingType === 'interno';
         $isExternal = $meetingType === 'externo';
 
+        // Clientes da reunião comercial (N por reunião). Mantém retrocompat com
+        // os campos escalares antigos (contact_id / client_name/phone/email),
+        // tratados como UM cliente quando os arrays client_*[] não vierem.
+        $clients = [];
+        if (!$isOperational && !$isExternal) {
+            // Garante a tabela de clientes múltiplos (idempotente).
+            $this->ensureMeetingClientsSchema();
+            $clients = $this->parseClients();
+        }
+
         $contactId = !empty($_POST['contact_id']) ? intval($_POST['contact_id']) : null;
 
         // Cliente novo (manual): cria o lead no CRM para ficar disponível depois (só reunião comercial)
@@ -165,12 +177,41 @@ class AgendaController extends Controller
                 trim($_POST['new_client_phone'] ?? ''),
                 $user['id']
             );
+            // Reflete o lead recém-criado na lista de clientes (vira o principal).
+            array_unshift($clients, [
+                'contact_id' => $contactId,
+                'name'  => trim($_POST['new_client_name']),
+                'email' => '',
+                'phone' => preg_replace('/\D/', '', trim($_POST['new_client_phone'] ?? '')),
+            ]);
+        }
+
+        // O cliente PRINCIPAL (posição 0) preenche os campos escalares da reunião,
+        // preservando todo o comportamento existente (Kanban, briefing, conversão,
+        // evento Google). Os demais clientes só recebem notificação e entram na sala.
+        // IMPORTANTE: o modal envia client_name[]/phone[]/email[] como ARRAYS; aqui
+        // reduzimos os campos escalares do $_POST ao cliente principal (string), de
+        // modo que o restante do fluxo (montagem de $data) continue lendo escalares.
+        if (!empty($clients)) {
+            $primary = $clients[0];
+            if (!$contactId && $primary['contact_id']) $contactId = (int) $primary['contact_id'];
+            $_POST['client_name']  = (string) $primary['name'];
+            $_POST['client_phone'] = (string) $primary['phone'];
+            // E-mail: usa o do principal; se vazio, preserva um e-mail escalar
+            // digitado manualmente (quando não veio na lista).
+            $manualEmail = is_array($_POST['client_email'] ?? null) ? '' : trim((string) ($_POST['client_email'] ?? ''));
+            $_POST['client_email'] = $primary['email'] !== '' ? $primary['email'] : $manualEmail;
+        } else {
+            // Sem lista de clientes: garante que os escalares não sejam arrays.
+            foreach (['client_name', 'client_phone', 'client_email'] as $k) {
+                if (is_array($_POST[$k] ?? null)) $_POST[$k] = '';
+            }
         }
 
         // Em reunião comercial o cliente pode vir do CRM (contact_id) ou de uma empresa
         // (Empresa → Contato), que preenche client_name/phone/email como snapshot.
-        $hasClientSnapshot = trim($_POST['client_name'] ?? '') !== '';
-        if (!$isOperational && !$isExternal && !$contactId && !$hasClientSnapshot) {
+        $hasClientSnapshot = trim((string) ($_POST['client_name'] ?? '')) !== '';
+        if (!$isOperational && !$isExternal && !$contactId && !$hasClientSnapshot && empty($clients)) {
             $this->json(['error' => 'Selecione um cliente ou cadastre um novo.'], 400);
         }
 
@@ -188,11 +229,24 @@ class AgendaController extends Controller
         // Sala de vídeo do sistema (nativa): quando o usuário escolhe usar a sala
         // de vídeo interna (video_conference=1), qualquer tipo de reunião pode ter
         // uma sala vinculada. É ortogonal ao Meet do Google.
-        $useVideoRoom = !empty($_POST['use_video_room']) || (($_POST['video_conference'] ?? '') === 'system');
+        // Opção de reunião escolhida no modal: '' (Nenhuma), 'meet' ou 'room'.
+        // A regra pura normaliza (e deduz pelo link em modais antigos).
+        $postedMeetLink = trim((string) ($_POST['meet_link'] ?? ''));
+        $meetingMode = AgendaRules::resolveMeetingMode(
+            $_POST['meeting_mode'] ?? '',
+            $postedMeetLink,
+            VideoRoomRules::isNativeRoomLink($postedMeetLink)
+        );
+        // Opção "Sala de vídeo do sistema" sem link no POST (sala privada não
+        // criada, criação ainda em andamento ou com falha): o servidor cria a
+        // sala aqui para o convite nunca sair sem o link de entrada.
+        $useVideoRoom = !empty($_POST['use_video_room'])
+            || (($_POST['video_conference'] ?? '') === 'system')
+            || AgendaRules::needsSystemRoomLink($meetingMode, $postedMeetLink);
 
-        // Gravação automática: só disponível para reuniões operacionais/internas.
-        // Para outros tipos o valor é ignorado e fixado em 0.
-        $autoRecord = ($isOperational) ? AgendaRules::normalizeAutoRecord($_POST['auto_record'] ?? 0) : 0;
+        // Gravação automática: respeita a escolha do agendamento para qualquer tipo
+        // (na reunião comercial o modal já vem marcado na sala do sistema).
+        $autoRecord = AgendaRules::normalizeAutoRecord($_POST['auto_record'] ?? 0);
 
         $data = [
             'title' => $title,
@@ -283,6 +337,11 @@ class AgendaController extends Controller
             $this->model->setParticipants($id, $participantIds);
         }
 
+        // Salva os clientes da reunião (comercial, N por reunião).
+        if (!empty($clients)) {
+            try { $this->model->setClients($id, $clients); } catch (\Throwable $e) { /* schema garantido acima */ }
+        }
+
         // Sala de vídeo do sistema (nativa): cria e vincula à reunião quando pedido.
         // Ortogonal ao Meet: a reunião pode ter os dois. Não interrompe o fluxo se falhar.
         if ($useVideoRoom) {
@@ -319,7 +378,13 @@ class AgendaController extends Controller
             $this->notifyExternalGuests($id);
             $this->notifyParticipants($id);
         } elseif (!empty($data['meeting_at'])) {
-            $this->createGoogleEventAndInvites($id, !$preEventId);
+            // $meetingMode foi resolvido no início (mesma regra, mesmo link do POST).
+            // Só cria evento no Google quando a opção é "Google Meet" e ainda
+            // não há evento. Para "Sala de vídeo do sistema" ou "Nenhuma" não
+            // gera Meet (nem sobrescreve o link da sala). Em qualquer caso o
+            // método envia os convites (e-mail/WhatsApp) com o link existente.
+            $createGoogleEvent = AgendaRules::shouldCreateGoogleEvent($meetingMode, $preEventId);
+            $this->createGoogleEventAndInvites($id, $createGoogleEvent);
             $this->notifyParticipants($id);
         }
 
@@ -482,6 +547,77 @@ class AgendaController extends Controller
     }
 
     /**
+     * Lê e sanitiza a lista de CLIENTES de uma reunião comercial.
+     *
+     * Aceita arrays paralelos (client_contact_id[], client_name[],
+     * client_email[], client_phone[]) vindos do modal. Para retrocompat com
+     * versões antigas do modal (um único cliente em campos escalares), cai nos
+     * campos contact_id / client_name / client_phone / client_email quando os
+     * arrays não vierem.
+     *
+     * @return array Lista normalizada por AgendaRules::parseClients.
+     */
+    private function parseClients()
+    {
+        $hasArray = isset($_POST['client_name']) && is_array($_POST['client_name'])
+            || isset($_POST['client_contact_id']) && is_array($_POST['client_contact_id'])
+            || isset($_POST['client_email']) && is_array($_POST['client_email'])
+            || isset($_POST['client_phone']) && is_array($_POST['client_phone']);
+
+        if ($hasArray) {
+            return AgendaRules::parseClients(
+                $_POST['client_contact_id'] ?? [],
+                $_POST['client_name']       ?? [],
+                $_POST['client_email']      ?? [],
+                $_POST['client_phone']      ?? []
+            );
+        }
+
+        // Retrocompat: um único cliente nos campos escalares.
+        return AgendaRules::parseClients(
+            [$_POST['contact_id']   ?? ''],
+            [$_POST['client_name']  ?? ''],
+            [$_POST['client_email'] ?? ''],
+            [$_POST['client_phone'] ?? '']
+        );
+    }
+
+    /**
+     * Auto-correção de schema para os clientes múltiplos da reunião (equivalente
+     * à migration 162_agenda_meeting_clients.sql). Cria a tabela se faltar, com
+     * o mesmo padrão idempotente/silencioso já usado em ensureExternalInviteSchema.
+     */
+    private function ensureMeetingClientsSchema()
+    {
+        $db = Database::getInstance();
+        try {
+            $exists = $db->fetch(
+                "SELECT 1 FROM information_schema.TABLES
+                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'agenda_meeting_clients'"
+            );
+            if ($exists) return;
+            $db->query(
+                "CREATE TABLE IF NOT EXISTS agenda_meeting_clients (
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    meeting_id INT NOT NULL,
+                    contact_id INT NULL,
+                    client_name VARCHAR(255) NULL,
+                    client_phone VARCHAR(50) NULL,
+                    client_email VARCHAR(255) NULL,
+                    position INT NOT NULL DEFAULT 0,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (meeting_id) REFERENCES agenda_meetings(id) ON DELETE CASCADE,
+                    FOREIGN KEY (contact_id) REFERENCES whatsapp_contacts(id) ON DELETE SET NULL,
+                    KEY idx_meeting (meeting_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+            );
+            if (class_exists('Logger')) Logger::info('ensureMeetingClientsSchema: tabela criada');
+        } catch (\Throwable $e) {
+            if (class_exists('Logger')) Logger::error('ensureMeetingClientsSchema falhou', ['error' => $e->getMessage()]);
+        }
+    }
+
+    /**
      * Decodifica os convidados externos persistidos (coluna external_guests em JSON).
      */
     private function decodeExternalGuests($meeting)
@@ -624,6 +760,9 @@ class AgendaController extends Controller
         $meeting = $this->model->findById($id);
         if (!$meeting) $this->json(['error' => 'Reunião não encontrada'], 404);
 
+        // Sala do sistema vinculada mas sem meet_link: recupera o link antes de reenviar.
+        $this->fillMeetLinkFromLinkedRoom($id);
+
         $type = $meeting['meeting_type'] ?? 'comercial';
         // 'interno' compartilha o mesmo fluxo de notificação de 'operacional'.
         if ($type === 'operacional' || $type === 'interno') {
@@ -663,6 +802,21 @@ class AgendaController extends Controller
         $clientPhone = $meeting['crm_contact_phone'] ?? $meeting['client_phone'] ?? null;
         $meetingAt = $meeting['meeting_at'];
 
+        // Clientes da reunião (N por reunião). Se a tabela estiver vazia (reunião
+        // antiga ou criada sem clientes múltiplos), cai no cliente escalar único.
+        $clients = [];
+        try { $clients = $this->model->getClientContacts($meetingId); } catch (\Throwable $e) { $clients = []; }
+        if (empty($clients)) {
+            $clients = [[
+                'contact_id' => $meeting['contact_id'] !== null ? (int) $meeting['contact_id'] : null,
+                'name'  => trim((string) $clientName),
+                'email' => trim((string) ($clientEmail ?? '')),
+                'phone' => preg_replace('/\D/', '', trim((string) ($clientPhone ?? ''))),
+            ]];
+        }
+        // E-mails de todos os clientes (para os attendees do evento Google).
+        $clientEmails = array_values(array_filter(array_map(fn($c) => trim((string) $c['email']), $clients)));
+
         // E-mail do super admin (primeiro super_admin ativo)
         $db = Database::getInstance();
         $admin = $db->fetch("SELECT name, email FROM users WHERE role = 'super_admin' AND is_active = 1 AND email <> '' ORDER BY id ASC LIMIT 1");
@@ -678,7 +832,7 @@ class AgendaController extends Controller
         $google = new GoogleCalendarApi();
         if ($createEvent && empty($meeting['google_event_id']) && $google->isConfigured()) {
             $attendees = array_values(array_unique(array_filter(
-                array_merge([$adminEmail, $clientEmail], $participantEmails)
+                array_merge([$adminEmail], $clientEmails, $participantEmails)
             )));
             $res = $google->createEvent([
                 'title' => 'Reunião: ' . $meeting['title'],
@@ -716,14 +870,23 @@ class AgendaController extends Controller
                     <p style='font-size:0.8rem;color:#888;word-break:break-all;'>Link: {$meetLink}</p>" : "")
              . "<p>Nos vemos lá!</p>"
         );
-        foreach (array_filter([$adminEmail, $clientEmail]) as $to) {
+        // E-mail: super admin + TODOS os clientes (deduplicados).
+        $emailRecipients = array_values(array_unique(array_filter(
+            array_merge([$adminEmail], $clientEmails)
+        )));
+        foreach ($emailRecipients as $to) {
             try { Mailer::send($to, 'Convite de Reunião — ' . $meeting['title'], $emailBody); } catch (\Throwable $e) {}
         }
 
-        // 3) WhatsApp para o cliente
-        if (!empty($clientPhone)) {
-            $dateFmt = date('d/m/Y', strtotime($meetingAt));
-            $timeFmt = date('H\hi', strtotime($meetingAt));
+        // 3) WhatsApp para CADA cliente com telefone.
+        $dateFmt = date('d/m/Y', strtotime($meetingAt));
+        $timeFmt = date('H\hi', strtotime($meetingAt));
+        $sentPhones = [];
+        foreach ($clients as $c) {
+            $phone = preg_replace('/\D/', '', (string) $c['phone']);
+            if ($phone === '' || isset($sentPhones[$phone])) continue;
+            $sentPhones[$phone] = true;
+            $name = trim((string) $c['name']) ?: $clientName;
             $waMsg = "Olá, tudo bem?\n\n"
                 . "Eu sou a Carla e faço parte da equipe da ON Solutions.\n"
                 . "Estou entrando em contato para informar que sua reunião {$meeting['title']} está confirmada.\n\n"
@@ -731,7 +894,7 @@ class AgendaController extends Controller
                 . "📅 Data: {$dateFmt}\n"
                 . "🕐 Horário: {$timeFmt}"
                 . ($meetLink ? "\n\n🔗 Link da reunião:\n{$meetLink}" : "");
-            try { WhatsappNotifier::sendToPhone($clientPhone, $waMsg, $clientName); } catch (\Throwable $e) {}
+            try { WhatsappNotifier::sendToPhone($phone, $waMsg, $name); } catch (\Throwable $e) {}
         }
     }
 
@@ -757,10 +920,15 @@ class AgendaController extends Controller
         if (isset($_POST['status']) && AgendaRules::isValidStatus($_POST['status'])) $data['status'] = $_POST['status'];
         if (isset($_POST['meeting_at'])) $data['meeting_at'] = AgendaRules::normalizeMeetingAt($_POST['meeting_at']);
         if (isset($_POST['notes'])) $data['notes'] = trim($_POST['notes']) ?: null;
-        if (isset($_POST['client_email'])) $data['client_email'] = trim($_POST['client_email']) ?: null;
+        // client_email escalar: o modal também envia client_email[] (array) para a
+        // lista de clientes; aqui tratamos apenas o escalar (string). Quando vier
+        // como array, a sincronização do e-mail principal ocorre em setClients abaixo.
+        if (isset($_POST['client_email']) && !is_array($_POST['client_email'])) {
+            $data['client_email'] = trim($_POST['client_email']) ?: null;
+        }
 
-        // auto_record: só aplica em reuniões operacionais/internas.
-        if ($isOperational && isset($_POST['auto_record'])) {
+        // auto_record: respeita a escolha do formulário para qualquer tipo.
+        if (isset($_POST['auto_record'])) {
             $data['auto_record'] = AgendaRules::normalizeAutoRecord($_POST['auto_record']);
         }
 
@@ -777,7 +945,7 @@ class AgendaController extends Controller
 
         // Propaga auto_record para a sala de vídeo ativa vinculada — garante
         // sincronia mesmo quando a sala foi criada antes do save da reunião.
-        if ($isOperational && isset($data['auto_record'])) {
+        if (isset($data['auto_record'])) {
             try {
                 Database::getInstance()->query(
                     "UPDATE video_rooms SET auto_record = ? WHERE meeting_id = ? AND status = 'active'",
@@ -790,6 +958,41 @@ class AgendaController extends Controller
         if (isset($_POST['participants'])) {
             $participantIds = array_filter(array_map('intval', $_POST['participants']));
             $this->model->setParticipants($id, $participantIds);
+        }
+
+        // Opção "Sala de vídeo do sistema" na edição: a sala criada no modal fica
+        // vinculada por meeting_id, mas o link não é salvo aqui. Garante a sala
+        // (reusa a vinculada ou cria) e o meet_link antes de qualquer reenvio.
+        $currentLink = trim((string) ($meeting['meet_link'] ?? ''));
+        $editMode = AgendaRules::resolveMeetingMode(
+            $_POST['meeting_mode'] ?? '',
+            $currentLink,
+            VideoRoomRules::isNativeRoomLink($currentLink)
+        );
+        if (AgendaRules::needsSystemRoomLink($editMode, $currentLink)) {
+            $editParticipantIds = array_map(fn($p) => (int) $p['id'], $this->model->getParticipants($id));
+            $editAutoRecord = (int) ($data['auto_record'] ?? AgendaRules::normalizeAutoRecord($meeting['auto_record'] ?? 0));
+            $this->createSystemVideoRoom($id, $user, $editParticipantIds, $editAutoRecord);
+        }
+
+        // Reunião comercial: atualiza os clientes múltiplos quando o modal os enviou.
+        // O cliente principal (posição 0) também reflete no client_email escalar
+        // (já tratado acima via $_POST['client_email'], quando enviado).
+        if (!$isOperational && !$isExternal
+            && (isset($_POST['client_contact_id']) || (isset($_POST['client_name']) && is_array($_POST['client_name'])))) {
+            $this->ensureMeetingClientsSchema();
+            $clients = $this->parseClients();
+            if (!empty($clients)) {
+                try { $this->model->setClients($id, $clients); } catch (\Throwable $e) { /* schema garantido */ }
+                // Mantém os campos escalares sincronizados com o cliente principal.
+                $primary = $clients[0];
+                $escalar = [];
+                if ($primary['contact_id']) $escalar['contact_id'] = (int) $primary['contact_id'];
+                if ($primary['name']  !== '') $escalar['client_name']  = $primary['name'];
+                if ($primary['phone'] !== '') $escalar['client_phone'] = $primary['phone'];
+                if ($primary['email'] !== '') $escalar['client_email'] = $primary['email'];
+                if (!empty($escalar)) { try { $this->model->update($id, $escalar); } catch (\Throwable $e) {} }
+            }
         }
 
         // Reunião operacional: não mexe em briefing/Google. Só (re)notifica participantes
@@ -845,8 +1048,15 @@ class AgendaController extends Controller
                 if ($g->isConfigured()) $g->updateEventTime($meeting['google_event_id'], $data['meeting_at'], 60);
             } catch (\Throwable $e) { /* ignora */ }
         }
-        // Se não havia evento e agora tem data, cria (e envia convites)
-        if (empty($meeting['google_event_id']) && !empty($data['meeting_at'])) {
+        // Se não havia evento e agora tem data, cria (e envia convites).
+        // Mesma regra do create: só gera Meet quando a opção é "Google Meet".
+        // Para a SALA DE VÍDEO do sistema (meet_link = /videocall/room/...) ou
+        // "Nenhuma", não cria evento Google nem sobrescreve o link da sala.
+        $existingLink = $meeting['meet_link'] ?? '';
+        $linkIsNativeRoom = VideoRoomRules::isNativeRoomLink($existingLink);
+        $meetingMode = AgendaRules::resolveMeetingMode($_POST['meeting_mode'] ?? '', $existingLink, $linkIsNativeRoom);
+        if (!empty($data['meeting_at'])
+            && AgendaRules::shouldCreateGoogleEvent($meetingMode, $meeting['google_event_id'] ?? '')) {
             $this->createGoogleEventAndInvites($id);
         }
 
@@ -1121,18 +1331,23 @@ class AgendaController extends Controller
 
             $videoModel = new VideoRoom();
 
-            // Evita duplicar: se já há sala ativa vinculada a esta reunião, reusa.
+            // Evita duplicar: se já há sala ativa vinculada a esta reunião, reusa
+            // (e garante que o link dela esteja em meet_link, se ainda vazio).
             $existing = Database::getInstance()->fetch(
                 "SELECT * FROM video_rooms WHERE meeting_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
                 [$meetingId]
             );
-            if ($existing) return $existing;
+            if ($existing) {
+                $this->fillMeetLinkFromRoom($meeting, $existing['token']);
+                return $existing;
+            }
 
             $visibility = AgendaRules::normalizeVideoVisibility($_POST['video_visibility'] ?? 'public');
             $max = AgendaRules::clampVideoMaxParticipants($_POST['video_max_participants'] ?? 15);
             $allowPresentation = (($_POST['video_allow_presentation'] ?? '1') === '0') ? 0 : 1;
-            // Gravação automática: vem marcada por padrão (desligável no form).
-            $autoRecord = VideoRoomRules::normalizeAutoRecord($_POST['video_auto_record'] ?? '1');
+            // Gravação automática: usa o campo da sala quando enviado; senão, a
+            // escolha da reunião recebida pelo chamador.
+            $autoRecord = VideoRoomRules::normalizeAutoRecord($_POST['video_auto_record'] ?? $autoRecord);
 
             $token = $videoModel->create([
                 'title' => $meeting['title'],
@@ -1151,22 +1366,19 @@ class AgendaController extends Controller
             $room = $videoModel->findByToken($token);
             if (!$room) return null;
 
-            // Sala privada: criador + participantes internos são administradores.
+            // Sala privada: criador + participantes internos + administradores
+            // escolhidos no modal (video_admins[]) são administradores.
             if ($visibility === 'private') {
-                $adminIds = $participantIds;
+                // Participantes e video_admins vêm do formulário: passam por
+                // internalUserIds, para cliente nunca virar administrador.
+                $adminIds = $this->internalUserIds(array_merge($participantIds, (array) ($_POST['video_admins'] ?? [])));
                 $adminIds[] = (int) $user['id'];
                 $adminIds = array_values(array_unique(array_filter(array_map('intval', $adminIds))));
                 $videoModel->setAdmins($room['id'], $adminIds);
             }
 
             // Se a reunião ainda não tem um link de entrada (Meet), usa o link da sala.
-            if (empty($meeting['meet_link'])) {
-                $publicUrl = rtrim((string) Config::get('app_public_url'), '/') ?: rtrim(baseUrl(''), '/');
-                $roomUrl = $publicUrl . '/videocall/room/' . $token;
-                try {
-                    $this->model->update($meetingId, ['meet_link' => $roomUrl]);
-                } catch (\Throwable $e) { /* ignora */ }
-            }
+            $this->fillMeetLinkFromRoom($meeting, $token);
 
             return $room;
         } catch (\Throwable $e) {
@@ -1175,6 +1387,57 @@ class AgendaController extends Controller
             }
             return null;
         }
+    }
+
+    /**
+     * Filtra uma lista de ids vinda do formulário para apenas usuários internos
+     * existentes (os mesmos papéis oferecidos no modal). Ids de cliente ou
+     * inexistentes são descartados.
+     *
+     * @return int[]
+     */
+    private function internalUserIds(array $ids): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
+        if (empty($ids)) return [];
+        $roles = ['super_admin', 'attendant', 'developer', 'analyst', 'comercial', 'marketing', 'whatsapp_agent'];
+        $rows = Database::getInstance()->fetchAll(
+            'SELECT id FROM users WHERE id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')'
+            . ' AND role IN (' . implode(',', array_fill(0, count($roles), '?')) . ')',
+            array_merge($ids, $roles)
+        );
+        return array_map('intval', array_column($rows, 'id'));
+    }
+
+    /**
+     * Grava em meet_link a URL pública da sala (token) quando a reunião ainda
+     * não tem link de entrada. Nunca sobrescreve um link existente.
+     */
+    private function fillMeetLinkFromRoom(array $meeting, $token)
+    {
+        if (!empty($meeting['meet_link']) || empty($token)) return;
+        $publicUrl = rtrim((string) Config::get('app_public_url'), '/') ?: rtrim(baseUrl(''), '/');
+        try {
+            $this->model->update($meeting['id'], ['meet_link' => $publicUrl . '/videocall/room/' . $token]);
+        } catch (\Throwable $e) { /* ignora */ }
+    }
+
+    /**
+     * Reunião sem link de entrada, mas com sala do sistema ativa já vinculada
+     * (meeting_id): recupera o link dessa sala para meet_link. Não cria sala.
+     * Usado antes de (re)enviar convites, para não mandá-los sem o link.
+     */
+    private function fillMeetLinkFromLinkedRoom($meetingId)
+    {
+        try {
+            $meeting = $this->model->findById($meetingId);
+            if (!$meeting || !empty($meeting['meet_link'])) return;
+            $room = Database::getInstance()->fetch(
+                "SELECT token FROM video_rooms WHERE meeting_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
+                [(int) $meetingId]
+            );
+            if ($room) $this->fillMeetLinkFromRoom($meeting, $room['token']);
+        } catch (\Throwable $e) { /* ignora: não interrompe o envio */ }
     }
 
     // API: cria (ou recupera) a sala de vídeo do sistema para uma reunião existente.

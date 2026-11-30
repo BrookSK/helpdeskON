@@ -34,6 +34,83 @@ class CronController extends Controller
     }
 
     /**
+     * Token obrigatório: recusa a chamada se cron_token não estiver configurado
+     * ou não conferir. Usado pelas rotinas que gastam com a API da OpenAI.
+     */
+    private function validateStrictToken()
+    {
+        $token = (string)($_GET['token'] ?? ($_POST['token'] ?? ''));
+        $expected = (string)Config::get('cron_token');
+        if ($expected === '' || !hash_equals($expected, $token)) {
+            $this->json(['error' => 'Token inválido'], 403);
+        }
+    }
+
+    /**
+     * GET /cron/transcribeRecordings?token=XXX
+     * Transcreve no servidor os segmentos de áudio das gravações na fila, em
+     * lotes, e gera a minuta em rascunho quando a gravação inteira termina.
+     */
+    public function transcribeRecordings()
+    {
+        $this->validateStrictToken();
+        @set_time_limit(900);
+        $lock = $this->recordingQueueLock();
+        if ($lock === null) {
+            $this->json(['success' => true, 'stats' => null, 'skipped' => 'outra execução em andamento']);
+        }
+        $stats = $this->runTranscriptionQueue();
+        $lock->release();
+        $this->json(['success' => true, 'stats' => $stats]);
+    }
+
+    /**
+     * Mesma trava do cron_transcribe.php: uma execução da fila de gravações
+     * por vez, somando CLI, tarefa agendada e rotas HTTP. Null = ocupada.
+     * Se a trava não puder ser criada, também não roda (rodar sem trava é o
+     * que acumulou processos e esgotou as conexões do banco).
+     */
+    private function recordingQueueLock(): ?CronLock
+    {
+        try {
+            return CronLock::tryAcquire(CronLock::RECORDING_QUEUE);
+        } catch (\Throwable $e) {
+            Logger::error('Fila de gravações: não foi possível criar a trava', ['error' => $e->getMessage()]);
+            return null;
+        }
+    }
+
+    /** Uma execução da fila de transcrição (lote limitado). */
+    private function runTranscriptionQueue()
+    {
+        $transcriber = new RecordingTranscriber(new RecordingSegment(), new OpenAiClient(), function ($recToken) {
+            (new VideocallController())->completeTranscription($recToken);
+        });
+        return $transcriber->run();
+    }
+
+    /**
+     * Gravações no servidor penduradas em crons já agendados: publica sessões
+     * abandonadas e roda um lote da transcrição. Não depende de cron_token: só
+     * transcreve segmentos já na fila (reserva atômica, tentativas limitadas),
+     * então chamar o cron mais vezes não aumenta o gasto com a OpenAI.
+     */
+    private function processRecordingQueues()
+    {
+        $out = ['abandoned' => 0, 'transcription' => null];
+        $lock = $this->recordingQueueLock();
+        if ($lock === null) return $out + ['skipped' => 'outra execução em andamento'];
+        try { $out['abandoned'] = (new VideocallController())->finalizeAbandonedSessions(); } catch (\Throwable $e) {
+            Logger::error('Falha ao publicar sessões de gravação abandonadas', ['error' => $e->getMessage()]);
+        }
+        try { $out['transcription'] = $this->runTranscriptionQueue(); } catch (\Throwable $e) {
+            Logger::error('Falha na fila de transcrição', ['error' => $e->getMessage()]);
+        }
+        $lock->release();
+        return $out;
+    }
+
+    /**
      * GET /cron/syncAll?token=XXX
      * Executa sincronização completa: Buffer + Meta + LinkedIn + Snapshot.
      */
@@ -420,6 +497,9 @@ class CronController extends Controller
                 $cursor = $hasCursor ? (int) ($acc['last_imap_uid'] ?? 0) : 0;
                 $msgs = $reader->fetchRepliesSince($cursor, 80);
                 $maxUid = $cursor;
+                // E-mails de remetentes fora das sequências ativas: se o remetente
+                // for um lead, vão só para o histórico do card (ver abaixo).
+                $outsideSequences = [];
 
                 foreach ($msgs as $m) {
                     $uid = (int) ($m['uid'] ?? 0);
@@ -427,16 +507,25 @@ class CronController extends Controller
 
                     // Classifica por cabeçalho: ruído (auto-reply/bulk/bounce),
                     // match (token casado com nosso envio) ou sem âncora.
+                    // E-mail devolvido (endereço não existe etc.): tira o lead das
+                    // sequências e bloqueia novos envios. Nunca vira "resposta".
+                    if (EmailBounceRules::isBounce($m)) {
+                        try { $emailSvc->processBounce($m, $reader->fetchBounceText($uid), (int) $acc['id']); }
+                        catch (\Throwable $e) { Logger::error('detectReplies bounce', ['uid' => $uid, 'error' => $e->getMessage()]); }
+                        continue;
+                    }
+
                     $verdict = EmailReplyRules::classify($m);
 
                     if ($verdict['result'] === EmailReplyRules::NOISE) {
-                        continue; // ignora auto-resposta/bulk/bounce
+                        continue; // ignora auto-resposta/bulk
                     }
 
                     if ($verdict['result'] === EmailReplyRules::MATCH && !empty($verdict['token'])) {
                         // Resposta REAL casada por token. Puxa o snippet do corpo
                         // e registra (dedupe por UID dentro do service).
                         $m['snippet'] = $reader->fetchSnippet($uid, 600);
+                        $m['reply_text'] = $reader->fetchReplyText($uid);
                         if ($emailSvc->registerMatchedReply($m, $verdict['token'], (int) $acc['id'])) {
                             $processed++;
                         }
@@ -459,9 +548,38 @@ class CronController extends Controller
                         $lastSentTs = $lastSent && $lastSent['sent_at'] ? strtotime($lastSent['sent_at']) : 0;
                         $msgTs = !empty($m['date']) ? strtotime($m['date']) : 0;
                         if ($lastSentTs > 0 && $msgTs >= $lastSentTs) {
+                            // Guarda o texto no histórico do card antes de tratar a resposta.
+                            $m['reply_text'] = $reader->fetchReplyText($uid);
+                            $emailSvc->recordLeadEmail($m, $contactId, (int) $acc['id']);
                             $emailSvc->registerReply($contactId, $m['subject'] ?? null);
                             $processed++;
                         }
+                    } elseif ($fromEmail !== '') {
+                        $outsideSequences[$uid] = $m;
+                    }
+                }
+
+                // Lead que não está em sequência ativa escreveu (ex.: respondeu a
+                // uma resposta enviada pela Caixa de entrada): grava só no histórico
+                // do card. Fica fora da triagem porque esse lead não tem sequência rodando.
+                if ($outsideSequences) {
+                    $emails = array_values(array_unique(array_map(fn($x) => strtolower(trim((string) $x['from_email'])), $outsideSequences)));
+                    $leadByEmail = [];
+                    foreach (array_chunk($emails, 200) as $chunk) {
+                        $ph = implode(',', array_fill(0, count($chunk), '?'));
+                        foreach ($db->fetchAll(
+                            "SELECT id, LOWER(lead_email) AS email FROM whatsapp_contacts
+                             WHERE lead_email IN ($ph) AND COALESCE(is_group,0) = 0 ORDER BY id ASC",
+                            $chunk
+                        ) as $r) {
+                            $leadByEmail[$r['email']] = (int) $r['id']; // cadastro mais recente vence
+                        }
+                    }
+                    foreach ($outsideSequences as $uid => $m) {
+                        $cid = $leadByEmail[strtolower(trim((string) $m['from_email']))] ?? null;
+                        if (!$cid) continue; // remetente não é lead: não guarda nada
+                        $m['reply_text'] = $reader->fetchReplyText($uid);
+                        $emailSvc->recordLeadEmail($m, $cid, (int) $acc['id']);
                     }
                 }
 
@@ -528,6 +646,7 @@ class CronController extends Controller
         try { (new VideocallController())->recoverOrphanRecordings(); } catch (\Throwable $e) {
             Logger::error('runProspecting: falha ao finalizar gravações órfãs', ['error' => $e->getMessage()]);
         }
+        $this->processRecordingQueues();
 
         // 7) Régua de homologação (48h): 3 contatos (0h/24h/~42h) + liberação
         //    automática para produção ao fim das 48h sem manifestação do cliente.
@@ -566,7 +685,8 @@ class CronController extends Controller
         $this->validateToken();
         @set_time_limit(300);
         $recovered = (new VideocallController())->recoverOrphanRecordings();
-        $this->json(['success' => true, 'recovered' => (int) $recovered]);
+        $queues = $this->processRecordingQueues();
+        $this->json(['success' => true, 'recovered' => (int) $recovered] + $queues);
     }
 
     /** Dispara os lembretes das reuniões próximas. Retorna a quantidade enviada. */
@@ -594,6 +714,13 @@ class CronController extends Controller
 
         $sent = 0;
         foreach ($rows as $m) {
+            // Reserva o lembrete antes de enviar: duas execuções simultâneas do cron
+            // liam a mesma reunião e mandavam o lembrete em duplicidade.
+            try {
+                $claimed = $db->update('agenda_meetings', ['reminder_sent_at' => date('Y-m-d H:i:s')], 'id = ? AND reminder_sent_at IS NULL', [$m['id']]);
+            } catch (\Throwable $e) { $claimed = 0; }
+            if (!$claimed) continue;
+
             $name = $m['crm_name'] ?: ($m['client_name'] ?: 'Cliente');
             $email = $m['crm_email'] ?: ($m['client_email'] ?? null);
             $phone = $m['crm_phone'] ?: ($m['client_phone'] ?? null);
@@ -619,8 +746,6 @@ class CronController extends Controller
                 $waO = "⏰ *Lembrete de reunião*\n\nCom {$name}\n*Data:* {$whenFmt}\n" . ($meetLink ? "*Meet:* {$meetLink}" : "");
                 try { WhatsappNotifier::sendToPhone($m['owner_phone'], $waO, $m['owner_name'] ?? ''); } catch (\Throwable $e) {}
             }
-
-            try { $db->update('agenda_meetings', ['reminder_sent_at' => date('Y-m-d H:i:s')], 'id = ?', [$m['id']]); } catch (\Throwable $e) {}
         }
         return $sent;
     }
@@ -662,6 +787,13 @@ class CronController extends Controller
 
         $sent = 0;
         foreach ($rows as $m) {
+            // Reserva o lembrete antes de enviar: duas execuções simultâneas do cron
+            // liam a mesma reunião e mandavam o lembrete em duplicidade.
+            try {
+                $claimed = $db->update('agenda_meetings', ['reminder_sent_at' => date('Y-m-d H:i:s')], 'id = ? AND reminder_sent_at IS NULL', [$m['id']]);
+            } catch (\Throwable $e) { $claimed = 0; }
+            if (!$claimed) continue;
+
             $name = $m['crm_name'] ?: ($m['client_name'] ?: 'Cliente');
             $email = $m['crm_email'] ?: ($m['client_email'] ?? null);
             $phone = $m['crm_phone'] ?: ($m['client_phone'] ?? null);
@@ -727,8 +859,6 @@ class CronController extends Controller
                     try { if (WhatsappNotifier::sendToPhone($p['phone'], $waP, $p['name'])) $sent++; } catch (\Throwable $e) {}
                 }
             }
-
-            try { $db->update('agenda_meetings', ['reminder_sent_at' => date('Y-m-d H:i:s')], 'id = ?', [$m['id']]); } catch (\Throwable $e) {}
         }
         return $sent;
     }
@@ -1081,6 +1211,18 @@ class CronController extends Controller
      * Sugestão de agendamento (diário de manhã):
      *   0 9 * * * curl -s "https://seudominio.com/cron/warrantyWarnings?token=TOKEN"
      */
+    /**
+     * GET /cron/contractSignedFiles?token=XXX
+     * Tenta de novo baixar da ClickSign os PDFs assinados que ficaram pendentes.
+     */
+    public function contractSignedFiles()
+    {
+        $this->validateToken();
+        @set_time_limit(300);
+        $stats = (new ContractSigning())->retryPending();
+        $this->json(['success' => true, 'stats' => $stats]);
+    }
+
     public function warrantyWarnings()
     {
         $this->validateToken();
@@ -1171,6 +1313,8 @@ class CronController extends Controller
                 'GET /cron/checkMissingReports?token=XXX' => 'Verifica profissionais sem Relatório Diário e notifica via WhatsApp/e-mail',
                 'GET /cron/homologacaoRegua?token=XXX' => 'Régua de homologação (48h): 3 contatos + liberação automática para produção',
                 'GET /cron/warrantyWarnings?token=XXX' => 'Aviso 15 dias antes do fim da garantia do projeto (cliente + gestor)',
+                'GET /cron/finalizeRecordings?token=XXX' => 'Publica gravações órfãs e sessões abandonadas e roda um lote da transcrição',
+                'GET /cron/transcribeRecordings?token=XXX' => 'Transcrição no servidor dos segmentos de áudio (a cada 5 min; token obrigatório)',
             ],
             'tip' => 'Configure cron_token em Configurações para proteger este endpoint.',
         ]);

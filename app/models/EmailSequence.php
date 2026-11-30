@@ -44,11 +44,28 @@ class EmailSequence
         return $this->db->delete('email_sequences', 'id = ?', [$id]);
     }
 
+    /**
+     * Duplica a sequência inteira (fluxo e configurações) com o nome "X (cópia)".
+     * Leads inscritos e histórico ficam só na original.
+     *
+     * @return int|null id da cópia (null se a original não existir)
+     */
+    public function duplicate($id, $userId = null)
+    {
+        $original = $this->findById($id);
+        if (!$original) return null;
+
+        $names = array_column($this->db->fetchAll("SELECT name FROM email_sequences"), 'name');
+        $name = SequenceCopyRules::copyName((string) $original['name'], $names);
+
+        return (int) $this->create(SequenceCopyRules::copyRow($original, $name, $userId ? (int) $userId : null));
+    }
+
     public function participants($sequenceId)
     {
         return $this->db->fetchAll(
             "SELECT sp.*, COALESCE(wc.contact_name, wc.push_name) AS lead_name, wc.lead_email,
-                    ls.score, ls.classification
+                    COALESCE(wc.email_bounced, 0) AS email_bounced, ls.score, ls.classification
              FROM sequence_participants sp
              JOIN whatsapp_contacts wc ON sp.contact_id = wc.id
              LEFT JOIN lead_score ls ON ls.contact_id = wc.id
@@ -67,67 +84,6 @@ class EmailSequence
         $out = ['active' => 0, 'finished' => 0, 'stopped' => 0, 'paused' => 0, 'failed' => 0, 'total' => 0];
         foreach ($rows as $r) { $out[$r['status']] = (int) $r['t']; $out['total'] += (int) $r['t']; }
         return $out;
-    }
-
-    /**
-     * Métricas globais de e-mail para o Dashboard do CRM.
-     * Opcionalmente filtra por período (Y-m-d).
-     */
-    public function emailDashboard($startDate = null, $endDate = null)
-    {
-        $where = "WHERE m.direction = 'outbound' AND m.status = 'sent'";
-        $params = [];
-        if ($startDate) { $where .= " AND m.sent_at >= ?"; $params[] = $startDate . ' 00:00:00'; }
-        if ($endDate)   { $where .= " AND m.sent_at <= ?"; $params[] = $endDate . ' 23:59:59'; }
-
-        $agg = $this->db->fetch(
-            "SELECT
-                COUNT(*) AS sent,
-                SUM(CASE WHEN m.first_open_at IS NOT NULL THEN 1 ELSE 0 END) AS opened,
-                SUM(CASE WHEN m.first_click_at IS NOT NULL THEN 1 ELSE 0 END) AS clicked,
-                SUM(CASE WHEN m.replied_at IS NOT NULL THEN 1 ELSE 0 END) AS replied,
-                SUM(CASE WHEN m.origin='manual' THEN 1 ELSE 0 END) AS manual,
-                SUM(CASE WHEN m.origin='sequence' THEN 1 ELSE 0 END) AS sequence
-             FROM email_messages m $where",
-            $params
-        ) ?: [];
-
-        $sent = (int) ($agg['sent'] ?? 0);
-        $opened = (int) ($agg['opened'] ?? 0);
-        $clicked = (int) ($agg['clicked'] ?? 0);
-        $replied = (int) ($agg['replied'] ?? 0);
-
-        // Bounces (leads com bounce) e descadastros no período não têm data — contagem global
-        $bounced = (int) ($this->db->fetch("SELECT COUNT(*) t FROM whatsapp_contacts WHERE email_bounced = 1")['t'] ?? 0);
-
-        // Melhor e-mail (maior taxa de abertura). Evita aliases em expressão no ORDER BY.
-        $top = $this->db->fetch(
-            "SELECT subject,
-                    COUNT(*) AS sent,
-                    SUM(CASE WHEN first_open_at IS NOT NULL THEN 1 ELSE 0 END) AS opened,
-                    SUM(CASE WHEN replied_at IS NOT NULL THEN 1 ELSE 0 END) AS replied
-             FROM email_messages m $where
-             GROUP BY subject
-             ORDER BY (SUM(CASE WHEN first_open_at IS NOT NULL THEN 1 ELSE 0 END) / COUNT(*)) DESC,
-                      SUM(CASE WHEN replied_at IS NOT NULL THEN 1 ELSE 0 END) DESC,
-                      COUNT(*) DESC
-             LIMIT 1",
-            $params
-        );
-
-        return [
-            'sent' => $sent,
-            'opened' => $opened,
-            'clicked' => $clicked,
-            'replied' => $replied,
-            'bounced' => $bounced,
-            'manual' => (int) ($agg['manual'] ?? 0),
-            'sequence' => (int) ($agg['sequence'] ?? 0),
-            'open_rate' => $sent ? round($opened / $sent * 100, 1) : 0,
-            'click_rate' => $sent ? round($clicked / $sent * 100, 1) : 0,
-            'reply_rate' => $sent ? round($replied / $sent * 100, 1) : 0,
-            'top_email' => $top ?: null,
-        ];
     }
 
     /**

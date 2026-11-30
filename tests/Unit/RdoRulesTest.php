@@ -116,16 +116,56 @@ final class RdoRulesTest extends TestCase
     // Revisão / aprovação
     // =========================================================================
 
-    public function testSuperAdminPodeRevisar(): void
+    private const REVIEWER = 'admin@onsolutionsbrasil.com.br';
+
+    // Regra atual: QUALQUER super_admin pode revisar (liberado a pedido).
+    // O e-mail do usuário não influencia mais o canReview.
+
+    public function testQualquerSuperAdminPodeRevisar(): void
     {
-        $this->assertTrue(RdoRules::canReview('super_admin'));
+        $this->assertTrue(RdoRules::canReview('super_admin', self::REVIEWER, self::REVIEWER));
     }
 
-    public function testDeveloperEDemaisNaoPodeRevisar(): void
+    public function testSuperAdminComOutroEmailTambemPodeRevisar(): void
     {
+        // Antes era bloqueado; agora qualquer super_admin revisa, independe do e-mail.
+        $this->assertTrue(RdoRules::canReview('super_admin', 'outro.admin@ex.test', self::REVIEWER));
+    }
+
+    public function testSuperAdminSemEmailPodeRevisar(): void
+    {
+        // E-mail não é mais exigido para revisar.
+        $this->assertTrue(RdoRules::canReview('super_admin', null, self::REVIEWER));
+        $this->assertTrue(RdoRules::canReview('super_admin', '', self::REVIEWER));
+    }
+
+    public function testDemaisPapeisNaoPodemRevisar(): void
+    {
+        // Só super_admin revisa; demais papéis não, mesmo com qualquer e-mail.
         foreach (['developer', 'comercial', 'attendant', 'analyst', 'marketing', 'whatsapp_agent', 'client', null] as $role) {
-            $this->assertFalse(RdoRules::canReview($role), "papel '{$role}' não deveria poder revisar");
+            $this->assertFalse(
+                RdoRules::canReview($role, self::REVIEWER, self::REVIEWER),
+                "papel '{$role}' não deveria poder revisar"
+            );
         }
+    }
+
+    public function testIsDesignatedReviewerComparaEmail(): void
+    {
+        $this->assertTrue(RdoRules::isDesignatedReviewer(self::REVIEWER, self::REVIEWER));
+        $this->assertTrue(RdoRules::isDesignatedReviewer('ADMIN@onsolutionsbrasil.com.br', self::REVIEWER));
+        $this->assertFalse(RdoRules::isDesignatedReviewer('outro@ex.test', self::REVIEWER));
+        $this->assertFalse(RdoRules::isDesignatedReviewer(null, self::REVIEWER));
+        $this->assertFalse(RdoRules::isDesignatedReviewer('', self::REVIEWER));
+    }
+
+    public function testGetReviewerEmailUsaOverrideEDefault(): void
+    {
+        $this->assertSame('x@ex.test', RdoRules::getReviewerEmail('x@ex.test'));
+        $this->assertSame('  trim@ex.test  ', '  trim@ex.test  '); // sanity
+        $this->assertSame('trim@ex.test', RdoRules::getReviewerEmail('  trim@ex.test  '));
+        // Sem override cai no default da constante (settings pode não existir no unit).
+        $this->assertSame(RdoRules::DEFAULT_REVIEWER_EMAIL, RdoRules::getReviewerEmail());
     }
 
     // =========================================================================

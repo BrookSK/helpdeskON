@@ -8,7 +8,7 @@
             <h5 class="mb-0"><i class="bi bi-diagram-3"></i> Sequências de E-mail</h5>
             <small class="text-muted">Follow-up automático de leads do CRM</small>
         </div>
-        <div class="d-flex gap-2 align-items-center">
+        <div class="d-flex flex-wrap gap-2 align-items-center" id="seq-actions">
             <!-- Quebra-galho MANUAL: imita o botão "Executar campanha" da tela de
                  Prospecção Automática (Apollo), porém disparado por aqui, sem cron.
                  Seleciona-se uma CAMPANHA; ao executar, faz a captação da campanha
@@ -31,6 +31,7 @@
                     <i class="bi bi-play-fill"></i> Executar agora
                 </button>
             </div>
+            <button class="btn btn-sm btn-outline-danger text-nowrap" id="btn-scan-bounces" onclick="scanBounces(this)" title="Procura e-mails que voltaram (endereço não existe) e tira esses leads das sequências"><i class="bi bi-envelope-x"></i> E-mails devolvidos</button>
             <a href="<?= baseUrl('sequences/edit') ?>" class="btn btn-sm btn-primary" id="btn-new-seq"><i class="bi bi-plus-lg"></i> Nova sequência</a>
             <button class="btn btn-sm btn-primary d-none" id="btn-new-tpl" onclick="openTemplate()"><i class="bi bi-plus-lg"></i> Novo template</button>
         </div>
@@ -38,11 +39,17 @@
 
     <ul class="nav nav-pills seq-tabs mb-3" id="seq-tabs">
         <li class="nav-item"><button class="nav-link active" data-tab="sequences" onclick="switchSeqTab('sequences')"><i class="bi bi-diagram-3"></i> Sequências</button></li>
-        <li class="nav-item"><button class="nav-link" data-tab="templates" onclick="switchSeqTab('templates')"><i class="bi bi-file-earmark-text"></i> Templates</button></li>
+        <li class="nav-item"><a class="nav-link" href="<?= baseUrl('prospection/templates') ?>"><i class="bi bi-file-earmark-richtext"></i> Templates</a></li>
     </ul>
     <style>
     .seq-tabs .nav-link { color:#555; font-size:0.85rem; border-radius:8px; }
     .seq-tabs .nav-link.active { background: var(--primary); color:#fff; }
+    @media (max-width: 575.98px) {
+        #seq-actions { width:100%; }
+        #seq-actions #run-now-group { width:100% !important; flex-wrap:nowrap; }
+        #seq-actions #run-campaign-select { max-width:none !important; min-width:0; }
+        #seq-actions #btn-run-now { white-space:nowrap; }
+    }
     </style>
 
     <!-- ABA TEMPLATES -->
@@ -87,7 +94,8 @@
                     <div class="d-flex gap-2 flex-wrap">
                         <button class="btn btn-sm btn-outline-success" onclick="openProgress(<?= (int)$s['id'] ?>, <?= htmlspecialchars(json_encode($s['name']), ENT_QUOTES) ?>)" title="Acompanhar o estado de cada lead nesta sequência"><i class="bi bi-activity"></i> Acompanhar estado</button>
                         <a href="<?= baseUrl('sequences/edit/' . $s['id']) ?>" class="btn btn-sm btn-outline-primary"><i class="bi bi-pencil"></i> Editar</a>
-                        <button class="btn btn-sm btn-outline-danger" onclick="delSeq(<?= $s['id'] ?>)"><i class="bi bi-trash"></i></button>
+                        <button class="btn btn-sm btn-outline-secondary seq-dup-btn" onclick="dupSeq(<?= (int)$s['id'] ?>, this)" title="Criar uma cópia com o mesmo fluxo e as mesmas configurações (sem os leads)"><i class="bi bi-files"></i> Duplicar</button>
+                        <button class="btn btn-sm btn-outline-danger" onclick="delSeq(<?= $s['id'] ?>)" title="Excluir"><i class="bi bi-trash"></i></button>
                     </div>
                 </div>
             </div>
@@ -210,6 +218,20 @@ function switchSeqTab(tab) {
     document.getElementById('btn-new-seq').classList.toggle('d-none', tab !== 'sequences');
     document.getElementById('btn-new-tpl').classList.toggle('d-none', tab !== 'templates');
     if (tab === 'templates') loadTemplates();
+}
+
+// Duplica a sequência inteira (fluxo + configurações, sem os leads) e abre a cópia no editor.
+function dupSeq(id, btn) {
+    const orig = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Duplicando...';
+    fetch(BASE + 'sequences/duplicate/' + id, { method:'POST', headers:{'X-Requested-With':'XMLHttpRequest'} })
+        .then(r => r.json())
+        .then(d => {
+            if (d.error || !d.id) { btn.disabled = false; btn.innerHTML = orig; alert(d.error || 'Não foi possível duplicar.'); return; }
+            location.href = BASE + 'sequences/edit/' + d.id + '?copiada=1';
+        })
+        .catch(() => { btn.disabled = false; btn.innerHTML = orig; alert('Não foi possível duplicar.'); });
 }
 
 function delSeq(id) {
@@ -613,4 +635,5 @@ function delTemplate(id) {
 }
 function escapeHtml(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 </script>
+<?php require APP_PATH . '/views/sequences/_bounce_scan.php'; ?>
 <?php require APP_PATH . '/views/layouts/footer.php'; ?>

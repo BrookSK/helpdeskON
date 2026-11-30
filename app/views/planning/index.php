@@ -48,7 +48,12 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
 ?>
 
 <div class="main-content">
-    <div class="top-bar d-flex justify-content-between align-items-center flex-wrap gap-2">
+    <?php
+    // Planejamento no celular/tablet (< 992px): lista vertical com abas de status,
+    // filtros em gaveta e ações rápidas. No desktop fica oculto (Kanban normal).
+    require __DIR__ . '/_mobile_markup.php';
+    ?>
+    <div class="top-bar d-flex justify-content-between align-items-center flex-wrap gap-2 pm-desktop-only">
         <div>
             <h5 class="mb-0">Planejamento</h5>
             <small class="text-muted">Gerencie cards da equipe</small>
@@ -58,12 +63,36 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                 <button type="button" class="btn btn-outline-primary active" data-view="kanban"><i class="bi bi-kanban"></i> Kanban</button>
                 <button type="button" class="btn btn-outline-primary" data-view="calendar"><i class="bi bi-calendar3"></i> Calendário</button>
             </div>
+            <div class="btn-group btn-group-sm" role="group">
+                <a id="export-schedule-btn" href="<?= baseUrl('planning/exportSchedulePdf') ?>" target="_blank"
+                   class="btn btn-outline-primary" title="Exportar o cronograma em calendário (PDF)">
+                    <i class="bi bi-file-earmark-pdf"></i> Exportar PDF
+                </a>
+                <button type="button" class="btn btn-outline-primary dropdown-toggle dropdown-toggle-split"
+                        data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false">
+                    <span class="visually-hidden">Opções de exportação</span>
+                </button>
+                <div class="dropdown-menu dropdown-menu-end p-2" style="min-width:240px;max-height:320px;overflow-y:auto;">
+                    <div class="small text-muted px-2 pb-1">Empresa do calendário</div>
+                    <label class="dropdown-item d-flex align-items-center gap-2 px-2 py-1 fw-medium" style="cursor:pointer;">
+                        <input class="form-check-input mt-0" type="radio" name="export-company-mode" value="all" id="export-company-all" checked>
+                        <span class="small">Geral (todas as empresas)</span>
+                    </label>
+                    <div class="dropdown-divider my-1"></div>
+                    <?php foreach ($companies as $c): ?>
+                    <label class="dropdown-item d-flex align-items-center gap-2 px-2 py-1" style="cursor:pointer;">
+                        <input class="form-check-input mt-0 export-company-check" type="checkbox" value="<?= (int)$c['id'] ?>">
+                        <span class="small"><?= escape($c['name']) ?></span>
+                    </label>
+                    <?php endforeach; ?>
+                </div>
+            </div>
             <button class="btn btn-primary btn-sm" onclick="openCreateModal()"><i class="bi bi-plus-lg"></i> Novo Card</button>
         </div>
     </div>
 
     <!-- Filtros -->
-    <div class="card mb-3">
+    <div class="card mb-3 pm-desktop-only">
         <div class="card-body py-2 px-3">
             <?php
             // Valores selecionados (arrays) para marcar os checkboxes
@@ -76,6 +105,18 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
             ?>
             <form method="GET" class="row g-2 align-items-center" id="filters-form">
                 <input type="hidden" name="show_all" id="show_all_input" value="1">
+                <!-- Visão atual (kanban|calendar): preserva a aba ao aplicar o filtro. -->
+                <input type="hidden" name="view" id="view_input" value="<?= escape($activeView ?? 'kanban') ?>">
+
+                <!-- Busca por nome/descrição do card -->
+                <div class="col-12 col-md-auto">
+                    <div class="input-group input-group-sm" style="min-width:220px;">
+                        <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
+                        <input type="search" name="q" class="form-control form-control-sm"
+                               placeholder="Buscar por nome ou descrição"
+                               value="<?= escape($_GET['q'] ?? '') ?>">
+                    </div>
+                </div>
 
                 <!-- Empresas (múltipla escolha) -->
                 <div class="col-6 col-md-auto">
@@ -234,7 +275,11 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                             <h6 class="mb-0 fw-bold" style="color:<?= $info[1] ?>;font-size:0.85rem;"><?= $info[0] ?></h6>
                             <span class="badge rounded-pill" style="background:<?= $info[1] ?>;color:#fff;font-size:0.7rem"><?= count($grouped[$status] ?? []) ?></span>
                         </div>
-                        <div class="kanban-list" data-status="<?= $status ?>" style="min-height:60px;">
+                        <?php
+                        $colTotal = $columnCounts[$status] ?? count($grouped[$status] ?? []);
+                        $colShown = count($grouped[$status] ?? []);
+                        ?>
+                        <div class="kanban-list" data-status="<?= $status ?>" data-total="<?= (int) $colTotal ?>" data-shown="<?= (int) $colShown ?>" style="min-height:60px;">
                             <?php foreach (($grouped[$status] ?? []) as $card): ?>
                             <?php
                             // Card em atraso: tem prazo no passado e não está concluído/arquivado
@@ -287,6 +332,14 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                             </div>
                             <?php endforeach; ?>
                         </div>
+                        <?php if ($colTotal > $colShown): ?>
+                        <div class="kanban-loadmore" data-status="<?= $status ?>">
+                            <button type="button" class="btn btn-sm btn-outline-secondary w-100" onclick="loadMoreColumn('<?= $status ?>', this)">
+                                <i class="bi bi-chevron-down"></i> Carregar mais
+                                <span class="kanban-loadmore-count">(<?= (int) ($colTotal - $colShown) ?> restantes)</span>
+                            </button>
+                        </div>
+                        <?php endif; ?>
                     </div>
                 </div>
                 <?php endforeach; ?>
@@ -309,6 +362,11 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                         <span class="fw-medium" id="cal-title" style="font-size:0.9rem;min-width:140px;text-align:center;"></span>
                         <button class="btn btn-sm btn-outline-secondary" id="cal-next"><i class="bi bi-chevron-right"></i></button>
                         <button class="btn btn-sm btn-outline-primary" id="cal-today">Hoje</button>
+                        <?php if (($user['role'] ?? '') === 'super_admin'): ?>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="openRecessModal()" title="Gerenciar períodos de recesso">
+                            <i class="bi bi-calendar-x"></i> Recessos
+                        </button>
+                        <?php endif; ?>
                     </div>
                 </div>
                 <!-- Legenda de cores por prazo/status -->
@@ -318,8 +376,86 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                     <span class="cal-legend-item"><span class="cal-legend-swatch cat-on_track"></span>Dentro do prazo</span>
                     <span class="cal-legend-item"><span class="cal-legend-swatch cat-near_due"></span>Próximo do vencimento</span>
                     <span class="cal-legend-item"><span class="cal-legend-swatch cat-due_today"></span>Na data de vencimento</span>
+                    <span class="cal-legend-item"><span class="cal-legend-swatch cat-in_progress"></span>Em andamento</span>
+                    <span class="cal-legend-item"><span class="cal-legend-swatch cat-revisao"></span>Em revisão interna</span>
+                    <span class="cal-legend-item"><span class="cal-legend-swatch cat-waiting"></span>Aguardando cliente</span>
+                    <span class="cal-legend-item"><span class="cal-legend-swatch cat-homolog"></span>Em homologação</span>
+                    <span class="cal-legend-item"><span class="cal-legend-swatch cat-denied"></span>Negada</span>
+                    <span class="cal-legend-item"><span class="cal-legend-swatch legend-recess"></span>Recesso (ninguém trabalha)</span>
+                </div>
+                <!-- Aviso de demandas sem data: aparece só quando há cards ativos
+                     sem prazo/janela. O botão "Revisar" abre o modal de revisão. -->
+                <div id="cal-undated-banner" class="cal-undated-banner" style="display:none;" role="status">
+                    <div class="cal-undated-msg">
+                        <i class="bi bi-exclamation-triangle-fill"></i>
+                        <span><strong id="cal-undated-count">0</strong> <span id="cal-undated-text">demandas sem data definida</span></span>
+                        <span class="cal-undated-sub">não aparecem no calendário até receberem um prazo.</span>
+                    </div>
+                    <button type="button" class="btn btn-sm btn-warning" onclick="openUndatedModal()">
+                        <i class="bi bi-calendar-check"></i> Revisar
+                    </button>
                 </div>
                 <div id="calendar-container"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL REVISAR DEMANDAS SEM DATA -->
+    <div class="modal fade" id="undatedModal" tabindex="-1">
+        <div class="modal-dialog modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header py-2">
+                    <h6 class="modal-title mb-0 fw-bold"><i class="bi bi-calendar-check text-warning"></i> Demandas sem data</h6>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="text-muted small mb-2">Estas demandas ativas não têm prazo nem janela de desenvolvimento, por isso não aparecem no calendário. Clique para abrir e definir uma data.</p>
+                    <div id="undated-list">
+                        <div class="text-center py-4 text-muted small"><span class="spinner-border spinner-border-sm"></span> Carregando...</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL GERENCIAR RECESSOS (super_admin) -->
+    <div class="modal fade" id="recessModal" tabindex="-1">
+        <div class="modal-dialog modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header py-2">
+                    <h6 class="modal-title mb-0 fw-bold"><i class="bi bi-calendar-x text-secondary"></i> Períodos de recesso</h6>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="text-muted small mb-3">Datas em que ninguém trabalha. Ao recalcular um cronograma (atividade predecessora), os cards que cairiam dentro de um recesso são deslocados automaticamente para depois dele.</p>
+
+                    <!-- Formulário de novo recesso -->
+                    <form id="recessForm" class="border rounded p-2 mb-3">
+                        <div class="row g-2 align-items-end">
+                            <div class="col-12">
+                                <label class="form-label small mb-1">Título</label>
+                                <input type="text" class="form-control form-control-sm" name="title" placeholder="Ex.: Recesso de fim de ano" required>
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label small mb-1">Início</label>
+                                <input type="date" class="form-control form-control-sm" name="start_date" required>
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label small mb-1">Fim</label>
+                                <input type="date" class="form-control form-control-sm" name="end_date" required>
+                            </div>
+                            <div class="col-12 d-grid">
+                                <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-plus-lg"></i> Adicionar recesso</button>
+                            </div>
+                        </div>
+                        <div id="recess-form-error" class="text-danger small mt-2" style="display:none;"></div>
+                    </form>
+
+                    <!-- Lista de recessos cadastrados -->
+                    <div id="recess-list">
+                        <div class="text-center py-3 text-muted small"><span class="spinner-border spinner-border-sm"></span> Carregando...</div>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
@@ -391,9 +527,18 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                             </div>
                         </div>
                         <div class="row g-2">
-                            <div class="col-sm-4 mb-3">
+                            <div class="col-12 mb-3 d-lg-none">
+                                <span class="form-label small fw-medium d-block">Prioridade</span>
+                                <div class="pm-seg pm-seg-c4" data-target="create-priority">
+                                    <button type="button" data-v="high" style="--c:#d6293e" aria-pressed="false"><span class="dot"></span>Alta</button>
+                                    <button type="button" data-v="medium" style="--c:#f08c00" aria-pressed="true"><span class="dot"></span>Média</button>
+                                    <button type="button" data-v="low" style="--c:#3b82f6" aria-pressed="false"><span class="dot"></span>Baixa</button>
+                                    <button type="button" data-v="urgent" style="--c:#9c27b0" aria-pressed="false"><span class="dot"></span>Urgente</button>
+                                </div>
+                            </div>
+                            <div class="col-sm-4 mb-3 d-none d-lg-block">
                                 <label class="form-label small fw-medium">Prioridade</label>
-                                <select name="priority" class="form-select form-select-sm">
+                                <select name="priority" id="create-priority" class="form-select form-select-sm">
                                     <option value="low">Baixa</option>
                                     <option value="medium" selected>Média</option>
                                     <option value="high">Alta</option>
@@ -402,7 +547,7 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                             </div>
                             <div class="col-sm-4 mb-3">
                                 <label class="form-label small fw-medium">Status</label>
-                                <select name="status" class="form-select form-select-sm">
+                                <select name="status" id="create-status" class="form-select form-select-sm">
                                     <?php foreach ($statusLabels as $s => $info): ?>
                                     <option value="<?= $s ?>"><?= $info[0] ?></option>
                                     <?php endforeach; ?>
@@ -421,6 +566,28 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                             <div class="col-sm-6 mb-3">
                                 <label class="form-label small fw-medium">Fim Desenvolvimento</label>
                                 <input type="datetime-local" name="end_date" class="form-control form-control-sm">
+                            </div>
+                        </div>
+                        <!-- Atividade predecessora: este card só começa depois que o
+                             predecessor terminar. Se o predecessor atrasar, as datas
+                             deste card são recalculadas (respeitando o prazo). -->
+                        <div class="row g-2">
+                            <div class="col-sm-8 mb-3">
+                                <label class="form-label small fw-medium">
+                                    <i class="bi bi-diagram-3 text-primary"></i> Atividade predecessora
+                                </label>
+                                <!-- Autocomplete: digite para buscar o card predecessor -->
+                                <div class="pred-autocomplete" data-pred-root>
+                                    <input type="hidden" name="predecessor_id" class="pred-input-id" value="">
+                                    <input type="text" class="form-control form-control-sm pred-input-search" autocomplete="off"
+                                           placeholder="Buscar card por nº, título ou empresa...">
+                                    <div class="pred-results" style="display:none;"></div>
+                                </div>
+                                <small class="text-muted" style="font-size:0.68rem;">Digite para buscar. Só inicia após o término da atividade escolhida.</small>
+                            </div>
+                            <div class="col-sm-4 mb-3">
+                                <label class="form-label small fw-medium">Folga (dias)</label>
+                                <input type="number" name="predecessor_lag_days" class="form-control form-control-sm" min="0" value="0" title="Dias de folga entre o fim do predecessor e o início deste card">
                             </div>
                         </div>
                         <hr class="my-2">
@@ -442,7 +609,7 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
-                        <button type="submit" class="btn btn-sm btn-primary">Criar Card</button>
+                        <button type="submit" class="btn btn-sm btn-primary"><span class="d-none d-lg-inline">Criar Card</span><span class="d-lg-none"><i class="bi bi-plus-lg"></i> <span id="create-submit-mobile-label">Criar card</span></span></button>
                     </div>
                 </form>
             </div>
@@ -451,24 +618,26 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
 
     <!-- MODAL DETALHE DO CARD -->
     <div class="modal fade" id="cardDetailModal" tabindex="-1">
-        <div class="modal-dialog modal-xl modal-fullscreen-sm-down">
+        <!-- Abaixo de lg (celular/tablet) as colunas empilham: o modal vira tela cheia,
+             o corpo rola inteiro e uma barra fixa no rodapé dá acesso a Status/Salvar. -->
+        <div class="modal-dialog modal-xl modal-fullscreen-lg-down">
             <div class="modal-content">
-                <div class="modal-header py-2 border-bottom">
-                    <div class="d-flex align-items-center gap-2">
+                <div class="modal-header py-2 border-bottom card-detail-header">
+                    <div class="card-detail-title-wrap d-flex align-items-center gap-2">
                         <span class="badge bg-secondary" id="detail-id-badge">#</span>
                         <h6 class="modal-title mb-0 fw-bold" id="detail-title" style="word-break:break-word;white-space:normal;">Card</h6>
                     </div>
-                    <div class="d-flex align-items-center gap-2">
+                    <div class="card-detail-badges d-flex align-items-center gap-2">
                         <span class="badge" id="detail-category-badge" style="display:none;"></span>
                         <span class="badge rounded-pill" id="detail-priority-badge"></span>
                         <span class="badge rounded-pill" id="detail-status-badge"></span>
-                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                     </div>
+                    <button type="button" class="btn-close card-detail-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
                 </div>
-                <div class="modal-body p-0" style="max-height:80vh;overflow:hidden;">
+                <div class="modal-body p-0 card-detail-body">
                     <div class="row g-0 h-100">
                         <!-- Painel esquerdo: Info principal -->
-                        <div class="col-lg-8 border-end" style="max-height:80vh;overflow-y:auto;">
+                        <div class="col-lg-8 card-detail-main">
                             <!-- Abas de navegação -->
                             <ul class="nav nav-tabs nav-fill px-3 pt-2 border-bottom sticky-top bg-white" id="cardTabs" role="tablist" style="z-index:10;">
                                 <li class="nav-item" role="presentation">
@@ -494,6 +663,11 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                                 <li class="nav-item" role="presentation">
                                     <button class="nav-link small py-2" id="tab-comentarios" data-bs-toggle="tab" data-bs-target="#pane-comentarios" type="button" role="tab">
                                         <i class="bi bi-chat-dots"></i> Comentários <span class="badge bg-secondary ms-1" id="tab-comentarios-badge" style="font-size:0.6rem;">0</span>
+                                    </button>
+                                </li>
+                                <li class="nav-item" role="presentation">
+                                    <button class="nav-link small py-2" id="tab-historico" data-bs-toggle="tab" data-bs-target="#pane-historico" type="button" role="tab">
+                                        <i class="bi bi-clock-history"></i> Histórico <span class="badge bg-secondary ms-1" id="tab-historico-badge" style="font-size:0.6rem;">0</span>
                                     </button>
                                 </li>
                                 <!-- Aba Escopo: escopo técnico, previsão e suporte da demanda vinculada.
@@ -606,6 +780,12 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                                     </div>
                                 </div>
 
+                                <!-- ABA HISTÓRICO (alterações do card: datas, status, responsável...) -->
+                                <div class="tab-pane fade" id="pane-historico" role="tabpanel">
+                                    <p class="text-muted small mb-2"><i class="bi bi-clock-history"></i> Todas as alterações do card (datas, cronograma, status, responsável, etc.), da mais recente para a mais antiga.</p>
+                                    <div id="detail-history" style="max-height:440px;overflow-y:auto;"></div>
+                                </div>
+
                                 <!-- ABA ESCOPO (escopo técnico / previsão / suporte da demanda) -->
                                 <div class="tab-pane fade" id="pane-escopo" role="tabpanel">
                                     <!-- Mensagem quando o card não tem demanda vinculada -->
@@ -665,16 +845,38 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                         </div>
 
                         <!-- Painel direito: Propriedades -->
-                        <div class="col-lg-4 bg-light" style="max-height:80vh;overflow-y:auto;">
+                        <div class="col-lg-4 bg-light card-detail-side" id="card-detail-props">
                             <div class="p-3">
                                 <div class="d-flex justify-content-between align-items-center mb-3">
-                                    <h6 class="fw-bold small text-muted mb-0 text-uppercase"><i class="bi bi-gear"></i> Propriedades</h6>
-                                    <button class="btn btn-sm btn-primary" onclick="saveCard()"><i class="bi bi-check-lg"></i> Salvar</button>
+                                    <h6 class="fw-bold small text-muted mb-0 text-uppercase card-detail-props-title"><i class="bi bi-gear"></i> Propriedades</h6>
+                                    <button class="btn btn-sm btn-primary d-none d-lg-inline-block" onclick="saveCard()"><i class="bi bi-check-lg"></i> Salvar</button>
                                 </div>
 
                                 <div class="mb-3">
                                     <label class="form-label small fw-medium text-muted">Título</label>
                                     <textarea id="detail-title-input" class="form-control form-control-sm" rows="2" style="resize:vertical;"></textarea>
+                                </div>
+
+                                <!-- Celular/tablet: Status e Prioridade em botões grandes (espelham os
+                                     selects #detail-status/#detail-priority, que o saveCard envia). -->
+                                <div class="d-lg-none card-detail-segs">
+                                    <div class="mb-3">
+                                        <span class="form-label small fw-medium text-muted d-block">Status</span>
+                                        <div class="pm-seg pm-seg-c2" id="detail-status-seg" data-target="detail-status">
+                                            <?php foreach ($statusLabels as $s => $info): ?>
+                                            <button type="button" data-v="<?= $s ?>" style="--c:<?= $info[1] ?>" aria-pressed="false"><span class="dot"></span><?= $info[0] ?></button>
+                                            <?php endforeach; ?>
+                                        </div>
+                                    </div>
+                                    <div class="mb-3">
+                                        <span class="form-label small fw-medium text-muted d-block">Prioridade</span>
+                                        <div class="pm-seg pm-seg-c4" id="detail-priority-seg" data-target="detail-priority">
+                                            <button type="button" data-v="high" style="--c:#d6293e" aria-pressed="false"><span class="dot"></span>Alta</button>
+                                            <button type="button" data-v="medium" style="--c:#f08c00" aria-pressed="false"><span class="dot"></span>Média</button>
+                                            <button type="button" data-v="low" style="--c:#3b82f6" aria-pressed="false"><span class="dot"></span>Baixa</button>
+                                            <button type="button" data-v="urgent" style="--c:#9c27b0" aria-pressed="false"><span class="dot"></span>Urgente</button>
+                                        </div>
+                                    </div>
                                 </div>
 
                                 <div class="mb-3">
@@ -717,7 +919,7 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                                     </select>
                                 </div>
 
-                                <div class="row g-2 mb-3">
+                                <div class="row g-2 mb-3 d-none d-lg-flex">
                                     <div class="col-6">
                                         <label class="form-label small fw-medium text-muted">Prioridade</label>
                                         <select id="detail-priority" class="form-select form-select-sm">
@@ -743,14 +945,40 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                                 </div>
 
                                 <div class="row g-2 mb-3">
-                                    <div class="col-6">
+                                    <div class="col-12 col-sm-6">
                                         <label class="form-label small fw-medium text-muted">Início Dev</label>
                                         <input type="datetime-local" id="detail-start-date" class="form-control form-control-sm">
                                     </div>
-                                    <div class="col-6">
+                                    <div class="col-12 col-sm-6">
                                         <label class="form-label small fw-medium text-muted">Fim Dev</label>
                                         <input type="datetime-local" id="detail-end-date" class="form-control form-control-sm">
                                     </div>
+                                </div>
+
+                                <!-- Atividade predecessora (autocomplete) -->
+                                <div class="row g-2 mb-3">
+                                    <div class="col-8">
+                                        <label class="form-label small fw-medium text-muted"><i class="bi bi-diagram-3"></i> Atividade predecessora</label>
+                                        <div class="pred-autocomplete" data-pred-root>
+                                            <input type="hidden" id="detail-predecessor" class="pred-input-id" value="">
+                                            <div class="input-group input-group-sm">
+                                                <input type="text" id="detail-predecessor-search" class="form-control form-control-sm pred-input-search" autocomplete="off"
+                                                       placeholder="Buscar card por nº, título ou empresa...">
+                                                <!-- Botão explícito para REMOVER o predecessor (zera hidden + texto). -->
+                                                <button type="button" class="btn btn-outline-secondary pred-clear" title="Remover atividade predecessora" tabindex="-1">
+                                                    <i class="bi bi-x-lg"></i>
+                                                </button>
+                                            </div>
+                                            <div class="pred-results" style="display:none;"></div>
+                                        </div>
+                                    </div>
+                                    <div class="col-4">
+                                        <label class="form-label small fw-medium text-muted">Folga (dias)</label>
+                                        <input type="number" id="detail-predecessor-lag" class="form-control form-control-sm" min="0" value="0">
+                                    </div>
+                                </div>
+                                <div class="mb-3" id="detail-predecessor-hint" style="display:none;">
+                                    <small class="text-muted" style="font-size:0.68rem;"><i class="bi bi-info-circle"></i> Ao mover o prazo/fim desta atividade, as dependentes são reagendadas automaticamente (respeitando o prazo de cada uma).</small>
                                 </div>
 
                                 <hr class="my-2">
@@ -820,7 +1048,7 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
 
                                 <hr class="my-2">
                                 <div class="d-flex gap-2 flex-wrap">
-                                    <button class="btn btn-sm btn-outline-danger" onclick="deleteCard()"><i class="bi bi-trash"></i> Excluir</button>
+                                    <button class="btn btn-sm btn-outline-danger d-none d-lg-inline-block" onclick="deleteCard()"><i class="bi bi-trash"></i> Excluir</button>
                                     <?php if (($user['role'] ?? '') === 'super_admin'): ?>
                                     <button class="btn btn-sm btn-danger" onclick="deleteCardPermanent()"><i class="bi bi-trash3-fill"></i> Excluir Permanente</button>
                                     <?php endif; ?>
@@ -828,6 +1056,11 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                             </div>
                         </div>
                     </div>
+                </div>
+                <!-- Rodapé fixo só no celular/tablet: Excluir + Salvar sempre à mão. -->
+                <div class="modal-footer card-detail-mobilebar d-lg-none">
+                    <button type="button" class="btn pm-btn pm-btn-danger" onclick="deleteCard()" aria-label="Excluir card" title="Excluir card"><i class="bi bi-trash"></i></button>
+                    <button type="button" class="btn pm-btn pm-btn-pri" onclick="saveCard()"><i class="bi bi-check-lg"></i> Salvar</button>
                 </div>
             </div>
         </div>
@@ -846,6 +1079,19 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
 .planning-card.overdue { border: 1.5px solid #dc3545 !important; box-shadow: 0 0 0 1px rgba(220,53,69,0.15); }
 .kanban-ghost { opacity: 0.4; background: var(--primary-50) !important; border: 2px dashed var(--primary) !important; }
 .kanban-drag { box-shadow: 0 8px 25px rgba(0,0,0,0.15) !important; transform: rotate(1deg); }
+/* Botão "Carregar mais" por coluna (paginação do Kanban) */
+.kanban-loadmore { margin-top: 8px; }
+.kanban-loadmore .btn { font-size: 0.72rem; }
+.kanban-loadmore-count { opacity: 0.7; font-size: 0.68rem; }
+/* Autocomplete de atividade predecessora */
+.pred-autocomplete { position: relative; }
+.pred-results { position: absolute; top: 100%; left: 0; right: 0; z-index: 1080; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,0.12); max-height: 240px; overflow-y: auto; margin-top: 2px; }
+.pred-result-item { display: block; width: 100%; text-align: left; border: none; background: none; padding: 7px 10px; cursor: pointer; border-bottom: 1px solid #f1f1f4; }
+.pred-result-item:last-child { border-bottom: none; }
+.pred-result-item:hover { background: #f0faf8; }
+.pred-result-title { display: block; font-size: 0.78rem; font-weight: 600; color: #333; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pred-result-company { display: block; font-size: 0.68rem; color: #888; }
+.pred-result-empty { padding: 8px 10px; font-size: 0.74rem; color: #999; }
 
 /* Modal card detail styles */
 #cardDetailModal .modal-content { border-radius: 12px; overflow: hidden; }
@@ -853,6 +1099,17 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
 #cardDetailModal .nav-tabs .nav-link { font-size: 0.78rem; color: #6c757d; border: none; border-bottom: 2px solid transparent; }
 #cardDetailModal .nav-tabs .nav-link.active { color: var(--primary, #00BFA6); border-bottom-color: var(--primary, #00BFA6); background: transparent; font-weight: 600; }
 #cardDetailModal .nav-tabs .nav-link:hover:not(.active) { color: #333; border-bottom-color: #dee2e6; }
+#cardDetailModal .card-detail-header { gap: 8px; }
+#cardDetailModal .card-detail-title-wrap { flex: 1 1 auto; min-width: 0; }
+#cardDetailModal .card-detail-close { margin: 0 0 0 4px; flex-shrink: 0; }
+/* Desktop: duas colunas lado a lado, cada uma com rolagem própria. */
+@media (min-width: 992px) {
+    #cardDetailModal .card-detail-body { max-height: 80vh; overflow: hidden; }
+    #cardDetailModal .card-detail-main,
+    #cardDetailModal .card-detail-side { max-height: 80vh; overflow-y: auto; }
+    #cardDetailModal .card-detail-main { border-right: 1px solid var(--bs-border-color, #dee2e6); }
+}
+/* Layout do celular/tablet (< 992px): ver app/views/planning/_mobile.php */
 .ticket-msg-bubble { padding: 8px 12px; border-radius: 10px; font-size: 0.8rem; max-width: 85%; word-wrap: break-word; }
 .ticket-msg-client { background: #e3f2fd; margin-right: auto; border-bottom-left-radius: 2px; }
 .ticket-msg-internal { background: #fff3e0; margin-left: auto; border-bottom-right-radius: 2px; }
@@ -890,10 +1147,23 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
 .cal-month-header-cell:last-child { border-right: none; }
 .cal-month-week { border-bottom: 1px solid #e9ecef; }
 .cal-month-days-row { display: grid; grid-template-columns: repeat(7, 1fr); border-bottom: 1px solid #f0f0f0; }
-.cal-month-day-num { padding: 6px 8px 4px; font-size: 0.78rem; font-weight: 600; color: #555; border-right: 1px solid #f0f0f0; min-height: 28px; }
+.cal-month-day-num { padding: 6px 8px 4px; font-size: 0.78rem; font-weight: 600; color: #555; border-right: 1px solid #f0f0f0; min-height: 28px; display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .cal-month-day-num:last-child { border-right: none; }
 .cal-month-day-num.other-month { opacity: 0.3; }
+/* Dia em recesso: fundo listrado discreto (ninguém trabalha). O "+" some para
+   não sugerir criação automática ali (criação manual ainda é possível pelo modal). */
+.cal-month-day-num.is-recess { background: repeating-linear-gradient(45deg, #f1f5f9, #f1f5f9 6px, #e2e8f0 6px, #e2e8f0 12px); color: #64748b; }
+.cal-month-day-num.is-recess .cal-day-add { display: none; }
+.cal-legend-swatch.legend-recess { background: repeating-linear-gradient(45deg, #f1f5f9, #f1f5f9 4px, #e2e8f0 4px, #e2e8f0 8px); border-left-color: #94a3b8; }
 .cal-month-day-num.today .day-number { background: var(--primary, #00BFA6); color: #fff; border-radius: 50%; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; font-size: 0.75rem; }
+/* Botão "+" para criar card com prazo no dia (aparece no hover do dia) */
+.cal-day-add { border: none; background: transparent; color: var(--primary, #00BFA6); cursor: pointer; padding: 0; width: 20px; height: 20px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 0.72rem; line-height: 1; opacity: 0; transition: opacity 0.12s, background 0.12s; flex-shrink: 0; }
+.cal-month-days-row .cal-month-day-num:hover .cal-day-add { opacity: 1; }
+.cal-day-add:hover { background: var(--primary, #00BFA6); color: #fff; }
+/* Em telas touch não há hover: deixa o "+" sempre visível, discreto */
+@media (hover: none) {
+    .cal-day-add { opacity: 0.5; }
+}
 .cal-month-events { position: relative; min-height: 30px; padding: 2px 0; overflow: visible; }
 /* Barra de evento com extensão multi-dia (estilo Google Agenda) */
 .cal-span-event { position: absolute; height: 22px; display: flex; align-items: center; gap: 5px; padding: 2px 8px; cursor: pointer; overflow: hidden; white-space: nowrap; transition: filter 0.15s, box-shadow 0.15s; z-index: 1; }
@@ -916,17 +1186,40 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
 .cal-legend-item { display: inline-flex; align-items: center; gap: 6px; font-size: 0.72rem; color: #556; }
 .cal-legend-swatch { width: 14px; height: 14px; border-radius: 3px; border-left-width: 3px; border-left-style: solid; flex-shrink: 0; }
 /* Paleta compartilhada por prazo/status (blocos, tempo e legenda) */
-.cat-overdue   { --cat-bg:#fde8e8; --cat-border:#dc2626; }
-.cat-done      { --cat-bg:rgba(129,199,132,0.5); --cat-border:rgba(76,175,80,0.6); }
-.cat-on_track  { --cat-bg:#e7effd; --cat-border:#2563eb; }
-.cat-near_due  { --cat-bg:#fef7d6; --cat-border:#f59e0b; }
-.cat-due_today { --cat-bg:#fde8e8; --cat-border:#dc2626; }
-.cat-none      { --cat-bg:#eef1f4; --cat-border:#94a3b8; }
+.cat-overdue     { --cat-bg:#fde8e8; --cat-border:#dc2626; }
+.cat-done        { --cat-bg:rgba(129,199,132,0.5); --cat-border:rgba(76,175,80,0.6); }
+.cat-on_track    { --cat-bg:#e7effd; --cat-border:#2563eb; }
+.cat-near_due    { --cat-bg:#fef7d6; --cat-border:#f59e0b; }
+.cat-due_today   { --cat-bg:#fde8e8; --cat-border:#dc2626; }
+.cat-in_progress { --cat-bg:#ede9fe; --cat-border:#7c3aed; }
+.cat-revisao     { --cat-bg:#ffedd5; --cat-border:#ea580c; }
+.cat-waiting     { --cat-bg:#f3e5f5; --cat-border:#7b1fa2; }
+.cat-homolog     { --cat-bg:#d7f3f7; --cat-border:#0097a7; }
+.cat-denied      { --cat-bg:#f1f1f3; --cat-border:#9ca3af; }
+.cat-none        { --cat-bg:#eef1f4; --cat-border:#94a3b8; }
 .cal-legend-swatch.cat-overdue,
 .cal-legend-swatch.cat-done,
 .cal-legend-swatch.cat-on_track,
 .cal-legend-swatch.cat-near_due,
-.cal-legend-swatch.cat-due_today { background: var(--cat-bg); border-left-color: var(--cat-border); }
+.cal-legend-swatch.cat-due_today,
+.cal-legend-swatch.cat-in_progress,
+.cal-legend-swatch.cat-revisao,
+.cal-legend-swatch.cat-waiting,
+.cal-legend-swatch.cat-homolog,
+.cal-legend-swatch.cat-denied { background: var(--cat-bg); border-left-color: var(--cat-border); }
+/* Aviso de demandas sem data (acima do calendário) */
+.cal-undated-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; background: #fff8e6; border: 1px solid #fde68a; border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; }
+.cal-undated-msg { display: flex; align-items: center; gap: 8px; font-size: 0.82rem; color: #7a5900; flex-wrap: wrap; }
+.cal-undated-msg > span:first-of-type { white-space: nowrap; }
+.cal-undated-msg .bi { color: #f59e0b; }
+.cal-undated-sub { color: #9a7b2e; font-size: 0.74rem; }
+/* Itens do modal de revisão */
+.undated-item { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; border: 1px solid #eef0f2; background: #fff; border-radius: 8px; padding: 8px 12px; margin-bottom: 6px; cursor: pointer; transition: background 0.15s, border-color 0.15s; }
+.undated-item:hover { background: #f0faf8; border-color: var(--primary, #00BFA6); }
+.undated-item-main { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.undated-item-title { font-size: 0.82rem; font-weight: 600; color: #333; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.undated-item-meta { font-size: 0.7rem; color: #888; display: flex; gap: 10px; flex-wrap: wrap; }
+.undated-item-pr { font-size: 0.68rem; font-weight: 600; white-space: nowrap; }
 @media (max-width: 768px) {
     .cal-month-day-num { padding: 4px 4px 2px; font-size: 0.7rem; }
     .cal-span-event { height: 18px; padding: 1px 4px; }
@@ -945,8 +1238,45 @@ let currentCardId = null;
 let currentTicket = null;
 let quill = null;
 let calendarEvents = [];
+// Períodos de recesso (ninguém trabalha) para pintar faixas no calendário.
+let recessPeriods = [];
 let calDate = new Date();
 let calMode = 'month';
+
+// Filtros EFETIVOS aplicados pelo servidor (inclui o pré-filtro implícito do
+// usuário, ex.: "meus cards", que pode não estar na query string). O calendário
+// usa estes filtros para mostrar exatamente o mesmo recorte do Kanban.
+const EFFECTIVE_FILTERS = <?= json_encode([
+    'company_id'  => array_values(array_map('strval', (array)($filters['company_id'] ?? []))),
+    'assigned_to' => array_values(array_map('strval', (array)($filters['assigned_to'] ?? []))),
+    'created_by'  => array_values(array_map('strval', (array)($filters['created_by'] ?? []))),
+    'statuses'    => array_values((array)($filters['statuses'] ?? [])),
+    'order'       => $filters['order'] ?? '',
+    'q'           => $filters['q'] ?? '',
+    'priority'    => array_values((array)($filters['priority'] ?? [])),
+    'technical'   => array_values(array_map('strval', (array)($filters['technical'] ?? []))),
+    'deadline'    => $filters['deadline'] ?? '',
+], JSON_UNESCAPED_UNICODE) ?>;
+
+// Visão com que a página deve abrir (preserva a aba ao aplicar filtro).
+const ACTIVE_VIEW = '<?= escape($activeView ?? 'kanban') ?>';
+
+// Monta os params de filtro do calendário a partir dos filtros EFETIVOS
+// (não da query string), para refletir o mesmo recorte do Kanban.
+function calendarFilterParams() {
+    const p = new URLSearchParams();
+    p.set('show_all', '1');
+    (EFFECTIVE_FILTERS.company_id  || []).forEach(v => p.append('company_id[]', v));
+    (EFFECTIVE_FILTERS.assigned_to || []).forEach(v => p.append('assigned_to[]', v));
+    (EFFECTIVE_FILTERS.created_by  || []).forEach(v => p.append('created_by[]', v));
+    (EFFECTIVE_FILTERS.statuses    || []).forEach(v => p.append('statuses[]', v));
+    if (EFFECTIVE_FILTERS.order) p.set('order', EFFECTIVE_FILTERS.order);
+    if (EFFECTIVE_FILTERS.q)     p.set('q', EFFECTIVE_FILTERS.q);
+    (EFFECTIVE_FILTERS.priority  || []).forEach(v => p.append('priority[]', v));
+    (EFFECTIVE_FILTERS.technical || []).forEach(v => p.append('technical[]', v));
+    if (EFFECTIVE_FILTERS.deadline) p.set('deadline', EFFECTIVE_FILTERS.deadline);
+    return p;
+}
 
 const priorityColors = {low:'#6b7280',medium:'#f59e0b',high:'#ef4444',urgent:'#dc2626'};
 const statusColors = {open:'#1565c0',in_progress:'#e65100',em_revisao_interna:'#5c6bc0',waiting_client:'#7b1fa2',em_homologacao:'#0097a7',aprovado_producao:'#8bc34a',completed:'#2e7d32',denied:'#d84315',archived:'#546e7a'};
@@ -955,17 +1285,74 @@ const statusColors = {open:'#1565c0',in_progress:'#e65100',em_revisao_interna:'#
 // show_all fica sempre em 1: sem responsáveis marcados = ver todos os cards
 // (o pré-filtro pelo usuário logado só ocorre no primeiro acesso, sem parâmetros).
 
+// === EXPORTAR PDF (cronograma em calendário) ===
+// O único filtro da exportação é a empresa: "Geral" (todas as visíveis) ou uma
+// ou várias empresas marcadas. Monta o link do botão com company_id[] a partir
+// dessa seleção dedicada (independente dos filtros da tela).
+(function() {
+    const btn = document.getElementById('export-schedule-btn');
+    const allRadio = document.getElementById('export-company-all');
+    if (!btn) return;
+
+    const checks = Array.from(document.querySelectorAll('.export-company-check'));
+
+    // Marcar uma empresa desliga o "Geral"; desmarcar todas religa "Geral".
+    checks.forEach(chk => chk.addEventListener('change', function() {
+        if (allRadio) allRadio.checked = !checks.some(c => c.checked);
+    }));
+    if (allRadio) allRadio.addEventListener('change', function() {
+        if (allRadio.checked) checks.forEach(c => { c.checked = false; });
+    });
+
+    function buildUrl() {
+        const params = new URLSearchParams();
+        const selected = checks.filter(c => c.checked).map(c => c.value);
+        // "Geral" = nenhuma empresa específica => sem company_id (o controller
+        // aplica o escopo de acesso do usuário). Caso contrário, só as marcadas.
+        if (selected.length > 0) {
+            selected.forEach(id => params.append('company_id[]', id));
+        }
+        const qs = params.toString();
+        return BASE + 'planning/exportSchedulePdf' + (qs ? ('?' + qs) : '');
+    }
+
+    // Atualiza o href no momento do clique (pega a seleção mais recente).
+    btn.addEventListener('click', function() { btn.href = buildUrl(); });
+})();
+
 // === VIEW TOGGLE ===
+// Aplica uma visão (kanban|calendar): alterna os painéis, marca o botão ativo,
+// guarda a escolha no hidden do form (para o filtro preservar a aba) e reflete
+// na URL sem recarregar (para F5/compartilhar manter a visão).
+function applyView(view, pushUrl) {
+    view = (view === 'calendar') ? 'calendar' : 'kanban';
+    document.querySelectorAll('#view-toggle button').forEach(b => {
+        b.classList.toggle('active', b.dataset.view === view);
+    });
+    const kv = document.getElementById('kanban-view');
+    const cv = document.getElementById('calendar-view');
+    if (kv) kv.style.display = view === 'kanban' ? '' : 'none';
+    if (cv) cv.style.display = view === 'calendar' ? '' : 'none';
+    const viewInput = document.getElementById('view_input');
+    if (viewInput) viewInput.value = view;
+    if (pushUrl) {
+        const u = new URL(window.location.href);
+        u.searchParams.set('view', view);
+        history.replaceState(null, '', u.toString());
+    }
+    if (view === 'calendar') loadCalendar();
+}
+
 document.querySelectorAll('#view-toggle button').forEach(btn => {
     btn.addEventListener('click', function() {
-        document.querySelectorAll('#view-toggle button').forEach(b => b.classList.remove('active'));
-        this.classList.add('active');
-        const view = this.dataset.view;
-        document.getElementById('kanban-view').style.display = view === 'kanban' ? '' : 'none';
-        document.getElementById('calendar-view').style.display = view === 'calendar' ? '' : 'none';
-        if (view === 'calendar') loadCalendar();
+        applyView(this.dataset.view, true);
     });
 });
+
+// Abre a página na visão que veio do servidor (preserva a aba ao filtrar).
+if (ACTIVE_VIEW === 'calendar') {
+    applyView('calendar', false);
+}
 
 // === BARRA DE ROLAGEM HORIZONTAL FIXA (sincronizada com o Kanban) ===
 (function() {
@@ -1069,12 +1456,55 @@ function updateKanbanCounts() {
     document.querySelectorAll('.kanban-column').forEach(col => {
         const list = col.querySelector('.kanban-list');
         const badge = col.querySelector('.badge');
-        if (list && badge) badge.textContent = list.querySelectorAll('.planning-card').length;
+        if (!list || !badge) return;
+        // O badge mostra o TOTAL da coluna (data-total), não só os cards já
+        // carregados — senão numa coluna paginada ficaria "50" em vez de "297".
+        const loaded = list.querySelectorAll('.planning-card').length;
+        const total = parseInt(list.dataset.total || '0', 10);
+        badge.textContent = total > loaded ? total : loaded;
+        // Mantém o data-shown coerente com o que está no DOM (drag/drop, criação).
+        list.dataset.shown = String(loaded);
     });
 }
 
 // === MODALS ===
+// Formata uma data LOCAL como YYYY-MM-DD (sem o deslocamento de fuso que o
+// toISOString causaria perto da meia-noite).
+function calYmd(d) {
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+// Reseta o autocomplete de predecessor do form de criar (sem resíduo do uso
+// anterior). O form de criação não exclui nenhum card (card ainda não existe).
+function resetCreatePredecessor() {
+    const form = document.getElementById('createCardForm');
+    if (!form) return;
+    const root = form.querySelector('[data-pred-root]');
+    if (!root) return;
+    const idEl = root.querySelector('.pred-input-id');
+    const searchEl = root.querySelector('.pred-input-search');
+    const resEl = root.querySelector('.pred-results');
+    if (idEl) idEl.value = '';
+    if (searchEl) searchEl.value = '';
+    if (resEl) { resEl.style.display = 'none'; resEl.innerHTML = ''; }
+    delete root.dataset.excludeId;
+}
+
 function openCreateModal() {
+    resetCreatePredecessor();
+    // Garante que o prazo não fica preso de uma abertura anterior pelo atalho do dia.
+    const dueEl = document.querySelector('#createCardForm [name="due_date"]');
+    if (dueEl) dueEl.value = '';
+    document.querySelectorAll('#createCardModal .pm-seg[data-target]').forEach(syncSegFromSelect);
+    new bootstrap.Modal(document.getElementById('createCardModal')).show();
+}
+
+// Atalho do calendário: abre o modal de criar card já com o PRAZO DE ENTREGA
+// (due_date) preenchido no dia clicado. Hora padrão 18:00 (fim do dia útil).
+function openCreateForDate(ymd) {
+    resetCreatePredecessor();
+    const dueEl = document.querySelector('#createCardForm [name="due_date"]');
+    if (dueEl) dueEl.value = ymd + 'T18:00';
     new bootstrap.Modal(document.getElementById('createCardModal')).show();
 }
 
@@ -1102,12 +1532,26 @@ function openCreateModal() {
                 alert(data.error || 'Erro ao criar o card.');
                 return;
             }
-            addCardToBoard(data.card);
+            // Reflete o novo card na visão ATIVA, sem F5:
+            // - Calendário: recarrega os eventos (o card novo aparece se tiver data).
+            // - Kanban: insere o card na coluna correspondente.
+            const calView = document.getElementById('calendar-view');
+            const isCalendar = calView && calView.style.display !== 'none';
+            if (isCalendar) {
+                loadCalendar();
+            } else if (window.PM && PM.isActive()) {
+                PM.onCardCreated(data.card);
+            } else {
+                addCardToBoard(data.card);
+            }
             // Fecha o modal e limpa o formulário para o próximo card.
             const modalEl = document.getElementById('createCardModal');
             const modal = bootstrap.Modal.getInstance(modalEl) || new bootstrap.Modal(modalEl);
             modal.hide();
             form.reset();
+            // O form.reset() não limpa o hidden do predecessor nem o due_date do
+            // atalho do dia — garante estado limpo para a próxima criação.
+            resetCreatePredecessor();
         })
         .catch(() => {
             // Fallback: se o AJAX falhar, faz o envio tradicional (recarrega a página).
@@ -1119,20 +1563,170 @@ function openCreateModal() {
     });
 })();
 
-// Insere um card recém-criado na coluna correta do Kanban, sem recarregar.
-function addCardToBoard(card) {
-    const list = document.querySelector('.kanban-list[data-status="' + card.status + '"]');
-    if (!list) return; // Coluna do status não está visível no filtro atual.
+// Verifica se um card está em atraso (prazo no passado e não concluído/arquivado).
+function cardIsOverdue(card) {
+    return !!card.due_date
+        && (new Date(String(card.due_date).replace(' ', 'T')).getTime() < Date.now())
+        && card.status !== 'completed' && card.status !== 'archived';
+}
 
+// Carrega o próximo lote de cards de uma coluna do Kanban (paginação por coluna).
+// Os cards vêm do backend (columnCards) e são anexados ao FIM da coluna, sem
+// recarregar a página. Mantém o drag & drop (os cards novos entram na mesma
+// lista Sortable). Atualiza o offset (data-shown) e o contador do botão.
+const KANBAN_PAGE_SIZE = <?= (int) ($kanbanPageSize ?? 50) ?>;
+function loadMoreColumn(status, btn) {
+    const list = document.querySelector('.kanban-list[data-status="' + status + '"]');
+    if (!list) return;
+    const total = parseInt(list.dataset.total || '0', 10);
+    const shown = parseInt(list.dataset.shown || '0', 10);
+    if (shown >= total) { const w = btn.closest('.kanban-loadmore'); if (w) w.remove(); return; }
+
+    const original = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm" style="width:0.8rem;height:0.8rem;"></span> Carregando...';
+
+    // Usa os filtros EFETIVOS (mesmo recorte do Kanban, incluindo pré-filtro
+    // implícito do usuário), não só a query string.
+    const params = calendarFilterParams();
+    params.set('status', status);
+    params.set('offset', String(shown));
+
+    fetch(BASE + 'planning/columnCards?' + params.toString(), { headers: {'X-Requested-With':'XMLHttpRequest'} })
+        .then(r => r.json())
+        .then(data => {
+            const cards = (data && data.cards) ? data.cards : [];
+            cards.forEach(card => {
+                const div = document.createElement('div');
+                div.className = 'kanban-card planning-card' + (cardIsOverdue(card) ? ' overdue' : '');
+                div.dataset.id = card.id;
+                div.setAttribute('onclick', 'openCardModal(' + card.id + ')');
+                div.innerHTML = buildCardInner(card);
+                list.appendChild(div);
+            });
+            const newShown = shown + cards.length;
+            list.dataset.shown = String(newShown);
+            updateKanbanCounts();
+            if (typeof refreshKanbanTopScroll === 'function') refreshKanbanTopScroll();
+
+            const wrapper = btn.closest('.kanban-loadmore');
+            const remaining = total - newShown;
+            if (remaining > 0 && cards.length > 0) {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="bi bi-chevron-down"></i> Carregar mais <span class="kanban-loadmore-count">(' + remaining + ' restantes)</span>';
+            } else if (wrapper) {
+                wrapper.remove();
+            }
+        })
+        .catch(() => {
+            btn.disabled = false;
+            btn.innerHTML = original;
+            if (typeof showToast === 'function') showToast('Falha ao carregar mais cards.');
+        });
+}
+
+// ====== Autocomplete de "atividade predecessora" ======
+// Cada bloco [data-pred-root] tem: hidden (.pred-input-id), input de texto
+// (.pred-input-search) e um container de resultados (.pred-results). Digitar
+// busca cards via planning/searchCards (debounce) e clicar seleciona (preenche
+// o hidden com o id e o texto com "#id — título"). Limpar o texto zera o id.
+function initPredecessorAutocomplete(root) {
+    if (!root || root.dataset.predInit === '1') return;
+    root.dataset.predInit = '1';
+    const idInput = root.querySelector('.pred-input-id');
+    const search  = root.querySelector('.pred-input-search');
+    const results = root.querySelector('.pred-results');
+    if (!idInput || !search || !results) return;
+
+    const clearBtn = root.querySelector('.pred-clear');
+
+    let timer = null;
+    let lastQuery = '';
+
+    function close() { results.style.display = 'none'; results.innerHTML = ''; }
+    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+
+    function render(cards) {
+        if (!cards.length) {
+            results.innerHTML = '<div class="pred-result-empty">Nenhum card encontrado</div>';
+            results.style.display = '';
+            return;
+        }
+        results.innerHTML = cards.map(c =>
+            '<button type="button" class="pred-result-item" data-id="' + c.id + '" data-label="#' + c.id + ' — ' + esc(c.title) + '">' +
+                '<span class="pred-result-title">#' + c.id + ' — ' + esc(c.title) + '</span>' +
+                (c.company_name ? '<span class="pred-result-company"><i class="bi bi-building"></i> ' + esc(c.company_name) + '</span>' : '') +
+            '</button>'
+        ).join('');
+        results.style.display = '';
+        results.querySelectorAll('.pred-result-item').forEach(btn => {
+            btn.addEventListener('click', function() {
+                idInput.value = this.dataset.id;
+                search.value = this.dataset.label;
+                close();
+            });
+        });
+    }
+
+    function doSearch() {
+        const q = search.value.trim();
+        lastQuery = q;
+        const exclude = root.dataset.excludeId || '';
+        const params = new URLSearchParams();
+        params.set('q', q);
+        if (exclude) params.set('exclude', exclude);
+        fetch(BASE + 'planning/searchCards?' + params.toString(), { headers: {'X-Requested-With':'XMLHttpRequest'} })
+            .then(r => r.json())
+            .then(data => { if (search.value.trim() === lastQuery) render((data && data.cards) || []); })
+            .catch(() => close());
+    }
+
+    search.addEventListener('input', function() {
+        // Digitar invalida a seleção anterior até escolher um item da lista.
+        idInput.value = '';
+        clearTimeout(timer);
+        const q = search.value.trim();
+        if (q === '') { close(); return; }
+        timer = setTimeout(doSearch, 250);
+    });
+    search.addEventListener('focus', function() {
+        if (search.value.trim() !== '' && results.innerHTML !== '') results.style.display = '';
+        else if (search.value.trim() === '') { doSearch(); } // mostra os mais recentes
+    });
+    // Botão "remover predecessor": zera o hidden E o texto de forma garantida.
+    // Resolve o caso de "não consigo tirar a predecessora" — independe de como o
+    // navegador dispara o evento input ao apagar o texto manualmente.
+    if (clearBtn) {
+        clearBtn.addEventListener('click', function(e) {
+            e.preventDefault();
+            idInput.value = '';
+            search.value = '';
+            close();
+            search.focus();
+        });
+    }
+    // Fecha ao clicar fora.
+    document.addEventListener('click', function(e) {
+        if (!root.contains(e.target)) close();
+    });
+}
+
+// Inicializa todos os autocompletes de predecessor presentes na página.
+document.querySelectorAll('[data-pred-root]').forEach(initPredecessorAutocomplete);
+
+// Monta o HTML INTERNO de um card do Kanban a partir do JSON do backend.
+// Espelha exatamente o markup renderizado em PHP no board (inclui tags de
+// categoria e de marco de aprovação), para que criar/atualizar via AJAX gere
+// o mesmo resultado de um reload da página.
+function buildCardInner(card) {
     const priorityLabelsMap = {low:'Baixa',medium:'Média',high:'Alta',urgent:'Urgente'};
     const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 
-    const isOverdue = card.due_date && (new Date(card.due_date).getTime() < Date.now())
-        && card.status !== 'completed' && card.status !== 'archived';
+    const isOverdue = cardIsOverdue(card);
 
     let dueHtml = '';
     if (card.due_date) {
-        const d = new Date(card.due_date);
+        const d = new Date(String(card.due_date).replace(' ', 'T'));
         const dd = String(d.getDate()).padStart(2,'0');
         const mm = String(d.getMonth()+1).padStart(2,'0');
         const hh = String(d.getHours()).padStart(2,'0');
@@ -1140,26 +1734,81 @@ function addCardToBoard(card) {
         dueHtml = '<span class="float-end ' + (isOverdue ? 'text-danger fw-semibold' : '') + '"><i class="bi bi-clock"></i> ' + dd + '/' + mm + ' ' + hh + ':' + mi + '</span>';
     }
 
-    const div = document.createElement('div');
-    div.className = 'kanban-card planning-card' + (isOverdue ? ' overdue' : '');
-    div.dataset.id = card.id;
-    div.setAttribute('onclick', 'openCardModal(' + card.id + ')');
-    div.innerHTML =
-        '<div class="d-flex justify-content-between align-items-start mb-1">' +
+    // Tag de MARCO de aprovação (uma só, da mais avançada para a menos) —
+    // mesma precedência do PHP: aprovado_producao > recusado > aprovado.
+    let milestoneHtml = '';
+    if ((card.status || '') === 'aprovado_producao') {
+        milestoneHtml = '<span class="badge bg-success" style="font-size:0.62rem;" title="Aprovado para produção">Aprov. Produção</span>';
+    } else if (card.scope_rejected_reason) {
+        milestoneHtml = '<span class="badge bg-danger" style="font-size:0.62rem;" title="Escopo recusado pelo cliente">Recusado</span>';
+    } else if (card.scope_approved_at) {
+        milestoneHtml = '<span class="badge bg-success" style="font-size:0.62rem;" title="Escopo aprovado pelo cliente">Aprovado</span>';
+    }
+
+    const categoryHtml = card.category ? categoryBadgeHtml(card.category) : '';
+    const tagsRow = (categoryHtml || milestoneHtml)
+        ? '<div class="mt-1 d-flex flex-wrap gap-1">' + categoryHtml + milestoneHtml + '</div>'
+        : '';
+
+    return '<div class="d-flex justify-content-between align-items-start mb-1">' +
             '<span class="text-muted" style="font-size:0.7rem">#' + card.id + '</span>' +
             '<span class="priority-' + esc(card.priority) + '" style="font-size:0.7rem">' + (priorityLabelsMap[card.priority] || '') + '</span>' +
         '</div>' +
         '<div class="fw-medium" style="font-size:0.82rem;word-break:break-word;">' + esc(card.title) + '</div>' +
-        (card.category ? '<div class="mt-1">' + categoryBadgeHtml(card.category) + '</div>' : '') +
+        tagsRow +
         '<div class="text-muted mt-2" style="font-size:0.7rem">' +
             (card.company_name ? '<span><i class="bi bi-building"></i> ' + esc(card.company_name) + '</span><br>' : '') +
             (card.created_by_name ? '<span><i class="bi bi-person-badge"></i> ' + esc(card.created_by_name) + '</span><br>' : '') +
             '<span><i class="bi bi-person"></i> ' + esc(card.assigned_name || 'Não atribuído') + '</span>' +
             dueHtml +
         '</div>';
+}
+
+// Insere um card recém-criado na coluna correta do Kanban, sem recarregar.
+function addCardToBoard(card) {
+    const list = document.querySelector('.kanban-list[data-status="' + card.status + '"]');
+    if (!list) return; // Coluna do status não está visível no filtro atual.
+
+    const div = document.createElement('div');
+    div.className = 'kanban-card planning-card' + (cardIsOverdue(card) ? ' overdue' : '');
+    div.dataset.id = card.id;
+    div.setAttribute('onclick', 'openCardModal(' + card.id + ')');
+    div.innerHTML = buildCardInner(card);
 
     list.prepend(div);
     updateKanbanCounts();
+}
+
+// Atualiza um card já existente no Kanban a partir do JSON do backend, sem
+// recarregar a página. Reescreve o conteúdo, ajusta a classe de atraso e,
+// se o status mudou, move o card para a coluna correta.
+// Retorna true se conseguiu refletir a mudança no board; false quando o card
+// não está visível no DOM (ex.: filtros escondem a coluna) — nesse caso o
+// chamador deve recarregar para garantir consistência.
+function updateCardOnBoard(card) {
+    const el = document.querySelector('.planning-card[data-id="' + card.id + '"]');
+    if (!el) return false;
+
+    el.innerHTML = buildCardInner(card);
+    el.classList.toggle('overdue', cardIsOverdue(card));
+
+    // Se o status mudou, mover o card para a coluna correspondente.
+    const currentList = el.closest('.kanban-list');
+    const currentStatus = currentList ? currentList.dataset.status : null;
+    if (currentStatus !== card.status) {
+        const targetList = document.querySelector('.kanban-list[data-status="' + card.status + '"]');
+        if (!targetList) {
+            // A coluna do novo status não está visível (filtro). Remove o card
+            // da coluna atual e sinaliza que não há como posicioná-lo aqui.
+            el.remove();
+            updateKanbanCounts();
+            return false;
+        }
+        targetList.prepend(el);
+    }
+
+    updateKanbanCounts();
+    return true;
 }
 
 // Mostra o campo da segunda branch e esconde o botão "+ segunda branch".
@@ -1279,6 +1928,25 @@ function openCardModal(id) {
         document.getElementById('detail-client-start-date').value = c.client_start_date ? c.client_start_date.slice(0,10) : '';
         document.getElementById('detail-client-end-date').value = c.client_end_date ? c.client_end_date.slice(0,10) : '';
 
+        // Atividade predecessora (autocomplete): preenche o hidden com o id e o
+        // campo de busca com o título do predecessor atual. O card em edição é
+        // excluído dos resultados (não pode depender de si mesmo).
+        const predId = document.getElementById('detail-predecessor');
+        const predSearch = document.getElementById('detail-predecessor-search');
+        if (predId && predSearch) {
+            predId.value = c.predecessor_id ? String(c.predecessor_id) : '';
+            predSearch.value = c.predecessor_id
+                ? ('#' + c.predecessor_id + ' — ' + (c.predecessor_title || 'Card'))
+                : '';
+            // Guarda o id do próprio card para excluir da busca de predecessor.
+            const root = predId.closest('[data-pred-root]');
+            if (root) root.dataset.excludeId = String(c.id);
+        }
+        const predLag = document.getElementById('detail-predecessor-lag');
+        if (predLag) predLag.value = (c.predecessor_lag_days != null ? c.predecessor_lag_days : 0);
+        const predHint = document.getElementById('detail-predecessor-hint');
+        if (predHint) predHint.style.display = c.predecessor_id ? '' : 'none';
+
         // Campos CX Hub
         document.getElementById('detail-cx-hub-number').value = c.cx_hub_number || '';
         document.getElementById('detail-cx-hub-name').value = c.cx_hub_name || '';
@@ -1309,6 +1977,11 @@ function openCardModal(id) {
         renderComments(data.comments);
         document.getElementById('tab-comentarios-badge').textContent = data.comments.length;
 
+        // Histórico de alterações (aba Histórico)
+        renderHistory(data.history);
+        const histBadge = document.getElementById('tab-historico-badge');
+        if (histBadge) histBadge.textContent = (data.history || []).length;
+
         // Demanda vinculada (aba Demanda)
         renderTicketData(data);
 
@@ -1324,6 +1997,13 @@ function openCardModal(id) {
             const tabInstance = bootstrap.Tab.getOrCreateInstance(firstTab);
             tabInstance.show();
         }
+
+        // Botões de Status/Prioridade do celular refletem o card aberto.
+        document.querySelectorAll('#cardDetailModal .pm-seg[data-target]').forEach(syncSegFromSelect);
+
+        // Volta a rolagem ao topo (o corpo/colunas guardam a posição do card anterior).
+        document.querySelectorAll('#cardDetailModal .card-detail-body, #cardDetailModal .card-detail-main, #cardDetailModal .card-detail-side')
+            .forEach(el => { el.scrollTop = 0; });
 
         const modal = new bootstrap.Modal(document.getElementById('cardDetailModal'));
         modal.show();
@@ -1459,6 +2139,26 @@ function renderTicketData(data) {
     }
 }
 
+// Celular: botões de Status/Prioridade (.pm-seg) espelham os selects do painel
+// (o saveCard lê só os selects). Clicar no botão muda o select; abrir o card
+// (ou mudar o select) atualiza o botão marcado.
+function syncSegFromSelect(seg) {
+    const sel = document.getElementById(seg.dataset.target);
+    if (!sel) return;
+    seg.querySelectorAll('button[data-v]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === sel.value)));
+}
+document.querySelectorAll('.pm-seg[data-target]').forEach(seg => {
+    const sel = document.getElementById(seg.dataset.target);
+    if (!sel) return;
+    seg.addEventListener('click', e => {
+        const b = e.target.closest('button[data-v]');
+        if (!b) return;
+        sel.value = b.dataset.v;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    sel.addEventListener('change', () => syncSegFromSelect(seg));
+});
+
 function saveCard() {
     const description = quill ? quill.root.innerHTML : '';
 
@@ -1483,6 +2183,9 @@ function saveCard() {
     formData.append('end_date', document.getElementById('detail-end-date').value);
     formData.append('client_start_date', document.getElementById('detail-client-start-date').value);
     formData.append('client_end_date', document.getElementById('detail-client-end-date').value);
+    // Atividade predecessora
+    formData.append('predecessor_id', document.getElementById('detail-predecessor').value);
+    formData.append('predecessor_lag_days', document.getElementById('detail-predecessor-lag').value || '0');
     // Campos CX Hub
     formData.append('cx_hub_number', document.getElementById('detail-cx-hub-number').value);
     formData.append('cx_hub_name', document.getElementById('detail-cx-hub-name').value);
@@ -1496,19 +2199,73 @@ function saveCard() {
     formData.append('description_file', descBlob, 'description.html');
 
     fetch(BASE + 'planning/update/' + currentCardId, { method: 'POST', body: formData, headers: {'X-Requested-With':'XMLHttpRequest'} })
-        .then(r => {
-            if (!r.ok) throw new Error('HTTP ' + r.status);
+        .then(async r => {
+            // Em erro (ex.: 400 por dependência circular) o backend devolve JSON
+            // com a mensagem — mostramos ao usuário em vez de um alerta genérico.
+            if (!r.ok) {
+                const errData = await r.json().catch(() => ({}));
+                throw new Error(errData.error || ('HTTP ' + r.status));
+            }
             return r.json();
         })
         .then(data => {
             if (data.success) {
-                alert('Card salvo com sucesso!');
-                location.reload();
+                // Fecha o modal de detalhe (se estiver aberto).
+                const modalEl = document.getElementById('cardDetailModal');
+                if (modalEl) {
+                    const modal = bootstrap.Modal.getInstance(modalEl);
+                    if (modal) modal.hide();
+                }
+
+                // Se o usuário está na visão de CALENDÁRIO, permanece nela: apenas
+                // recarrega os eventos do calendário em vez de dar reload (que
+                // voltaria para o Kanban, a view padrão). Assim o usuário continua
+                // exatamente onde estava.
+                const calView = document.getElementById('calendar-view');
+                const isCalendar = calView && calView.style.display !== 'none';
+                if (isCalendar) {
+                    loadCalendar();
+                    if (typeof showToast === 'function') showToast('Card salvo com sucesso!');
+                    return;
+                }
+
+                // Celular: a lista do Planejamento mobile reflete o card salvo
+                // (e os dependentes reagendados) sem recarregar a página.
+                if (window.PM && PM.isActive()) {
+                    PM.onCardSaved(data.card, data.affected_cards || []);
+                    return;
+                }
+
+                // Visão Kanban: reflete a mudança apenas no card afetado no board,
+                // sem recarregar a página. Se o card não está no DOM (filtro/escondido
+                // ou paginado), cai no reload como garantia.
+                const reflected = data.card ? updateCardOnBoard(data.card) : false;
+                if (!reflected) {
+                    location.reload();
+                    return;
+                }
+                // Cascata da atividade predecessora: o backend pode ter reagendado
+                // cards dependentes. Reflete cada um no board; se algum não estiver
+                // visível, recarrega para garantir consistência.
+                if (Array.isArray(data.affected_cards) && data.affected_cards.length) {
+                    let allReflected = true;
+                    data.affected_cards.forEach(ac => {
+                        if (!updateCardOnBoard(ac)) allReflected = false;
+                    });
+                    if (!allReflected) { location.reload(); return; }
+                    if (typeof showToast === 'function') showToast(data.affected_cards.length + ' card(s) dependente(s) reagendado(s).');
+                }
+                if (typeof showToast === 'function') showToast('Card salvo com sucesso!');
             } else {
                 alert('Erro ao salvar: ' + (data.error || 'Erro desconhecido'));
             }
         }).catch(err => {
-            alert('Erro na requisição. Verifique se o conteúdo não é muito grande.');
+            // Mostra a mensagem específica do backend (ex.: dependência circular)
+            // quando houver; senão, cai no aviso genérico de requisição.
+            const msg = (err && err.message && !/^HTTP \d+$/.test(err.message))
+                ? err.message
+                : 'Erro na requisição. Verifique se o conteúdo não é muito grande.';
+            alert(msg);
             console.error(err);
         });
 }
@@ -1755,6 +2512,39 @@ function renderComments(comments) {
     container.scrollTop = container.scrollHeight;
 }
 
+// Renderiza a aba Histórico: lista de alterações (campo: antes → depois), com
+// quem alterou, quando, e se foi edição manual ou recálculo automático.
+function renderHistory(history) {
+    const container = document.getElementById('detail-history');
+    if (!container) return;
+    history = history || [];
+    if (!history.length) {
+        container.innerHTML = '<p class="text-muted small">Nenhuma alteração registrada ainda. As mudanças de agora em diante aparecerão aqui.</p>';
+        return;
+    }
+    const esc = (str) => (str == null ? '' : String(str)).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    container.innerHTML = history.map(h => {
+        const when = h.created_at ? new Date(h.created_at.replace(' ', 'T')).toLocaleString('pt-BR') : '';
+        const who = h.user_name ? esc(h.user_name) : 'Sistema';
+        const auto = (h.source === 'cascade');
+        const tag = auto
+            ? '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle" style="font-size:0.6rem;">automático</span>'
+            : '';
+        return '<div class="d-flex gap-2 mb-2 pb-2 border-bottom">' +
+            '<div class="flex-shrink-0 text-muted"><i class="bi ' + (auto ? 'bi-arrow-repeat' : 'bi-pencil-square') + '"></i></div>' +
+            '<div class="flex-grow-1 min-w-0">' +
+                '<div class="small"><strong>' + esc(h.field) + '</strong> ' + tag + '</div>' +
+                '<div class="small">' +
+                    '<span class="text-muted text-decoration-line-through">' + esc(h.old_value || 'Não definido') + '</span>' +
+                    ' <i class="bi bi-arrow-right"></i> ' +
+                    '<span class="fw-medium">' + esc(h.new_value || 'Não definido') + '</span>' +
+                '</div>' +
+                '<div class="text-muted" style="font-size:0.7rem;">' + who + ' · ' + when + '</div>' +
+            '</div>' +
+        '</div>';
+    }).join('');
+}
+
 // ====== ABA ESCOPO: escopo técnico / previsão / suporte (equipe) ======
 // Preenche a aba Escopo a partir da demanda vinculada ao card. Chamada ao abrir
 // o card (dentro de renderTicketData). Sem demanda vinculada, mostra o aviso.
@@ -1905,6 +2695,17 @@ function navCalendar(dir) {
     loadCalendar();
 }
 
+// Retorna o período de recesso que cobre a data 'YYYY-MM-DD', ou null.
+// Comparação por string de data (as faixas vêm como DATE do servidor).
+function recessForYmd(ymd) {
+    for (const r of recessPeriods) {
+        const s = (r.start_date || '').slice(0, 10);
+        const e = (r.end_date || '').slice(0, 10);
+        if (s && e && ymd >= s && ymd <= e) return r;
+    }
+    return null;
+}
+
 function loadCalendar() {
     let start, end;
     if (calMode === 'month') {
@@ -1917,10 +2718,160 @@ function loadCalendar() {
         start = new Date(calDate); start.setHours(0,0,0);
         end = new Date(calDate); end.setHours(23,59,59);
     }
-    const params = new URLSearchParams(window.location.search);
+    // Usa os filtros EFETIVOS (mesmo recorte do Kanban), não só a query string.
+    const params = calendarFilterParams();
     params.set('start', fmt(start)); params.set('end', fmt(end));
     fetch(BASE + 'planning/calendar?' + params.toString())
-        .then(r => r.json()).then(events => { calendarEvents = events; renderCalendar(start, end); });
+        .then(r => r.json()).then(resp => {
+            // A resposta agora é { events, undated_count }. Mantém retrocompat
+            // caso venha um array puro (versões antigas).
+            const events = Array.isArray(resp) ? resp : (resp.events || []);
+            const undatedCount = Array.isArray(resp) ? 0 : (resp.undated_count || 0);
+            calendarEvents = events;
+            recessPeriods = Array.isArray(resp) ? [] : (resp.recess || []);
+            updateUndatedBanner(undatedCount);
+            renderCalendar(start, end);
+        });
+}
+
+// Mostra/oculta o aviso de demandas sem data acima do calendário.
+function updateUndatedBanner(count) {
+    const banner = document.getElementById('cal-undated-banner');
+    if (!banner) return;
+    if (count > 0) {
+        document.getElementById('cal-undated-count').textContent = count;
+        document.getElementById('cal-undated-text').textContent =
+            count === 1 ? 'demanda sem data definida' : 'demandas sem data definida';
+        banner.style.display = '';
+    } else {
+        banner.style.display = 'none';
+    }
+}
+
+// Abre o modal de revisão e carrega a lista de demandas sem data (mesmo
+// escopo/filtros do calendário atual, via query string da página).
+function openUndatedModal() {
+    const modal = new bootstrap.Modal(document.getElementById('undatedModal'));
+    const list = document.getElementById('undated-list');
+    list.innerHTML = '<div class="text-center py-4 text-muted small"><span class="spinner-border spinner-border-sm"></span> Carregando...</div>';
+    modal.show();
+
+    const params = calendarFilterParams();
+    fetch(BASE + 'planning/calendarUndated?' + params.toString())
+        .then(r => r.json())
+        .then(data => {
+            const cards = (data && data.cards) ? data.cards : [];
+            if (!cards.length) {
+                list.innerHTML = '<div class="text-center py-4 text-muted small"><i class="bi bi-check2-circle text-success"></i> Nenhuma demanda sem data. Tudo agendado!</div>';
+                return;
+            }
+            const prLabels = {low:'Baixa',medium:'Média',high:'Alta',urgent:'Urgente'};
+            list.innerHTML = cards.map(c => {
+                const pr = prLabels[c.priority] || c.priority || '';
+                const company = c.company_name ? '<span class="text-muted"><i class="bi bi-building"></i> ' + escHtml(c.company_name) + '</span>' : '';
+                const who = c.assigned_name ? '<span class="text-muted"><i class="bi bi-person"></i> ' + escHtml(c.assigned_name) + '</span>' : '';
+                const meta = [company, who].filter(Boolean).join(' · ');
+                return '<button type="button" class="undated-item" onclick="reviewUndated(' + c.id + ')">' +
+                    '<div class="undated-item-main">' +
+                        '<span class="undated-item-title">#' + c.id + ' — ' + escHtml(c.title) + '</span>' +
+                        (meta ? '<span class="undated-item-meta">' + meta + '</span>' : '') +
+                    '</div>' +
+                    '<span class="undated-item-pr priority-' + escAttr(c.priority) + '">' + escHtml(pr) + '</span>' +
+                    '<i class="bi bi-chevron-right text-muted"></i>' +
+                '</button>';
+            }).join('');
+        })
+        .catch(() => {
+            list.innerHTML = '<div class="text-center py-4 text-danger small">Falha ao carregar.</div>';
+        });
+}
+
+// Abre o card para o usuário definir a data; fecha o modal de revisão antes.
+// === RECESSOS (gestão pelo super_admin) ===
+function openRecessModal() {
+    const modal = new bootstrap.Modal(document.getElementById('recessModal'));
+    modal.show();
+    loadRecessList();
+}
+
+function loadRecessList() {
+    const list = document.getElementById('recess-list');
+    list.innerHTML = '<div class="text-center py-3 text-muted small"><span class="spinner-border spinner-border-sm"></span> Carregando...</div>';
+    fetch(BASE + 'planning/recessPeriods')
+        .then(r => r.json())
+        .then(data => {
+            const items = (data && data.recess) ? data.recess : [];
+            if (!items.length) {
+                list.innerHTML = '<div class="text-center py-3 text-muted small">Nenhum recesso cadastrado.</div>';
+                return;
+            }
+            list.innerHTML = items.map(r => {
+                const s = (r.start_date || '').slice(0, 10).split('-').reverse().join('/');
+                const e = (r.end_date || '').slice(0, 10).split('-').reverse().join('/');
+                const company = r.company_name ? (' · ' + escHtml(r.company_name)) : ' · Global';
+                return '<div class="d-flex align-items-center gap-2 border rounded px-2 py-1 mb-1">' +
+                    '<div class="flex-grow-1 min-w-0">' +
+                        '<div class="small fw-semibold text-truncate">' + escHtml(r.title) + '</div>' +
+                        '<div class="text-muted" style="font-size:0.72rem;">' + s + ' → ' + e + company + '</div>' +
+                    '</div>' +
+                    '<button type="button" class="btn btn-sm btn-outline-danger" title="Excluir" onclick="deleteRecess(' + Number(r.id) + ')"><i class="bi bi-trash"></i></button>' +
+                '</div>';
+            }).join('');
+        })
+        .catch(() => {
+            list.innerHTML = '<div class="text-center py-3 text-danger small">Falha ao carregar.</div>';
+        });
+}
+
+function submitRecessForm(ev) {
+    ev.preventDefault();
+    const form = ev.target;
+    const err = document.getElementById('recess-form-error');
+    err.style.display = 'none';
+    const fd = new FormData(form);
+    // Validação simples no cliente: fim não pode ser antes do início.
+    const s = fd.get('start_date'), e = fd.get('end_date');
+    if (s && e && e < s) {
+        err.textContent = 'O fim do recesso não pode ser antes do início.';
+        err.style.display = '';
+        return;
+    }
+    fetch(BASE + 'planning/recessPeriods', { method: 'POST', body: fd })
+        .then(r => r.json())
+        .then(data => {
+            if (data && data.error) {
+                err.textContent = data.error;
+                err.style.display = '';
+                return;
+            }
+            form.reset();
+            loadRecessList();
+            loadCalendar(); // repinta as faixas no calendário
+        })
+        .catch(() => {
+            err.textContent = 'Falha ao salvar.';
+            err.style.display = '';
+        });
+}
+
+function deleteRecess(id) {
+    if (!confirm('Excluir este período de recesso? Os cards já agendados não serão recalculados.')) return;
+    fetch(BASE + 'planning/deleteRecess/' + id, { method: 'POST' })
+        .then(r => r.json())
+        .then(() => { loadRecessList(); loadCalendar(); })
+        .catch(() => alert('Falha ao excluir.'));
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+    const rf = document.getElementById('recessForm');
+    if (rf) rf.addEventListener('submit', submitRecessForm);
+});
+
+function reviewUndated(id) {
+    const modalEl = document.getElementById('undatedModal');
+    const modal = bootstrap.Modal.getInstance(modalEl);
+    if (modal) modal.hide();
+    openCardModal(id);
 }
 
 function fmt(d) { return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')+':00'; }
@@ -1936,13 +2887,35 @@ function isCompletedStatus(status) { return status === 'completed'; }
 // Paleta de cores do calendário por prazo/status (regras da demanda).
 // Cada entrada define: fundo (bg), borda (border), cor do texto (text) e rótulo.
 const DEADLINE_COLORS = {
-    overdue:   { key:'overdue',   bg:'#fde8e8', border:'#dc2626', text:'#991b1b', label:'Passado e não concluído' },
-    done:      { key:'done',      bg:'rgba(129,199,132,0.5)', border:'rgba(76,175,80,0.6)', text:'#2e5b31', label:'Passado e concluído' },
-    on_track:  { key:'on_track',  bg:'#e7effd', border:'#2563eb', text:'#1e3a8a', label:'Dentro do prazo' },
-    near_due:  { key:'near_due',  bg:'#fef7d6', border:'#f59e0b', text:'#7a5900', label:'Próximo do vencimento' },
-    due_today: { key:'due_today', bg:'#fde8e8', border:'#dc2626', text:'#991b1b', label:'Na data de vencimento' },
-    none:      { key:'none',      bg:'#eef1f4', border:'#94a3b8', text:'#475569', label:'Sem prazo definido' },
+    overdue:     { key:'overdue',     bg:'#fde8e8', border:'#dc2626', text:'#991b1b', label:'Passado e não concluído' },
+    done:        { key:'done',        bg:'rgba(129,199,132,0.5)', border:'rgba(76,175,80,0.6)', text:'#2e5b31', label:'Passado e concluído' },
+    on_track:    { key:'on_track',    bg:'#e7effd', border:'#2563eb', text:'#1e3a8a', label:'Dentro do prazo' },
+    near_due:    { key:'near_due',    bg:'#fef7d6', border:'#f59e0b', text:'#7a5900', label:'Próximo do vencimento' },
+    due_today:   { key:'due_today',   bg:'#fde8e8', border:'#dc2626', text:'#991b1b', label:'Na data de vencimento' },
+    // Em andamento / desenvolvimento (dentro do prazo): roxo para separar do "aberto".
+    in_progress: { key:'in_progress', bg:'#ede9fe', border:'#7c3aed', text:'#5b21b6', label:'Em andamento' },
+    // Em revisão interna: laranja queimado — distinto do vermelho (atrasado),
+    // do amarelo claro (vai atrasar) e dos roxos (andamento/aguardando).
+    revisao:     { key:'revisao',     bg:'#ffedd5', border:'#ea580c', text:'#9a3412', label:'Em revisão interna' },
+    // Aguardando cliente: roxo (combina com a cor do status no Kanban).
+    waiting:     { key:'waiting',     bg:'#f3e5f5', border:'#7b1fa2', text:'#5a1773', label:'Aguardando cliente' },
+    // Em homologação: ciano/turquesa (combina com a cor do status no Kanban).
+    homolog:     { key:'homolog',     bg:'#d7f3f7', border:'#0097a7', text:'#065a67', label:'Em homologação' },
+    // Negada: cinza neutro — não é atraso, saiu do fluxo sem conclusão.
+    denied:      { key:'denied',      bg:'#f1f1f3', border:'#9ca3af', text:'#4b5563', label:'Negada' },
+    none:        { key:'none',        bg:'#eef1f4', border:'#94a3b8', text:'#475569', label:'Sem prazo definido' },
 };
+
+// Status de "em homologação" (inclui aprovado p/ produção, etapa final) — cor própria.
+const HOMOLOG_STATUSES = ['em_homologacao', 'aprovado_producao'];
+// Status de ETAPA avançada do fluxo: já saíram do desenvolvimento e aguardam
+// outra pessoa/etapa. Mostram a cor do status MESMO vencidos (um "atraso" aqui
+// não é atraso de desenvolvimento, então não deve virar o vermelho de overdue).
+const REVISAO_STATUSES = ['em_revisao_interna'];
+const WAITING_STATUSES = ['waiting_client'];
+// "Em desenvolvimento" de fato: aberto e em andamento. SÓ estes viram vermelho
+// quando vencem — é onde o prazo realmente cobra ação.
+const IN_PROGRESS_STATUSES = ['in_progress'];
 
 // Janela (em dias) que caracteriza "próximo do vencimento".
 const NEAR_DUE_DAYS = 2;
@@ -1955,25 +2928,37 @@ function startOfDay(d) { const x = new Date(d); x.setHours(0,0,0,0); return x; }
 function deadlineCategory(ev, todayRef) {
     const today = startOfDay(todayRef || new Date());
     const completed = isCompletedStatus(ev.status);
+    const denied = ev.status === 'denied';
+    const homolog = HOMOLOG_STATUSES.indexOf(ev.status) !== -1;
+    const revisao = REVISAO_STATUSES.indexOf(ev.status) !== -1;
+    const waiting = WAITING_STATUSES.indexOf(ev.status) !== -1;
+    const inProgress = IN_PROGRESS_STATUSES.indexOf(ev.status) !== -1;
 
+    // Status com COR PRÓPRIA que prevalece sobre o prazo (não viram vermelho de
+    // atraso): concluída (verde), negada (cinza), e as etapas avançadas do fluxo
+    // — revisão interna, aguardando cliente e homologação. Nessas etapas o card
+    // já saiu do desenvolvimento, então "vencido" não deve parecer atraso de dev.
+    if (completed) return DEADLINE_COLORS.done;
+    if (denied)    return DEADLINE_COLORS.denied;
+    if (revisao)   return DEADLINE_COLORS.revisao;
+    if (waiting)   return DEADLINE_COLORS.waiting;
+    if (homolog)   return DEADLINE_COLORS.homolog;
+
+    // A partir daqui: open / in_progress (em desenvolvimento). O prazo cobra ação.
     if (!ev.due_date) {
-        // Sem prazo: concluído fica verde; caso contrário, dentro do prazo (azul).
-        return completed ? DEADLINE_COLORS.done : DEADLINE_COLORS.none;
+        return inProgress ? DEADLINE_COLORS.in_progress : DEADLINE_COLORS.none;
     }
 
     const due = startOfDay(ev.due_date);
     const isPast = due < today;
     const isToday = due.getTime() === today.getTime();
 
-    if (completed) {
-        // Concluído: verde claro translúcido (independe de estar no passado).
-        return DEADLINE_COLORS.done;
-    }
-    // A partir daqui, NÃO concluído.
-    if (isPast) return DEADLINE_COLORS.overdue;       // passado e não concluído -> vermelho
-    if (isToday) return DEADLINE_COLORS.due_today;    // vence hoje -> vermelho
+    // Vencido/vence-hoje em desenvolvimento → vermelho (alerta de prazo real).
+    if (isPast) return DEADLINE_COLORS.overdue;
+    if (isToday) return DEADLINE_COLORS.due_today;
 
-    // Futuro: próximo do vencimento (amarelo) x dentro do prazo (azul).
+    // Futuro e dentro do prazo: em andamento (roxo) tem prioridade sobre "aberto".
+    if (inProgress) return DEADLINE_COLORS.in_progress;
     const diffDays = Math.round((due - today) / 86400000);
     if (diffDays <= NEAR_DUE_DAYS) return DEADLINE_COLORS.near_due;
     return DEADLINE_COLORS.on_track;
@@ -2199,8 +3184,18 @@ function renderCalendar(start, end) {
             weekDates.forEach((d, i) => {
                 const isOther = d.getMonth() !== calDate.getMonth();
                 const isToday = d.getTime() === today.getTime();
-                html += `<div class="cal-month-day-num ${isOther?'other-month':''} ${isToday?'today':''}">
+                const ymd = calYmd(d);
+                // Recesso: pinta o dia e mostra o nome do período no title.
+                const rec = recessForYmd(ymd);
+                const recClass = rec ? 'is-recess' : '';
+                const recTitle = rec ? ('title="Recesso: ' + escAttr(rec.title) + '"') : '';
+                // Botão "+" (aparece no hover do dia): cria um card já com o prazo
+                // de entrega preenchido com este dia. Igual ao atalho da agenda.
+                html += `<div class="cal-month-day-num ${isOther?'other-month':''} ${isToday?'today':''} ${recClass}" ${recTitle}>
                     <span class="day-number">${d.getDate()}</span>
+                    <button type="button" class="cal-day-add" title="Novo card com prazo ${d.getDate()}" onclick="openCreateForDate('${ymd}')" aria-label="Criar card neste dia">
+                        <i class="bi bi-plus-lg"></i>
+                    </button>
                 </div>`;
             });
             html += '</div>';
@@ -2395,6 +3390,13 @@ document.getElementById('cardDetailModal').addEventListener('shown.bs.modal', fu
 .multi-filter .dropdown-toggle { min-width: 160px; }
 .multi-filter .dropdown-item:active { background: #e9ecef; color: inherit; }
 .multi-filter .dropdown-menu label:hover { background: #f5f7fa; border-radius: 4px; }
+/* Celular estreito (ex.: 320px): o min-width de 160px estourava a coluna col-6 e
+   a página ganhava rolagem lateral (o navegador reduzia o zoom e o modal do card
+   ficava maior que a tela). O rótulo encolhe com reticências. */
+@media (max-width: 767.98px) {
+    .multi-filter .dropdown-toggle { min-width: 0; }
+    .multi-filter .dropdown-toggle > span { display: inline-block; max-width: calc(100% - 14px); overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+}
 </style>
 <script>
 (function () {
@@ -2461,4 +3463,5 @@ document.getElementById('cardDetailModal').addEventListener('shown.bs.modal', fu
 })();
 </script>
 
+<?php require __DIR__ . '/_mobile_script.php'; ?>
 <?php require APP_PATH . '/views/layouts/footer.php'; ?>

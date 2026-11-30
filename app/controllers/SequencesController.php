@@ -9,6 +9,8 @@
  *   sequences/edit/{id}          -> editor visual (novo se id ausente)
  *   sequences/save               -> POST (cria/atualiza definição + grafo)
  *   sequences/delete/{id}        -> POST
+ *   sequences/duplicate/{id}     -> POST (copia fluxo + configurações, sem os leads)
+ *   sequences/scanBounces        -> POST (procura e-mails devolvidos e tira os leads das sequências)
  *   sequences/detail/{id}        -> JSON (participantes/stats)
  *   sequences/progress/{id}      -> JSON (acompanhamento legível do estado de cada lead)
  *   sequences/addLeads           -> POST (inscreve leads por contact_ids[])
@@ -298,6 +300,16 @@ class SequencesController extends Controller
             'window_end' => $_POST['window_end'] ?? '18:00:00',
             'send_weekends' => !empty($_POST['send_weekends']) ? 1 : 0,
         ];
+        // Intervalo variável entre WhatsApps (migration 175). Sem a coluna, não grava.
+        if (array_key_exists('wa_gap_min_minutes', $_POST) && SchemaInfo::hasColumn('email_sequences', 'wa_gap_min_minutes')) {
+            [$gapMin, $gapMax] = WhatsappPacingRules::normalize($_POST['wa_gap_min_minutes'], $_POST['wa_gap_max_minutes'] ?? null);
+            $data['wa_gap_min_minutes'] = $gapMin;
+            $data['wa_gap_max_minutes'] = $gapMax;
+        }
+        // Lead respondeu → atividade "Responder o cliente" (migration 176).
+        if (array_key_exists('reply_creates_activity', $_POST) && SchemaInfo::hasColumn('email_sequences', 'reply_creates_activity')) {
+            $data['reply_creates_activity'] = !empty($_POST['reply_creates_activity']) ? 1 : 0;
+        }
 
         if ($id) {
             $this->model->update($id, $data);
@@ -314,6 +326,48 @@ class SequencesController extends Controller
         if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$id) $this->json(['error' => 'Requisição inválida'], 400);
         $this->model->delete($id);
         $this->json(['success' => true]);
+    }
+
+    /**
+     * Revê as últimas mensagens das caixas de e-mail atrás de e-mails devolvidos
+     * (endereço não existe) e tira esses leads das sequências.
+     * super_admin: todas as caixas; comercial: as caixas vinculadas a ele.
+     * POST sequences/scanBounces
+     */
+    public function scanBounces()
+    {
+        $this->requireRole($this->roles);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        @set_time_limit(240);
+
+        $user = $this->currentUser();
+        $accModel = new EmailAccount();
+        $accounts = ($user['role'] ?? '') === 'super_admin'
+            ? array_filter($accModel->getAll(), fn($a) => !empty($a['is_active']))
+            : $accModel->getByUser($user['id']);
+        $accounts = array_values(array_filter($accounts, fn($a) => !empty($a['imap_host'])));
+        if (!$accounts) $this->json(['error' => 'Nenhuma caixa de e-mail com recebimento (IMAP) configurado para você.'], 400);
+
+        $r = (new EmailBounceScanner())->scan($accounts, 300);
+        Logger::info('sequences/scanBounces', [
+            'user_id' => $user['id'] ?? null, 'accounts' => $r['accounts'], 'checked' => $r['checked'],
+            'bounces' => count($r['bounces']), 'errors' => count($r['errors']),
+        ]);
+        $this->json(['success' => true] + $r);
+    }
+
+    /**
+     * Duplica a sequência inteira (fluxo + configurações). Os leads não vão junto.
+     * POST sequences/duplicate/{id}
+     */
+    public function duplicate($id = null)
+    {
+        $this->requireRole($this->roles);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$id) $this->json(['error' => 'Requisição inválida'], 400);
+        $newId = $this->model->duplicate((int) $id, $this->currentUser()['id'] ?? null);
+        if (!$newId) $this->json(['error' => 'Sequência não encontrada'], 404);
+        $copy = $this->model->findById($newId);
+        $this->json(['success' => true, 'id' => $newId, 'name' => $copy['name'] ?? '']);
     }
 
     public function detail($id = null)
@@ -460,17 +514,9 @@ class SequencesController extends Controller
 
         $user = $this->currentUser();
         $id = intval($_POST['id'] ?? 0);
-        $channel = in_array($_POST['channel'] ?? '', ['email', 'whatsapp', 'linkedin']) ? $_POST['channel'] : 'email';
-        $name = trim($_POST['name'] ?? '');
-        $body = $_POST['body'] ?? '';
-        if ($name === '' || trim($body) === '') $this->json(['error' => 'Informe nome e conteúdo do template.'], 400);
-
-        $data = [
-            'channel' => $channel,
-            'name' => $name,
-            'subject' => ($channel === 'email') ? (trim($_POST['subject'] ?? '') ?: null) : null,
-            'body' => $body,
-        ];
+        // Mesma validação/limpeza da tela de Templates (prospection/templates).
+        $data = MessageTemplate::normalizeInput($_POST);
+        if (isset($data['error'])) $this->json(['error' => $data['error']], 400);
         $model = new MessageTemplate();
         if ($id) {
             $model->update($id, $data);
