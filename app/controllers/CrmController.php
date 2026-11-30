@@ -1695,6 +1695,7 @@ class CrmController extends Controller
 
         // Persiste em staging para consulta/importação posterior
         $leadModel = new ApolloLead();
+        $leadModel->expireStalePhones(30);
         $out = [];
         foreach ($people as $p) {
             $localId = $leadModel->upsertFromApollo($p, $user['id']);
@@ -3280,17 +3281,23 @@ class CrmController extends Controller
         $filters = [
             'search' => trim($_GET['search'] ?? ''),
             'status' => $_GET['status'] ?? '',
+            'scope' => in_array($_GET['scope'] ?? '', ['captured', 'searched', 'all'], true) ? $_GET['scope'] : 'captured',
+            'prospect' => $_GET['prospect'] ?? '',
             'limit' => $perPage,
             'offset' => ($page - 1) * $perPage,
         ];
 
         $leadModel = new ApolloLead();
+        // Telefone pedido há muito tempo e nunca entregue deixa de ficar "aguardando".
+        $leadModel->expireStalePhones(30);
         $leads = $leadModel->getList($filters);
         $total = $leadModel->countList($filters);
+        $prospecting = $leadModel->prospectingInfo(array_column($leads, 'contact_id'));
 
-        $out = array_map(fn($l) => $this->formatStoredLead($l), $leads);
+        $out = array_map(fn($l) => $this->formatStoredLead($l, $prospecting[(int)($l['contact_id'] ?? 0)] ?? null), $leads);
         $this->json([
             'success' => true,
+            'counts' => $leadModel->scopeCounts(),
             'leads' => $out,
             'page' => $page,
             'total' => $total,
@@ -3814,7 +3821,7 @@ class CrmController extends Controller
     }
 
     /** Formata uma linha de apollo_leads (staging) para exibição. */
-    private function formatStoredLead($l)
+    private function formatStoredLead($l, $prospecting = null)
     {
         $ownerId = $l['owner_id'] ?? null;
         $ownerName = $l['owner_name'] ?? ($l['imported_by_name'] ?? null);
@@ -3850,6 +3857,8 @@ class CrmController extends Controller
             'imported' => $isImported,
             'contact_id' => $l['contact_id'],
             'imported_at' => $l['imported_at'],
+            // Histórico de prospecção (WhatsApp/e-mail enviados, respostas, sequências)
+            'prospecting' => $prospecting,
             // Responsável: dono do lead no CRM (assigned_to) ou quem importou
             'owner_id' => $ownerId,
             'owner_name' => $ownerName,

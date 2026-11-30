@@ -216,7 +216,24 @@
                             <input type="text" class="form-control" id="captured-search" placeholder="Pesquisar por nome, cargo, empresa ou e-mail…" oninput="onCapturedSearchInput()">
                             <button class="btn btn-outline-secondary" type="button" id="captured-search-clear" onclick="clearCapturedSearch()" title="Limpar" style="display:none;"><i class="bi bi-x-lg"></i></button>
                         </div>
+                        <div class="d-flex align-items-center gap-2 flex-wrap" id="captured-filters" style="display:none;">
+                            <select class="form-select form-select-sm" id="captured-scope" style="width:auto;" onchange="loadCaptured(1)" title="Quais leads listar">
+                                <option value="captured">Capturados de verdade</option>
+                                <option value="searched">Só pesquisados (não liberados)</option>
+                                <option value="all">Tudo que já apareceu na busca</option>
+                            </select>
+                            <select class="form-select form-select-sm" id="captured-prospect" style="width:auto;" onchange="loadCaptured(1)" title="Histórico de prospecção">
+                                <option value="">Prospecção: todos</option>
+                                <option value="never">Nunca prospectados</option>
+                                <option value="whatsapp">Já recebeu WhatsApp</option>
+                                <option value="email">Já recebeu e-mail</option>
+                                <option value="in_campaign">Está/esteve em campanha</option>
+                                <option value="active_campaign">Em campanha ativa agora</option>
+                                <option value="replied">Já respondeu</option>
+                            </select>
+                        </div>
                         <span class="text-muted small" id="result-count"></span>
+                        <span class="text-muted small" id="captured-breakdown"></span>
                     </div>
                     <div class="d-flex gap-2" id="bulk-actions" style="display:none;">
                         <button class="btn btn-sm btn-outline-success" onclick="revealSelected()" title="Liberar e-mail e telefone dos selecionados">

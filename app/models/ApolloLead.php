@@ -123,20 +123,21 @@ class ApolloLead
     }
 
     /**
-     * Lista os leads capturados (staging), com filtros simples.
-     * $filters: ['search'=>, 'status'=>'imported'|'pending'|'enriched', 'limit'=>, 'offset'=>]
+     * Condição de "capturado de verdade": o lead foi enviado ao CRM, teve
+     * e-mail/telefone liberado ou pediu telefone. Todo o resto é só resultado de
+     * busca guardado em staging (a busca grava TODA pessoa que o Apollo devolve,
+     * mesmo as descartadas pelo ICP/score — por isso a tabela chega a dezenas de milhares).
      */
-    public function getList($filters = [])
-    {
-        $sql = "SELECT a.*, u.name AS imported_by_name,
-                       owner.id AS owner_id, owner.name AS owner_name
-                FROM apollo_leads a
-                LEFT JOIN users u ON a.imported_by = u.id
-                LEFT JOIN whatsapp_contacts wc ON a.contact_id = wc.id
-                LEFT JOIN users owner ON wc.assigned_to = owner.id
-                WHERE 1=1";
-        $params = [];
+    private const CAPTURED_SQL = "(a.imported_at IS NOT NULL OR a.is_enriched = 1 OR a.phone_status IS NOT NULL)";
 
+    /**
+     * Monta o WHERE da listagem (usado pela lista e pela contagem).
+     * $filters: search, status (imported|pending|enriched), scope (captured|searched|all),
+     *           prospect (never|whatsapp|email|in_campaign|active_campaign|replied)
+     */
+    private function buildWhere(array $filters, array &$params)
+    {
+        $sql = " WHERE 1=1";
         if (!empty($filters['search'])) {
             $sql .= " AND (a.full_name LIKE ? OR a.email LIKE ? OR a.organization_name LIKE ? OR a.title LIKE ?)";
             $s = '%' . $filters['search'] . '%';
@@ -149,6 +150,56 @@ class ApolloLead
         } elseif (($filters['status'] ?? '') === 'enriched') {
             $sql .= " AND a.is_enriched = 1";
         }
+
+        // Escopo: por padrão só os capturados de verdade.
+        $scope = $filters['scope'] ?? 'captured';
+        if ($scope === 'captured') {
+            $sql .= " AND " . self::CAPTURED_SQL;
+        } elseif ($scope === 'searched') {
+            $sql .= " AND NOT " . self::CAPTURED_SQL;
+        }
+
+        // Histórico de prospecção (via contato do CRM; sem contato = nunca prospectado).
+        $waOut = "EXISTS (SELECT 1 FROM whatsapp_messages m WHERE m.contact_id = a.contact_id AND m.from_me = 1)";
+        $mailOut = "EXISTS (SELECT 1 FROM email_messages e WHERE e.contact_id = a.contact_id AND e.direction = 'outbound' AND e.status = 'sent')";
+        $inSeq = "EXISTS (SELECT 1 FROM sequence_participants sp WHERE sp.contact_id = a.contact_id)";
+        switch ($filters['prospect'] ?? '') {
+            case 'never':
+                $sql .= " AND NOT {$waOut} AND NOT {$mailOut} AND NOT {$inSeq}";
+                break;
+            case 'whatsapp':
+                $sql .= " AND {$waOut}";
+                break;
+            case 'email':
+                $sql .= " AND {$mailOut}";
+                break;
+            case 'in_campaign':
+                $sql .= " AND {$inSeq}";
+                break;
+            case 'active_campaign':
+                $sql .= " AND EXISTS (SELECT 1 FROM sequence_participants sp WHERE sp.contact_id = a.contact_id AND sp.status IN ('active','paused'))";
+                break;
+            case 'replied':
+                $sql .= " AND (EXISTS (SELECT 1 FROM whatsapp_messages m WHERE m.contact_id = a.contact_id AND m.from_me = 0)"
+                      . " OR EXISTS (SELECT 1 FROM email_messages e WHERE e.contact_id = a.contact_id AND e.direction = 'inbound'))";
+                break;
+        }
+        return $sql;
+    }
+
+    /**
+     * Lista os leads (staging), com filtros.
+     */
+    public function getList($filters = [])
+    {
+        $params = [];
+        $sql = "SELECT a.*, u.name AS imported_by_name,
+                       owner.id AS owner_id, owner.name AS owner_name
+                FROM apollo_leads a
+                LEFT JOIN users u ON a.imported_by = u.id
+                LEFT JOIN whatsapp_contacts wc ON a.contact_id = wc.id
+                LEFT JOIN users owner ON wc.assigned_to = owner.id"
+                . $this->buildWhere($filters, $params);
 
         $sql .= " ORDER BY a.created_at DESC";
         $limit = min(200, max(1, intval($filters['limit'] ?? 50)));
@@ -160,21 +211,75 @@ class ApolloLead
 
     public function countList($filters = [])
     {
-        $sql = "SELECT COUNT(*) AS t FROM apollo_leads a WHERE 1=1";
         $params = [];
-        if (!empty($filters['search'])) {
-            $sql .= " AND (a.full_name LIKE ? OR a.email LIKE ? OR a.organization_name LIKE ? OR a.title LIKE ?)";
-            $s = '%' . $filters['search'] . '%';
-            array_push($params, $s, $s, $s, $s);
-        }
-        if (($filters['status'] ?? '') === 'imported') {
-            $sql .= " AND a.imported_at IS NOT NULL";
-        } elseif (($filters['status'] ?? '') === 'pending') {
-            $sql .= " AND a.imported_at IS NULL";
-        } elseif (($filters['status'] ?? '') === 'enriched') {
-            $sql .= " AND a.is_enriched = 1";
-        }
+        $sql = "SELECT COUNT(*) AS t FROM apollo_leads a" . $this->buildWhere($filters, $params);
         return (int)($this->db->fetch($sql, $params)['t'] ?? 0);
+    }
+
+    /** Totais por escopo, para o usuário entender de onde vem o número da lista. */
+    public function scopeCounts()
+    {
+        $r = $this->db->fetch(
+            "SELECT COUNT(*) AS total,
+                    SUM(CASE WHEN " . self::CAPTURED_SQL . " THEN 1 ELSE 0 END) AS captured
+             FROM apollo_leads a"
+        );
+        $total = (int)($r['total'] ?? 0);
+        $captured = (int)($r['captured'] ?? 0);
+        return ['total' => $total, 'captured' => $captured, 'searched' => $total - $captured];
+    }
+
+    /**
+     * Telefone "aguardando" que nunca chegou: depois de $minutes sem resposta do
+     * Apollo (webhook), marca como 'unavailable' para a tela deixar de mostrar
+     * "aguardando" para sempre. Se o webhook chegar depois, ele sobrescreve.
+     */
+    public function expireStalePhones($minutes = 30)
+    {
+        try {
+            $this->db->query(
+                "UPDATE apollo_leads SET phone_status = 'unavailable'
+                 WHERE phone_status = 'pending' AND (phone IS NULL OR phone = '')
+                   AND updated_at < (NOW() - INTERVAL " . (int)$minutes . " MINUTE)"
+            );
+        } catch (\Throwable $e) { /* silencioso */ }
+    }
+
+    /**
+     * Histórico de prospecção dos contatos do CRM: mensagens de WhatsApp/e-mail
+     * enviadas e respostas, e em quais sequências (campanhas) o lead está.
+     * @return array contact_id => [wa_sent, wa_replied, email_sent, email_replied, sequences[]]
+     */
+    public function prospectingInfo(array $contactIds)
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $contactIds))));
+        if (!$ids) return [];
+        $in = implode(',', array_fill(0, count($ids), '?'));
+        $info = [];
+        foreach ($ids as $id) {
+            $info[$id] = ['wa_sent' => 0, 'wa_replied' => 0, 'email_sent' => 0, 'email_replied' => 0, 'sequences' => []];
+        }
+        try {
+            $rows = $this->db->fetchAll("SELECT contact_id, SUM(from_me = 1) AS sent, SUM(from_me = 0) AS recv FROM whatsapp_messages WHERE contact_id IN ($in) GROUP BY contact_id", $ids);
+            foreach ($rows as $r) {
+                $info[(int)$r['contact_id']]['wa_sent'] = (int)$r['sent'];
+                $info[(int)$r['contact_id']]['wa_replied'] = (int)$r['recv'];
+            }
+        } catch (\Throwable $e) {}
+        try {
+            $rows = $this->db->fetchAll("SELECT contact_id, SUM(direction = 'outbound' AND status = 'sent') AS sent, SUM(direction = 'inbound') AS recv FROM email_messages WHERE contact_id IN ($in) GROUP BY contact_id", $ids);
+            foreach ($rows as $r) {
+                $info[(int)$r['contact_id']]['email_sent'] = (int)$r['sent'];
+                $info[(int)$r['contact_id']]['email_replied'] = (int)$r['recv'];
+            }
+        } catch (\Throwable $e) {}
+        try {
+            $rows = $this->db->fetchAll("SELECT sp.contact_id, s.name, sp.status FROM sequence_participants sp JOIN email_sequences s ON s.id = sp.sequence_id WHERE sp.contact_id IN ($in) ORDER BY sp.id DESC", $ids);
+            foreach ($rows as $r) {
+                $info[(int)$r['contact_id']]['sequences'][] = ['name' => $r['name'], 'status' => $r['status']];
+            }
+        } catch (\Throwable $e) {}
+        return $info;
     }
 
     /**

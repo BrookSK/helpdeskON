@@ -356,6 +356,8 @@ class ProspectingCampaignRules
                 return $mk($s['tone'], $icon, 'Execução: ' . $s['text'], $key);
             case 'enrolled':
                 return $mk('success', 'person-check', 'Lead captado' . ($who ? ': ' . $who : '') . ' (entrou na sequência)', 'enrolled|' . $at . '|' . $who);
+            case 'enroll_failed':
+                return $mk('warning', 'exclamation-triangle', 'Lead não entrou na sequência: ' . preg_replace('/\s*\(contact \d+\)$/u', '', $detail));
             case 'search_failed':
                 return $mk('danger', 'x-octagon', 'A busca no Apollo falhou: ' . preg_replace('/\s*\(página \d+\)$/u', '', $detail));
             case 'credit_limit':

@@ -35,6 +35,10 @@ function switchTab(tab) {
     // Campo de pesquisa por nome: só na aba Capturados
     const capSearchWrap = document.getElementById('captured-search-wrap');
     if (capSearchWrap) capSearchWrap.style.display = (tab === 'captured') ? '' : 'none';
+    const capFilters = document.getElementById('captured-filters');
+    if (capFilters) capFilters.style.display = (tab === 'captured') ? '' : 'none';
+    const capBreakdown = document.getElementById('captured-breakdown');
+    if (capBreakdown && tab !== 'captured') capBreakdown.textContent = '';
 
     selected.clear();
     updateBulkBar();
@@ -297,6 +301,7 @@ function renderPeople(people, pagination) {
         <th>E-mail</th>
         <th>Telefone</th>
         <th>Responsável</th>
+        ${currentTab === 'captured' ? '<th>Prospecção</th>' : ''}
         <th class="text-end">Ações</th>
     </tr>`;
     const body = document.getElementById('results-body');
@@ -332,6 +337,7 @@ function personRow(p) {
             : '<span class="badge bg-light text-dark border"><i class="bi bi-lock"></i> oculto</span>');
         if (p.phone) phone = escapeHtml(p.phone);
         else if (p.phone_status === 'pending' || p.phone_pending) phone = '<span class="badge bg-warning text-dark"><span class="spinner-border spinner-border-sm" style="width:.7rem;height:.7rem;"></span> aguardando</span>';
+        else if (p.phone_status === 'unavailable' || p.phone_status === 'received') phone = '<span class="badge bg-light text-dark border" title="O Apollo não retornou telefone para este contato">sem telefone</span>';
         else phone = '<span class="text-muted">—</span>';
     }
     const checkbox = p.imported
@@ -394,8 +400,27 @@ function personRow(p) {
         <td>${email}</td>
         <td>${phone}</td>
         <td class="small">${owner}</td>
+        ${currentTab === 'captured' ? '<td class="small">' + prospectingCell(p) + '</td>' : ''}
         <td class="text-end text-nowrap">${actions}</td>
     </tr>`;
+}
+
+// Coluna "Prospecção" (aba Capturados): o que já foi enviado ao lead e em qual campanha ele está.
+function prospectingCell(p) {
+    const x = p.prospecting;
+    const never = '<span class="badge bg-light text-dark border">Nunca prospectado</span>';
+    if (!p.imported || !x) return never;
+    const tags = [];
+    if (x.wa_sent) tags.push(`<span class="badge bg-success" title="Mensagens de WhatsApp enviadas"><i class="bi bi-whatsapp"></i> ${x.wa_sent}</span>`);
+    if (x.email_sent) tags.push(`<span class="badge bg-primary" title="E-mails enviados"><i class="bi bi-envelope"></i> ${x.email_sent}</span>`);
+    if (x.wa_replied || x.email_replied) tags.push('<span class="badge bg-info text-dark" title="O lead já respondeu"><i class="bi bi-reply"></i> respondeu</span>');
+    (x.sequences || []).slice(0, 2).forEach(s => {
+        const on = (s.status === 'active' || s.status === 'paused');
+        tags.push(`<span class="badge ${on ? 'bg-warning text-dark' : 'bg-secondary'}" title="Sequência (${escapeAttr(s.status)})"><i class="bi bi-diagram-3"></i> ${escapeHtml(s.name)}</span>`);
+    });
+    if ((x.sequences || []).length > 2) tags.push(`<span class="text-muted">+${x.sequences.length - 2}</span>`);
+    if (!tags.length) return never;
+    return '<div class="d-flex flex-wrap gap-1">' + tags.join('') + '</div>';
 }
 
 // ===== Render: Empresas =====
@@ -752,6 +777,9 @@ function loadCaptured(page) {
     const params = { page: currentPage };
     const term = (document.getElementById('captured-search') || {}).value || '';
     if (term.trim() !== '') params.search = term.trim();
+    params.scope = (document.getElementById('captured-scope') || {}).value || 'captured';
+    const prospect = (document.getElementById('captured-prospect') || {}).value || '';
+    if (prospect) params.prospect = prospect;
     const qs = new URLSearchParams(params).toString();
     fetch(BASE + 'crm/apolloLeads?' + qs, { headers: {'X-Requested-With':'XMLHttpRequest'} })
         .then(r => r.json())
@@ -759,6 +787,11 @@ function loadCaptured(page) {
             showLoading(false);
             if (d.error) { alert(d.error); return; }
             renderPeople(d.leads || [], { page: d.page, total_pages: d.total_pages, total_entries: d.total });
+            const bd = document.getElementById('captured-breakdown');
+            if (bd && d.counts) {
+                const n = v => Number(v || 0).toLocaleString('pt-BR');
+                bd.textContent = '· Capturados: ' + n(d.counts.captured) + ' · Só pesquisados: ' + n(d.counts.searched) + ' · Total guardado da busca: ' + n(d.counts.total);
+            }
         })
         .catch(() => { showLoading(false); alert('Erro ao carregar capturados.'); });
 }

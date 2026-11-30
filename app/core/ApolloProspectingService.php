@@ -504,7 +504,15 @@ class ApolloProspectingService
             // que os envios (inclusive WhatsApp) respeitem o que foi configurado
             // na campanha — e não o horário default da sequência.
             $this->syncSequenceWindow($targetSeq, $camp);
-            (new SequenceEngine())->enroll($targetSeq, $contactId, $camp['created_by'] ?: null, $manual);
+            $enr = (new SequenceEngine())->enroll($targetSeq, $contactId, $camp['created_by'] ?: null, $manual);
+            // Só conta como "captado" quem REALMENTE entrou na sequência. Antes o
+            // resultado do enroll() era ignorado e todo lead era contado, mesmo
+            // quando a sequência recusava (sem telefone, já na sequência, sem
+            // interesse...) — o contador da campanha ficava muito acima da sequência.
+            if (empty($enr['success'])) {
+                $this->logCampaign($camp['id'], 'enroll_failed', ($enr['error'] ?? 'não entrou na sequência') . ' (contact ' . $contactId . ')');
+                return 'skipped';
+            }
             $this->logEnrolled($camp['id'], $contactId, $routeLabel);
         }
 
@@ -656,8 +664,12 @@ class ApolloProspectingService
         $targetSeq = (int)($camp['sequence_id'] ?? 0);
         if (!$targetSeq) return;
         try {
-            (new SequenceEngine())->enroll($targetSeq, (int)$contactId, $camp['created_by'] ?: null, true);
-            $this->logEnrolled($camp['id'], (int)$contactId, 'Manual → sequência (reinício)');
+            $enr = (new SequenceEngine())->enroll($targetSeq, (int)$contactId, $camp['created_by'] ?: null, true);
+            if (!empty($enr['success'])) {
+                $this->logEnrolled($camp['id'], (int)$contactId, 'Manual → sequência (reinício)');
+            } else {
+                $this->logCampaign($camp['id'], 'enroll_failed', ($enr['error'] ?? 'não entrou na sequência') . ' (contact ' . $contactId . ')');
+            }
         } catch (\Throwable $e) { /* silencioso */ }
     }
 
