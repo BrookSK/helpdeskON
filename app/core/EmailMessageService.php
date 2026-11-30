@@ -147,6 +147,11 @@ class EmailMessageService
         if ($contact && !empty($contact['unsubscribed'])) {
             return ['success' => false, 'error' => 'Lead descadastrado (unsubscribe). Envio bloqueado.'];
         }
+        // "Sem interesse" (etiqueta/coluna): bloqueia todo envio automático. Só o
+        // e-mail 1:1 manual do operador (origin=manual) segue permitido.
+        if ($origin !== 'manual' && WhatsappContact::isNoInterest($contactId)) {
+            return ['success' => false, 'error' => 'Lead sem interesse. Envio automático bloqueado.'];
+        }
         if ($contact && !empty($contact['email_bounced'])) {
             return ['success' => false, 'error' => 'E-mail deste lead retornou bounce definitivo. Envio bloqueado.'];
         }

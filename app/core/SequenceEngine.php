@@ -131,6 +131,10 @@ class SequenceEngine
         if (!$contact) return ['success' => false, 'error' => 'Lead não encontrado.'];
         // Disparo MANUAL (forceRestart) ignora o opt-out: o operador está reinscrevendo
         // deliberadamente (ex.: para testar o fluxo). Reativa o contato.
+        // "Sem interesse" (etiqueta/coluna) nunca é reinscrito — nem no disparo manual.
+        if (WhatsappContact::isNoInterest($contactId) && ($this->hasNoInterestLabel($contactId) || $this->hasNoInterestColumn($contactId))) {
+            return ['success' => false, 'error' => 'Lead marcado como sem interesse.'];
+        }
         if (!empty($contact['unsubscribed'])) {
             if (!$forceRestart) return ['success' => false, 'error' => 'Lead descadastrado.'];
             $this->db->update('whatsapp_contacts', ['unsubscribed' => 0], 'id = ?', [$contactId]);
@@ -139,7 +143,7 @@ class SequenceEngine
         // Defesa em profundidade: no disparo AUTOMÁTICO, quem tem a etiqueta
         // "sem interesse" (mesmo sem o flag unsubscribed) não é inscrito. O
         // operador pode forçar manualmente (forceRestart).
-        if (!$forceRestart && $this->hasNoInterestLabel($contactId)) {
+        if (!$forceRestart && WhatsappContact::isNoInterest($contactId)) {
             return ['success' => false, 'error' => 'Lead marcado como sem interesse.'];
         }
 
@@ -674,7 +678,8 @@ class SequenceEngine
 
         // Modo teste: remove bloqueios de descadastro/bounce do contato para não
         // interromper o teste logo no início (dado real de opt-out é preservado em produção).
-        $this->db->update('whatsapp_contacts', ['unsubscribed' => 0, 'email_bounced' => 0], 'id = ?', [$p['contact_id']]);
+        // Opt-out/"sem interesse" NÃO é removido: lead bloqueado não recebe nem em teste.
+        $this->db->update('whatsapp_contacts', ['email_bounced' => 0], 'id = ?', [$p['contact_id']]);
 
         $steps = [];
         $sentByAccount = [];
@@ -834,8 +839,9 @@ class SequenceEngine
 
         // Revalida: lead respondeu/descadastrou/bounce? interrompe
         $contact = $this->db->fetch("SELECT unsubscribed, email_bounced FROM whatsapp_contacts WHERE id = ?", [$participant['contact_id']]);
-        if ($contact && (!empty($contact['unsubscribed']) || !empty($contact['email_bounced']))) {
-            $this->finish($participant, !empty($contact['unsubscribed']) ? 'unsubscribed' : 'bounce');
+        $noInterest = WhatsappContact::isNoInterest($participant['contact_id']);
+        if ($contact && (!empty($contact['unsubscribed']) || !empty($contact['email_bounced']) || $noInterest)) {
+            $this->finish($participant, (!empty($contact['unsubscribed']) || $noInterest) ? 'unsubscribed' : 'bounce');
             return 'skipped';
         }
 
@@ -2116,6 +2122,11 @@ class SequenceEngine
      */
     private function sendWhatsappRaw($contactId, $contact, $text)
     {
+        // Último portão: lead "sem interesse" nunca recebe WhatsApp automático.
+        if (WhatsappContact::isNoInterest($contactId)) {
+            Logger::warning('SequenceEngine whatsapp bloqueado: sem interesse', ['contact' => $contactId]);
+            return 'Lead sem interesse — envio bloqueado.';
+        }
         // Garante que qualquer e-mail agrupado pendente do participante saia antes
         // (mantém a ordem cronológica entre canais). Descobre o participante ativo.
         $seqInstanceId = null;
@@ -2432,6 +2443,20 @@ class SequenceEngine
             );
             return (bool) $r;
         } catch (\Throwable $e) { return false; }
+    }
+
+    /** Contato tem card na coluna "Sem Interesse"/"Não interessado"? */
+    private function hasNoInterestColumn($contactId)
+    {
+        if (!$contactId) return false;
+        try {
+            return (bool) $this->db->fetch(
+                "SELECT 1 FROM crm_cards cc JOIN crm_columns col ON col.id = cc.column_id
+                 WHERE cc.contact_id = ?
+                   AND LOWER(TRIM(col.name)) IN ('sem interesse','não interessado','nao interessado','não interessados','nao interessados') LIMIT 1",
+                [$contactId]
+            );
+        } catch (Throwable $e) { return false; }
     }
 
     private function moveCard($contactId, $columnId)

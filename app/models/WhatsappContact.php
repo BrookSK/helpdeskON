@@ -533,8 +533,48 @@ class WhatsappContact
         );
     }
 
+    /**
+     * Fonte ÚNICA da regra "sem interesse": o contato NÃO pode receber nenhuma
+     * mensagem automática (WhatsApp/e-mail/prospecção) se tiver unsubscribed=1,
+     * a etiqueta "sem interesse" OU card na coluna "Sem Interesse"/"Não interessado".
+     * Chamada no momento do envio (último portão), então vale mesmo para quem
+     * já estava no meio de uma sequência.
+     */
+    public static function isNoInterest($contactId): bool
+    {
+        if (!$contactId) return false;
+        $db = Database::getInstance();
+        try {
+            $c = $db->fetch("SELECT unsubscribed FROM whatsapp_contacts WHERE id = ? LIMIT 1", [$contactId]);
+            if ($c && !empty($c['unsubscribed'])) return true;
+            $r = $db->fetch(
+                "SELECT 1 FROM whatsapp_contact_labels ccl
+                 JOIN whatsapp_labels l ON l.id = ccl.label_id
+                 WHERE ccl.contact_id = ? AND LOWER(TRIM(l.name)) IN ('sem interesse','sem interese') LIMIT 1",
+                [$contactId]
+            );
+            if ($r) return true;
+            $r = $db->fetch(
+                "SELECT 1 FROM crm_cards cc
+                 JOIN crm_columns col ON col.id = cc.column_id
+                 WHERE cc.contact_id = ?
+                   AND LOWER(TRIM(col.name)) IN ('sem interesse','não interessado','nao interessado','não interessados','nao interessados') LIMIT 1",
+                [$contactId]
+            );
+            return (bool) $r;
+        } catch (Throwable $e) { return false; }
+    }
+
     public function addLabel($contactId, $labelId)
     {
+        // Etiqueta "sem interesse" (por qualquer tela/fluxo): bloqueia envios
+        // futuros do contato e dos duplicados.
+        try {
+            $lbl = $this->db->fetch("SELECT name FROM whatsapp_labels WHERE id = ?", [$labelId]);
+            if ($lbl && in_array(mb_strtolower(trim($lbl['name'])), ['sem interesse', 'sem interese'], true)) {
+                $this->unsubscribeWithSiblings($contactId, 'Sem interesse (etiqueta)');
+            }
+        } catch (Throwable $e) { /* não impede a etiqueta */ }
         // Ignora duplicatas (UNIQUE KEY)
         try {
             $this->db->insert('whatsapp_contact_labels', [

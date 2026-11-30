@@ -496,6 +496,7 @@ class ApolloProspectingService
     private function contactOptedOut($contactId)
     {
         if (!$contactId) return false;
+        if (WhatsappContact::isNoInterest($contactId)) return true;
         $c = $this->db->fetch("SELECT unsubscribed FROM whatsapp_contacts WHERE id = ? LIMIT 1", [$contactId]);
         if ($c && !empty($c['unsubscribed'])) return true;
         try {
