@@ -731,7 +731,10 @@ class WhatsappController extends Controller
 
         if (is_array($result) && isset($result['error']) && $result['error']) {
             $this->setAckStatusSafe($messageId, 'failed');
-            $this->json(['error' => 'A mídia não pôde ser entregue: ' . ($result['message'] ?? 'erro na API')], 500);
+            $detail = $result['message'] ?? 'erro na API';
+            if (is_array($detail)) $detail = json_encode($detail, JSON_UNESCAPED_UNICODE);
+            if (!empty($result['response'])) $detail .= ' | ' . mb_substr(json_encode($result['response'], JSON_UNESCAPED_UNICODE), 0, 400);
+            $this->json(['error' => 'A mídia não pôde ser entregue: ' . $detail], 500);
         }
 
         $sentMsgId = (is_array($result) && !empty($result['key']['id'])) ? $result['key']['id'] : $tempMsgId;
@@ -1105,7 +1108,7 @@ class WhatsappController extends Controller
 
             if ($mediaType === 'audio') {
                 $base64 = base64_encode(file_get_contents(PUBLIC_PATH . '/' . $filePath));
-                $result = $api->sendAudio($contact['remote_jid'], "data:{$mime};base64,{$base64}");
+                $result = $api->sendAudio($contact['remote_jid'], $base64, $publicUrl);
             } else {
                 $result = $api->sendMedia($contact['remote_jid'], $mediaType, $publicUrl, $caption, $file['name'], $captionMentions);
                 if (is_array($result) && isset($result['error']) && $result['error']) {

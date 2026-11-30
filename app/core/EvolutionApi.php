@@ -191,13 +191,29 @@ class EvolutionApi
     /**
      * Enviar áudio (PTT - push to talk)
      */
-    public function sendAudio($number, $audioBase64)
+    public function sendAudio($number, $audioBase64, $audioUrl = null)
     {
-        return $this->request('POST', "/message/sendWhatsAppAudio/{$this->instanceName}", [
-            'number' => $this->normalizeNumber($number),
-            'audio' => $audioBase64,
-            'encoding' => true, // converte webm/mp3 -> ogg/opus (nota de voz)
-        ]);
+        $endpoint = "/message/sendWhatsAppAudio/{$this->instanceName}";
+        $num = $this->normalizeNumber($number);
+        // A Evolution espera base64 PURO (sem o prefixo "data:...;base64,"): com o
+        // prefixo ela trata como URL e devolve 400.
+        $raw = preg_replace('#^data:[^,]*,#', '', (string) $audioBase64);
+
+        // Tentativas em ordem; cada uma só roda se a anterior falhar.
+        $attempts = [
+            ['number' => $num, 'audio' => $raw, 'encoding' => true],
+            ['number' => $num, 'audio' => $raw],
+        ];
+        if ($audioUrl) {
+            $attempts[] = ['number' => $num, 'audio' => $audioUrl, 'encoding' => true];
+            $attempts[] = ['number' => $num, 'audio' => $audioUrl];
+        }
+        $result = null;
+        foreach ($attempts as $payload) {
+            $result = $this->request('POST', $endpoint, $payload);
+            if (!(is_array($result) && !empty($result['error']))) return $result;
+        }
+        return $result;
     }
 
     /**
