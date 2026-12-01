@@ -18,6 +18,21 @@
         </div>
     </div>
 
+    <!-- Busca e filtro por tag -->
+    <div class="d-flex gap-2 align-items-center mb-2 flex-wrap" id="board-filters">
+        <div class="input-group input-group-sm" style="max-width:340px;">
+            <span class="input-group-text"><i class="bi bi-search"></i></span>
+            <input type="search" id="board-search" class="form-control" placeholder="Buscar por nome, telefone, e-mail ou empresa" oninput="filterBoardCards()">
+        </div>
+        <select id="board-label-filter" class="form-select form-select-sm" style="max-width:220px;" onchange="filterBoardCards()">
+            <option value="">Todas as tags</option>
+            <?php foreach (($labels ?? []) as $l): ?>
+            <option value="<?= (int) $l['id'] ?>"><?= escape($l['name']) ?></option>
+            <?php endforeach; ?>
+        </select>
+        <small class="text-muted" id="board-filter-count"></small>
+    </div>
+
     <!-- Kanban Board -->
     <div class="crm-kanban-scroll">
         <div class="d-flex gap-3" id="kanban-board" style="min-width:max-content;">
@@ -33,6 +48,8 @@
                         <button class="btn btn-sm p-0 text-muted" data-bs-toggle="dropdown"><i class="bi bi-three-dots"></i></button>
                         <ul class="dropdown-menu dropdown-menu-end" style="font-size:0.8rem;">
                             <li><a class="dropdown-item" href="#" onclick="renameColumn(<?= $col['id'] ?>,'<?= escape($col['name']) ?>')">Renomear</a></li>
+                            <li><a class="dropdown-item" href="#" onclick="moveColumn(event,<?= $col['id'] ?>,-1)"><i class="bi bi-arrow-left"></i> Mover para a esquerda</a></li>
+                            <li><a class="dropdown-item" href="#" onclick="moveColumn(event,<?= $col['id'] ?>,1)"><i class="bi bi-arrow-right"></i> Mover para a direita</a></li>
                             <li><a class="dropdown-item text-danger" href="#" onclick="deleteColumn(<?= $col['id'] ?>)">Excluir</a></li>
                         </ul>
                     </div>
@@ -52,7 +69,12 @@
                     $roleLine = implode(' · ', array_filter([$prof['job_title'], $prof['company']]));
                     $originBadge = LeadOriginRules::originBadge($card['origin'] ?? null, $card['origin_detail'] ?? null);
                     ?>
-                    <div class="crm-card outcome-<?= $outcome ?>" data-card-id="<?= $card['id'] ?>" onclick="openCardDetail(<?= $card['id'] ?>)">
+                    <?php
+                    $cardLabelIds = $contactLabels[(int) ($card['contact_id'] ?? 0)] ?? [];
+                    if (!empty($card['label_id'])) $cardLabelIds[] = (int) $card['label_id'];
+                    $searchText = mb_strtolower(implode(' ', array_filter([$displayName, $card['title'] ?? '', $card['phone'] ?? '', $card['contact_phone'] ?? '', $prof['email'] ?? '', $roleLine])));
+                    ?>
+                    <div class="crm-card outcome-<?= $outcome ?>" data-card-id="<?= $card['id'] ?>" data-search="<?= escape($searchText) ?>" data-labels="<?= escape(implode(',', array_unique($cardLabelIds))) ?>" onclick="openCardDetail(<?= $card['id'] ?>)">
                         <div class="crm-card-title">
                             <?php if ($tempColor): ?>
                             <span class="d-inline-block rounded-circle me-1 crm-temp-dot" style="width:8px;height:8px;background:<?= $tempColor ?>;" title="<?= escape(LeadTemperatureRules::explain($card['lead_temperature'], $card['engagement_score'] !== null ? (int) $card['engagement_score'] : null)) ?>"></span>
@@ -271,6 +293,7 @@
                 <ul class="nav nav-tabs mb-3" role="tablist">
                     <li class="nav-item"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#tab-card-details" type="button"><i class="bi bi-card-text"></i> Detalhes</button></li>
                     <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-card-briefing" type="button"><i class="bi bi-clipboard-data"></i> Briefing Comercial</button></li>
+                    <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-card-engagement" type="button"><i class="bi bi-diagram-3"></i> Sequência e tags</button></li>
                     <li class="nav-item"><button class="nav-link" id="tab-card-emails-btn" data-bs-toggle="tab" data-bs-target="#tab-card-emails" type="button"><i class="bi bi-envelope"></i> E-mails <span class="badge rounded-pill bg-secondary" id="card-emails-count" style="display:none;"></span></button></li>
                 </ul>
                 <div class="tab-content">
@@ -361,6 +384,10 @@
                     </div>
                 </div>
                 </div><!-- /tab-card-details -->
+
+                <div class="tab-pane fade" id="tab-card-engagement">
+                    <div id="card-engagement"></div>
+                </div>
 
                 <div class="tab-pane fade" id="tab-card-briefing">
                     <div id="card-briefing-content">
@@ -593,6 +620,33 @@ function callFromCardDetail(btn) {
     callFromCard(parseInt(contactId), document.getElementById('card-title').value, document.getElementById('card-phone').value, btn);
 }
 
+function filterBoardCards() {
+    const q = (document.getElementById('board-search').value || '').trim().toLowerCase();
+    const label = document.getElementById('board-label-filter').value;
+    let shown = 0, total = 0;
+    document.querySelectorAll('.crm-card[data-card-id]').forEach(el => {
+        total++;
+        const okText = !q || (el.dataset.search || '').includes(q);
+        const okLabel = !label || (el.dataset.labels || '').split(',').includes(label);
+        const ok = okText && okLabel;
+        el.style.display = ok ? '' : 'none';
+        if (ok) shown++;
+    });
+    document.getElementById('board-filter-count').textContent = (q || label) ? (shown + ' de ' + total + ' cards') : '';
+}
+
+function moveColumn(ev, columnId, dir) {
+    ev.preventDefault();
+    const ids = Array.from(document.querySelectorAll('#kanban-board > .crm-column')).map(c => parseInt(c.dataset.columnId));
+    const i = ids.indexOf(columnId), j = i + dir;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    const fd = new FormData();
+    ids.forEach(id => fd.append('column_ids[]', id));
+    fetch(BASE + 'crm/reorderColumns/<?= (int) $board['id'] ?>', { method: 'POST', body: fd, headers: {'X-Requested-With': 'XMLHttpRequest'} })
+        .then(r => r.json()).then(d => { if (d.error) alert(d.error); else location.reload(); });
+}
+
 function openCardDetail(cardId) {
     event.stopPropagation();
     currentCardId = cardId;
@@ -662,6 +716,7 @@ function openCardDetail(cardId) {
         renderBriefing(data.briefing);
         renderLeadProfile(data.profile || {}, data.origin || null);
         prepareCardEmails(cardId, data.email_summary || null);
+        loadLeadEngagement('card-engagement', card.contact_id || null);
 
         new bootstrap.Modal(document.getElementById('cardDetailModal')).show();
     });
@@ -1109,4 +1164,5 @@ function formatTime(datetime) {
 
 <?php if (in_array($user['role'] ?? '', ['super_admin', 'comercial'], true)) { $importDefaultBoardId = (int) $board['id']; require APP_PATH . '/views/crm/_import_sheet_modal.php'; } ?>
 
+<?php require APP_PATH . '/views/crm/_lead_engagement.php'; ?>
 <?php require APP_PATH . '/views/layouts/footer.php'; ?>

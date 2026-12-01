@@ -22,6 +22,17 @@ final class EmailSenderRules
      * @param string   $brandDomain   domínio da marca
      * @return int|null id da conta escolhida
      */
+    public static function pickAccountIdStrict(?int $requestedId, ?int $defaultId, array $activeAccounts, string $brandDomain): ?int
+    {
+        if ($requestedId) {
+            foreach ($activeAccounts as $a) {
+                if ((int) $a['id'] === $requestedId) return $requestedId;
+            }
+            return null; // conta da sequência inativa/removida: nunca envia como outra pessoa
+        }
+        return self::pickAccountId(null, $defaultId, $activeAccounts, $brandDomain);
+    }
+
     public static function pickAccountId(?int $requestedId, ?int $defaultId, array $activeAccounts, string $brandDomain): ?int
     {
         $ids = [];

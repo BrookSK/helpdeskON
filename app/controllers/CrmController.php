@@ -125,6 +125,17 @@ class CrmController extends Controller
 
         // Etiquetas disponíveis para vincular a colunas/cards
         $labels = $db->fetchAll("SELECT * FROM whatsapp_labels ORDER BY name ASC");
+        // Etiquetas de cada lead do board (filtro por tag na barra de busca)
+        $contactLabels = [];
+        $contactIds = [];
+        foreach ($columns as $c) foreach ($c['cards'] as $cd) if (!empty($cd['contact_id'])) $contactIds[] = (int) $cd['contact_id'];
+        $contactIds = array_values(array_unique($contactIds));
+        if ($contactIds) {
+            $ph = implode(',', array_fill(0, count($contactIds), '?'));
+            foreach ($db->fetchAll("SELECT contact_id, label_id FROM whatsapp_contact_labels WHERE contact_id IN ($ph)", $contactIds) ?: [] as $r) {
+                $contactLabels[(int) $r['contact_id']][] = (int) $r['label_id'];
+            }
+        }
 
         $this->view('crm/board', [
             'user' => $user,
@@ -132,6 +143,7 @@ class CrmController extends Controller
             'columns' => $columns,
             'teamMembers' => $teamMembers,
             'labels' => $labels,
+            'contactLabels' => $contactLabels,
         ]);
     }
 
@@ -703,6 +715,137 @@ class CrmController extends Controller
         $user = $this->currentUser();
         $r = (new SequenceEngine())->enroll($sequenceId, $contactId, $user['id']);
         if (empty($r['success'])) $this->json(['error' => $r['error'] ?? 'Falha ao inscrever.'], 400);
+        $this->json(['success' => true]);
+    }
+
+    /** Comercial só mexe nos próprios leads (mesma regra do leadDetail). */
+    private function guardLeadAccess($contactId)
+    {
+        $contact = (new WhatsappContact())->findById($contactId);
+        if (!$contact) $this->json(['error' => 'Lead não encontrado'], 404);
+        $user = $this->currentUser();
+        if ($user['role'] === 'comercial' && !empty($contact['assigned_to']) && (int) $contact['assigned_to'] !== (int) $user['id']) {
+            $this->json(['error' => 'Sem permissão'], 403);
+        }
+        return $contact;
+    }
+
+    /**
+     * API: tudo que o card precisa para centralizar a prospecção do lead:
+     * sequências (atuais e passadas), sequências disponíveis e etiquetas.
+     * GET crm/leadEngagement/{contactId}
+     */
+    public function leadEngagement($contactId = null)
+    {
+        $this->requireRole(['super_admin', 'comercial', 'attendant', 'whatsapp_agent']);
+        $contactId = (int) $contactId;
+        if (!$contactId) $this->json(['error' => 'ID obrigatório'], 400);
+        $this->guardLeadAccess($contactId);
+        $db = Database::getInstance();
+        $participations = $db->fetchAll(
+            "SELECT sp.sequence_id, sp.status, sp.stop_reason, sp.started_at, sp.finished_at, s.name, s.channel_type
+             FROM sequence_participants sp JOIN email_sequences s ON s.id = sp.sequence_id
+             WHERE sp.contact_id = ? ORDER BY FIELD(sp.status,'active','paused') DESC, sp.id DESC",
+            [$contactId]
+        ) ?: [];
+        $sequences = $db->fetchAll("SELECT id, name, channel_type FROM email_sequences WHERE is_active = 1 ORDER BY name ASC") ?: [];
+        $wa = $db->fetch("SELECT COUNT(*) t FROM whatsapp_messages WHERE contact_id = ? AND from_me = 1", [$contactId]);
+        $waIn = $db->fetch("SELECT COUNT(*) t FROM whatsapp_messages WHERE contact_id = ? AND from_me = 0", [$contactId]);
+        $em = $db->fetch("SELECT COUNT(*) t FROM email_messages WHERE contact_id = ? AND direction = 'outbound' AND status = 'sent'", [$contactId]);
+        $emIn = $db->fetch("SELECT COUNT(*) t FROM email_messages WHERE contact_id = ? AND direction = 'inbound'", [$contactId]);
+        $this->json([
+            'participations' => $participations,
+            'sequences' => $sequences,
+            'labels' => (new WhatsappContact())->getLabels($contactId),
+            'all_labels' => $db->fetchAll("SELECT id, name, color FROM whatsapp_labels ORDER BY name ASC") ?: [],
+            'stats' => [
+                'whatsapp_sent' => (int) ($wa['t'] ?? 0), 'whatsapp_received' => (int) ($waIn['t'] ?? 0),
+                'email_sent' => (int) ($em['t'] ?? 0), 'email_received' => (int) ($emIn['t'] ?? 0),
+            ],
+        ]);
+    }
+
+    /**
+     * API: troca a sequência do lead (encerra as do mesmo canal e inscreve na nova).
+     * POST crm/moveLeadSequence/{contactId}  body: sequence_id
+     */
+    public function moveLeadSequence($contactId = null)
+    {
+        $this->requireRole(['super_admin', 'comercial']);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$contactId) $this->json(['error' => 'Requisição inválida'], 400);
+        $this->guardLeadAccess((int) $contactId);
+        $sequenceId = intval($_POST['sequence_id'] ?? 0);
+        if (!$sequenceId) $this->json(['error' => 'Selecione a sequência.'], 400);
+        $r = (new SequenceEngine())->moveToSequence((int) $contactId, $sequenceId, $this->currentUser()['id']);
+        if (empty($r['success'])) $this->json(['error' => $r['error'] ?? 'Falha ao trocar a sequência.'], 400);
+        $this->json(['success' => true]);
+    }
+
+    /**
+     * API: tira o lead de uma sequência (para de receber os próximos passos).
+     * POST crm/removeLeadSequence/{contactId}  body: sequence_id
+     */
+    public function removeLeadSequence($contactId = null)
+    {
+        $this->requireRole(['super_admin', 'comercial']);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$contactId) $this->json(['error' => 'Requisição inválida'], 400);
+        $this->guardLeadAccess((int) $contactId);
+        $sequenceId = intval($_POST['sequence_id'] ?? 0);
+        if (!$sequenceId) $this->json(['error' => 'Sequência obrigatória.'], 400);
+        (new SequenceEngine())->removeFromSequence((int) $contactId, $sequenceId, 'removed');
+        (new LeadTimelineService())->add((int) $contactId, 'note', 'Removido manualmente da sequência #' . $sequenceId, ['sequence_id' => $sequenceId], $this->currentUser()['id']);
+        $this->json(['success' => true]);
+    }
+
+    /**
+     * API: coloca leads capturados do Apollo (já no CRM) numa sequência.
+     * POST crm/enrollCapturedLeads  body: sequence_id, apollo_ids[]
+     * Não força reinício: respeita "sem interesse", canal e o bloqueio de
+     * duas sequências do mesmo canal ao mesmo tempo. Devolve o motivo de cada recusa.
+     */
+    public function enrollCapturedLeads()
+    {
+        $this->requireRole(['super_admin', 'comercial']);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $sequenceId = intval($_POST['sequence_id'] ?? 0);
+        $ids = array_values(array_unique(array_filter(array_map('intval', (array) ($_POST['apollo_ids'] ?? [])))));
+        if (!$sequenceId || !$ids) $this->json(['error' => 'Selecione os leads e a sequência.'], 400);
+        if (count($ids) > 500) $this->json(['error' => 'Selecione no máximo 500 leads por vez.'], 400);
+        $user = $this->currentUser();
+        $isAdmin = $user['role'] === 'super_admin';
+        $db = Database::getInstance();
+        $ph = implode(',', array_fill(0, count($ids), '?'));
+        $rows = $db->fetchAll(
+            "SELECT al.id, al.full_name, al.contact_id, wc.assigned_to
+             FROM apollo_leads al LEFT JOIN whatsapp_contacts wc ON wc.id = al.contact_id
+             WHERE al.id IN ($ph)", $ids
+        ) ?: [];
+        $engine = new SequenceEngine();
+        $enrolled = 0; $notInCrm = 0; $failures = [];
+        foreach ($rows as $r) {
+            if (empty($r['contact_id'])) { $notInCrm++; continue; }
+            if (!$isAdmin && !empty($r['assigned_to']) && (int) $r['assigned_to'] !== (int) $user['id']) {
+                $failures[] = ['name' => $r['full_name'], 'error' => 'Lead de outro responsável.'];
+                continue;
+            }
+            $res = $engine->enroll($sequenceId, (int) $r['contact_id'], $user['id']);
+            if (!empty($res['success'])) $enrolled++;
+            else $failures[] = ['name' => $r['full_name'], 'error' => $res['error'] ?? 'não entrou'];
+        }
+        $this->json(['success' => true, 'enrolled' => $enrolled, 'not_in_crm' => $notInCrm, 'failures' => array_slice($failures, 0, 30)]);
+    }
+
+    /**
+     * API: reordena as colunas do board (setas ← → no menu da coluna).
+     * POST crm/reorderColumns/{boardId}  body: column_ids[]
+     */
+    public function reorderColumns($boardId = null)
+    {
+        $this->requireRole(['super_admin', 'attendant', 'whatsapp_agent', 'comercial']);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$boardId) $this->json(['error' => 'Requisição inválida'], 400);
+        $ids = array_values(array_filter(array_map('intval', (array) ($_POST['column_ids'] ?? []))));
+        if (!$ids) $this->json(['error' => 'Nenhuma coluna.'], 400);
+        $this->boardModel->reorderColumns((int) $boardId, $ids);
         $this->json(['success' => true]);
     }
 
@@ -1994,8 +2137,16 @@ class CrmController extends Controller
         try {
             $campaigns = $db->fetchAll(
                 "SELECT c.*, s.name AS sequence_name, b.name AS board_name, col.name AS column_name, u.name AS assigned_name,
-                        (SELECT COUNT(*) FROM apollo_prospecting_log l WHERE l.campaign_id = c.id AND l.action='enrolled' AND DATE(l.created_at)=CURDATE()) AS captured_today,
-                        (SELECT COUNT(*) FROM apollo_prospecting_log l WHERE l.campaign_id = c.id AND l.action='enrolled') AS captured_total
+                        -- Números reais: leads DISTINTOS registrados pela campanha que estão
+                        -- de fato na sequência dela (sem contar reinscrição nem recusa).
+                        (SELECT COUNT(DISTINCT l.contact_id) FROM apollo_prospecting_log l
+                          WHERE l.campaign_id = c.id AND l.action='enrolled' AND DATE(l.created_at)=CURDATE()
+                            AND EXISTS (SELECT 1 FROM sequence_participants sp WHERE sp.contact_id = l.contact_id)) AS captured_today,
+                        (SELECT COUNT(DISTINCT l.contact_id) FROM apollo_prospecting_log l
+                          WHERE l.campaign_id = c.id AND l.action='enrolled'
+                            AND EXISTS (SELECT 1 FROM sequence_participants sp WHERE sp.contact_id = l.contact_id)) AS captured_total,
+                        (SELECT COUNT(*) FROM sequence_participants sp WHERE sp.sequence_id = c.sequence_id) AS seq_total,
+                        (SELECT COUNT(*) FROM sequence_participants sp WHERE sp.sequence_id = c.sequence_id AND sp.status IN ('active','paused')) AS seq_active
                  FROM apollo_campaigns c
                  LEFT JOIN email_sequences s ON c.sequence_id = s.id
                  LEFT JOIN crm_boards b ON c.board_id = b.id

@@ -242,6 +242,14 @@
                         <button class="btn btn-sm btn-success" onclick="importSelected()">
                             <i class="bi bi-download"></i> Enviar p/ CRM (<span id="sel-count">0</span>)
                         </button>
+                        <div class="input-group input-group-sm" style="width:auto;">
+                            <select class="form-select form-select-sm" id="bulk-sequence" onfocus="loadCapSequences()" title="Sequência">
+                                <option value="">Sequência...</option>
+                            </select>
+                            <button class="btn btn-sm btn-primary" onclick="enrollSelected(this)" title="Colocar os selecionados (já no CRM) na sequência">
+                                <i class="bi bi-diagram-3"></i> Colocar em sequência
+                            </button>
+                        </div>
                     </div>
                 </div>
                 <div class="card-body p-0">
@@ -349,4 +357,5 @@
 
 <?php require APP_PATH . '/views/crm/_capture_script.php'; ?>
 <?php require APP_PATH . '/views/crm/_import_sheet_modal.php'; ?>
+<?php require APP_PATH . '/views/crm/_lead_modal.php'; ?>
 <?php require APP_PATH . '/views/layouts/footer.php'; ?>

@@ -34,6 +34,13 @@ class EmailSenderRulesTest extends TestCase
         $this->assertNull(EmailSenderRules::pickAccountId(null, null, [], 'x.com'));
     }
 
+    public function testEstritoNaoTrocaRemetenteQuandoContaDaSequenciaInativa(): void
+    {
+        $this->assertNull(EmailSenderRules::pickAccountIdStrict(99, 3, $this->accounts(), 'onsolutionsbrasil.com.br'));
+        $this->assertSame(1, EmailSenderRules::pickAccountIdStrict(1, 3, $this->accounts(), 'onsolutionsbrasil.com.br'));
+        $this->assertSame(3, EmailSenderRules::pickAccountIdStrict(null, 3, $this->accounts(), 'onsolutionsbrasil.com.br'));
+    }
+
     public function testDomainOf(): void
     {
         $this->assertSame('x.com', EmailSenderRules::domainOf(' A@X.com '));

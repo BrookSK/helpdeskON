@@ -172,6 +172,13 @@ class SequenceEngine
             return ['success' => false, 'error' => 'Lead sem e-mail cadastrado.'];
         }
 
+        // Um lead não roda em duas sequências do mesmo canal ao mesmo tempo
+        // (evita e-mails/WhatsApp duplicados de sequências diferentes). Vale
+        // também no disparo manual: para trocar de sequência, use moveToSequence().
+        $conflict = $this->activeConflictingSequence($contactId, $sequenceId, $channel);
+        if ($conflict) {
+            return ['success' => false, 'error' => 'Lead já está ativo na sequência "' . $conflict . '" (mesmo canal). Remova-o dela ou use "Trocar sequência".'];
+        }
         $existing = $this->db->fetch("SELECT * FROM sequence_participants WHERE sequence_id = ? AND contact_id = ?", [$sequenceId, $contactId]);
         if ($existing) {
             // Disparo automático não reinicia quem já está rodando. Disparo MANUAL
@@ -1004,6 +1011,20 @@ class SequenceEngine
                     $sentByAccount[$key] = ($sentByAccount[$key] ?? 0) + 1;
                 }
                 $waResult = $this->doWhatsapp($participant, $node);
+                // Falha temporária (instância desconectada, Evolution fora): não pula
+                // a mensagem — tenta de novo daqui a pouco (antes o lead seguia o
+                // fluxo sem nunca receber o WhatsApp).
+                if ($waResult !== true && !$testMode && is_string($waResult)) {
+                    $prevFail = $this->db->fetch(
+                        "SELECT COUNT(*) t FROM sequence_executions WHERE participant_id = ? AND node_id = ? AND result = 'retry'",
+                        [$participant['id'], $nodeId]
+                    );
+                    if (WhatsappSendRetryRules::shouldRetry($waResult, (int) ($prevFail['t'] ?? 0))) {
+                        $this->reschedule($participant, date('Y-m-d H:i:s', strtotime('+' . WhatsappSendRetryRules::RETRY_MINUTES . ' minutes')));
+                        $this->logExec($participant['id'], $nodeId, $type, 'retry', 'Nova tentativa em ' . WhatsappSendRetryRules::RETRY_MINUTES . ' min: ' . $waResult);
+                        return 'skipped';
+                    }
+                }
                 $this->advance($participant, $node['next'] ?? null, $nodes);
                 $this->logExec($participant['id'], $nodeId, $type, $waResult === true ? 'done' : 'failed', is_string($waResult) ? $waResult : null);
                 return 'sent';
@@ -2862,6 +2883,54 @@ class SequenceEngine
         return isset($cols[strtolower($column)]);
     }
 
+    /** Nome da sequência ATIVA/pausada do lead que conflita (mesmo canal) com a de destino; null se não há. */
+    private function activeConflictingSequence($contactId, $sequenceId, $channel)
+    {
+        $rows = $this->db->fetchAll(
+            "SELECT s.name, s.channel_type FROM sequence_participants sp
+             JOIN email_sequences s ON s.id = sp.sequence_id
+             WHERE sp.contact_id = ? AND sp.sequence_id <> ? AND sp.status IN ('active','paused')",
+            [$contactId, $sequenceId]
+        ) ?: [];
+        foreach ($rows as $r) {
+            if (SequenceConflictRules::channelsOverlap($channel, $r['channel_type'] ?? 'email')) return $r['name'];
+        }
+        return null;
+    }
+
+    /** Encerra a participação ativa do lead numa sequência (sem marcar "sem resposta"). */
+    public function removeFromSequence($contactId, $sequenceId, $reason = 'removed')
+    {
+        $this->db->query(
+            "UPDATE sequence_participants SET status = 'finished', stop_reason = ?, finished_at = NOW(), next_run_at = NULL
+             WHERE contact_id = ? AND sequence_id = ? AND status IN ('active','paused')",
+            [$reason, $contactId, $sequenceId]
+        );
+    }
+
+    /**
+     * Troca a sequência do lead: encerra as ativas que conflitam (mesmo canal)
+     * com a de destino e inscreve na nova.
+     * @return array {success, error?}
+     */
+    public function moveToSequence($contactId, $targetSeqId, $userId = null)
+    {
+        $seq = $this->db->fetch("SELECT id, name, channel_type FROM email_sequences WHERE id = ?", [$targetSeqId]);
+        if (!$seq) return ['success' => false, 'error' => 'Sequência não encontrada.'];
+        $active = $this->db->fetchAll(
+            "SELECT sp.sequence_id, s.channel_type FROM sequence_participants sp
+             JOIN email_sequences s ON s.id = sp.sequence_id
+             WHERE sp.contact_id = ? AND sp.sequence_id <> ? AND sp.status IN ('active','paused')",
+            [$contactId, $targetSeqId]
+        ) ?: [];
+        foreach ($active as $a) {
+            if (SequenceConflictRules::channelsOverlap($seq['channel_type'] ?? 'email', $a['channel_type'] ?? 'email')) {
+                $this->removeFromSequence($contactId, (int) $a['sequence_id'], 'moved');
+            }
+        }
+        return $this->enroll($targetSeqId, $contactId, $userId, true);
+    }
+
     private function finish($participant, $reason)
     {
         $this->db->update('sequence_participants', [
@@ -3117,7 +3186,9 @@ class SequenceEngine
         // Sem conta na sequência (ou conta inativa): conta comercial padrão da marca e,
         // depois, uma conta do domínio da marca — não "a primeira por id".
         $brand = Brand::current();
-        $id = EmailSenderRules::pickAccountId($accountId ? (int) $accountId : null, $brand->commercialAccountId(), $active, $brand->domain());
+        // Conta definida na sequência é obrigatória: se estiver inativa, não envia
+        // (antes caía na conta comercial padrão e o e-mail saía como outra pessoa).
+        $id = EmailSenderRules::pickAccountIdStrict($accountId ? (int) $accountId : null, $brand->commercialAccountId(), $active, $brand->domain());
         if (!$id) return null;
         $acc = (new EmailAccount())->findById($id);
         return ($acc && $acc['is_active']) ? $acc : null;

@@ -515,6 +515,22 @@ class WhatsappContact
             $params[] = $search;
         }
 
+        // Lista padrão do chat (sem busca/etiqueta explícita): esconde leads "sem
+        // interesse" (descadastrados, etiqueta ou coluna) e contatos captados que
+        // ainda não têm nenhuma mensagem. Eles seguem acessíveis pela busca.
+        if ($type === 'contacts' && empty($filters['search']) && empty($filters['label_id']) && empty($filters['show_all']) && empty($filters['show_archived'])) {
+            // Exceção: se o lead "sem interesse" mandou mensagem nova (não lida), ele volta a aparecer.
+            $sql .= " AND (COALESCE(c.unread_count, 0) > 0 OR (
+                          COALESCE(c.unsubscribed, 0) = 0
+                          AND NOT EXISTS (SELECT 1 FROM whatsapp_contact_labels nl
+                                          JOIN whatsapp_labels nll ON nll.id = nl.label_id
+                                          WHERE nl.contact_id = c.id AND LOWER(TRIM(nll.name)) IN ('sem interesse','sem interese'))
+                          AND NOT EXISTS (SELECT 1 FROM crm_cards nc
+                                          JOIN crm_columns ncol ON ncol.id = nc.column_id
+                                          WHERE nc.contact_id = c.id
+                                            AND LOWER(TRIM(ncol.name)) IN ('sem interesse','não interessado','nao interessado','não interessados','nao interessados'))))
+                      AND EXISTS (SELECT 1 FROM whatsapp_messages anym WHERE anym.contact_id = c.id)";
+        }
         // Ocultar arquivados por padrão
         if (empty($filters['show_archived'])) {
             $sql .= " AND c.is_archived = 0";

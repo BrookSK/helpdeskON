@@ -340,7 +340,9 @@ function personRow(p) {
         else if (p.phone_status === 'unavailable' || p.phone_status === 'received') phone = '<span class="badge bg-light text-dark border" title="O Apollo não retornou telefone para este contato">sem telefone</span>';
         else phone = '<span class="text-muted">—</span>';
     }
-    const checkbox = p.imported
+    // Leads já no CRM também podem ser selecionados (para colocar em sequência),
+    // exceto os sigilosos de outro responsável.
+    const checkbox = (p.imported && p.contact_masked)
         ? '<span class="badge bg-success" title="Já em Meus Leads"><i class="bi bi-check"></i></span>'
         : `<input type="checkbox" class="form-check-input row-check" value="${p.local_id}" onclick="toggleSelect(${p.local_id}, this)">`;
     const linkedin = p.linkedin_url ? `<a href="${escapeAttr(p.linkedin_url)}" target="_blank" class="text-decoration-none" title="LinkedIn"><i class="bi bi-linkedin"></i></a>` : '';
@@ -381,7 +383,7 @@ function personRow(p) {
         if (!p.email && !revealed) {
             actions += `<button class="btn btn-outline-success" title="Liberar e-mail/telefone e habilitar captação automática" onclick="revealOne(${p.local_id}, this)"><i class="bi bi-unlock"></i> Liberar</button>`;
         }
-        actions += '<span class="badge bg-success align-self-center"><i class="bi bi-check"></i> Em Meus Leads</span>';
+        actions += `<button class="btn btn-outline-primary" title="Abrir lead: sequência, tags e briefing" onclick="openLead(${p.contact_id})"><i class="bi bi-pencil-square"></i> Abrir</button>`;
     }
     // Excluir (somente super_admin)
     if (window.CAP_IS_ADMIN) {
@@ -683,9 +685,44 @@ function importOne(id, btn) {
 
 // Abre o modal para os selecionados
 function importSelected() {
+    // Só os que ainda não estão no CRM (os já importados também podem ser selecionados,
+    // mas para "Colocar em sequência").
+    const imported = new Set(lastResults.filter(p => p.imported).map(p => p.local_id));
+    const ids = Array.from(selected).filter(id => !imported.has(id));
+    if (!ids.length) { alert('Os selecionados já estão no CRM. Use "Colocar em sequência".'); return; }
+    openImportModal(ids);
+}
+
+// Coloca os leads selecionados (já no CRM) numa sequência.
+let capSequencesLoaded = false;
+function loadCapSequences() {
+    if (capSequencesLoaded) return;
+    fetch(BASE + 'crm/sequencesForSelect', { headers: {'X-Requested-With':'XMLHttpRequest'} })
+        .then(r => r.json()).then(d => {
+            const sel = document.getElementById('bulk-sequence');
+            (d.sequences || []).forEach(s => { const o = document.createElement('option'); o.value = s.id; o.textContent = s.name; sel.appendChild(o); });
+            capSequencesLoaded = true;
+        });
+}
+function enrollSelected(btn) {
+    const seq = document.getElementById('bulk-sequence').value;
+    if (!seq) { alert('Escolha a sequência.'); return; }
     const ids = Array.from(selected);
     if (!ids.length) return;
-    openImportModal(ids);
+    const fd = new FormData();
+    fd.append('sequence_id', seq);
+    ids.forEach(id => fd.append('apollo_ids[]', id));
+    btn.disabled = true;
+    fetch(BASE + 'crm/enrollCapturedLeads', { method: 'POST', body: fd, headers: {'X-Requested-With':'XMLHttpRequest'} })
+        .then(r => r.json()).then(d => {
+            btn.disabled = false;
+            if (d.error) { alert(d.error); return; }
+            let msg = d.enrolled + ' lead(s) colocado(s) na sequência.';
+            if (d.not_in_crm) msg += '\n' + d.not_in_crm + ' ainda não estão no CRM (envie para o CRM antes).';
+            (d.failures || []).forEach(f => { msg += '\n• ' + f.name + ': ' + f.error; });
+            alert(msg);
+            loadCaptured(1);
+        }).catch(() => { btn.disabled = false; alert('Erro ao colocar na sequência.'); });
 }
 
 function openImportModal(ids) {

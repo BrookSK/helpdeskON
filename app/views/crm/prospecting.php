@@ -120,7 +120,13 @@
                             <td class="small"><?= escape($c['sequence_name'] ?? '—') ?></td>
                             <td class="small"><?= escape($c['board_name'] ?? '—') ?><?= $c['column_name'] ? ' / ' . escape($c['column_name']) : '' ?></td>
                             <td><?= (int)$c['daily_target'] ?></td>
-                            <td class="text-nowrap" title="Leads que entraram na sequência hoje / meta do dia"><span class="badge <?= (int)$c['captured_today'] > 0 ? 'bg-success' : 'bg-light text-dark border' ?>"><?= (int)$c['captured_today'] ?> / <?= (int)$c['daily_target'] ?></span></td>
+                            <td class="small" style="min-width:150px;">
+                                <span class="badge <?= (int)$c['captured_today'] > 0 ? 'bg-success' : 'bg-light text-dark border' ?>" title="Leads diferentes que esta campanha colocou na sequência hoje / meta do dia"><?= (int)$c['captured_today'] ?> de <?= (int)$c['daily_target'] ?> hoje</span>
+                                <div class="text-muted mt-1" style="font-size:0.7rem;" title="Total que a campanha já colocou na sequência · todos os leads da sequência (de qualquer origem) · os que ainda estão recebendo mensagens">
+                                    Campanha: <?= (int)$c['captured_total'] ?> no total<br>
+                                    Sequência: <?= (int)($c['seq_total'] ?? 0) ?> leads · <?= (int)($c['seq_active'] ?? 0) ?> recebendo
+                                </div>
+                            </td>
                             <td><?= (int)$c['min_score'] ?></td>
                             <td class="small"><?= $c['reveal_email'] ? '✉️' : '' ?> <?= $c['reveal_phone'] ? '📞' : '' ?></td>
                             <td>

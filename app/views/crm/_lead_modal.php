@@ -1,3 +1,4 @@
+<?php require APP_PATH . '/views/crm/_lead_engagement.php'; ?>
 <!-- Modal Gerenciar Lead -->
 <div class="modal fade" id="leadModal" tabindex="-1">
     <div class="modal-dialog modal-lg modal-dialog-scrollable">
@@ -22,6 +23,10 @@
                         <input type="email" id="ld-lead_email" class="form-control form-control-sm" placeholder="email@empresa.com">
                     </div>
                 </div>
+
+                <hr>
+                <h6 class="fw-semibold mb-2" style="font-size:0.85rem;"><i class="bi bi-diagram-3"></i> Prospecção: sequência e tags</h6>
+                <div id="ld-engagement" class="mb-2"></div>
 
                 <hr>
                 <div class="d-flex align-items-center justify-content-between mb-2">
@@ -146,6 +151,7 @@ function openLead(id) {
             else callBtn.style.display = 'none';
             const b = d.briefing;
             if (b) LD_BF_FIELDS.forEach(k => { const el = document.getElementById('ld-bf-' + k); if (el && b[k] != null) el.value = b[k]; });
+            loadLeadEngagement('ld-engagement', id);
             getLeadModal().show();
         });
 }
