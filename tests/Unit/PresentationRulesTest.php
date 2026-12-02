@@ -173,6 +173,39 @@ final class PresentationRulesTest extends TestCase
         $this->assertSame('', $out[4]['video']);
     }
 
+    public function testQuemSomosJaNasceComEspacoDoVideo(): void
+    {
+        // Conteúdo antigo (sem a escolha salva): liga sozinho só em "Quem somos".
+        $this->assertTrue(PresentationRules::wantsVideoLayout(['type' => 'list', 'title' => 'Quem somos']));
+        $this->assertTrue(PresentationRules::wantsVideoLayout(['type' => 'text', 'title' => '  QUEM SOMOS?']));
+        $this->assertFalse(PresentationRules::wantsVideoLayout(['type' => 'list', 'title' => 'O que fazemos']));
+        $this->assertFalse(PresentationRules::wantsVideoLayout(['type' => 'cards', 'title' => 'Quem somos']));
+        // Escolha salva no editor vale mais que o título.
+        $this->assertFalse(PresentationRules::wantsVideoLayout(['type' => 'list', 'title' => 'Quem somos', 'video_layout' => false]));
+        $this->assertTrue(PresentationRules::wantsVideoLayout(['type' => 'list', 'title' => 'O que fazemos', 'video_layout' => true]));
+    }
+
+    public function testSanitizeGuardaEscolhaDeDuasColunas(): void
+    {
+        $out = PresentationRules::sanitizeSections([
+            ['type' => 'list', 'title' => 'Quem somos'],
+            ['type' => 'list', 'title' => 'Quem somos', 'video_layout' => false],
+            ['type' => 'list', 'title' => 'O que fazemos'],
+            ['type' => 'list', 'title' => 'Com vídeo', 'video_layout' => false, 'video' => 'uploads/presentation/presvid_1_2.mp4'],
+            ['type' => 'cards', 'title' => 'Clientes', 'video_layout' => true],
+        ]);
+        $this->assertTrue($out[0]['video_layout']);
+        $this->assertFalse($out[1]['video_layout']);
+        $this->assertFalse($out[2]['video_layout']);
+        $this->assertTrue($out[3]['video_layout']);   // vídeo enviado sempre usa as duas colunas
+        $this->assertFalse($out[4]['video_layout']);  // tipo que não aceita vídeo
+        // O modelo padrão já traz o espaço do vídeo em "Quem somos".
+        $default = PresentationRules::sanitizeSections(PresentationRules::defaultSections());
+        $quem = array_values(array_filter($default, fn($s) => $s['title'] === 'Quem somos'));
+        $this->assertNotEmpty($quem);
+        $this->assertTrue($quem[0]['video_layout']);
+    }
+
     public function testSanitizeMantemDestaque(): void
     {
         $out = PresentationRules::sanitizeSections([['type' => 'table', 'title' => 'T', 'note' => '  Atenção  ']]);

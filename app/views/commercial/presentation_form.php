@@ -23,7 +23,14 @@
     .items-box { background:#f8f9fc; border-radius:8px; padding:10px; }
     .item-row { display:flex; gap:6px; align-items:flex-start; margin-bottom:6px; }
     .item-row:last-of-type { margin-bottom:0; }
-    .video-thumb { display:block; width:100%; max-width:360px; aspect-ratio:16 / 9; object-fit:cover; margin-bottom:6px; border-radius:6px; background:#0b1a24; }
+    .video-edit { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); gap:14px; align-items:start; }
+    .video-edit-text { padding:10px; border:1px dashed #d7e6e4; border-radius:6px; background:#fff; }
+    .video-thumb { display:block; width:100%; aspect-ratio:16 / 9; object-fit:cover; border-radius:6px; background:#0b1a24; }
+    .video-placeholder { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; width:100%; aspect-ratio:16 / 9;
+        border:2px dashed rgba(10,143,125,.45); border-radius:6px; background:rgba(0,191,166,.06); color:#41545b; text-align:center; }
+    .video-placeholder i { font-size:2rem; color:#0a8f7d; }
+    .video-placeholder span { font-size:.8rem; }
+    @media (max-width:768px) { .video-edit { grid-template-columns:minmax(0, 1fr); } }
     .logo-thumb { display:block; max-height:40px; max-width:100%; object-fit:contain; margin-bottom:4px; border:1px solid #e3e6ee; border-radius:4px; background:#fff; padding:2px; }
     .item-n { width:22px; flex:0 0 22px; height:22px; margin-top:4px; border-radius:50%; background:#fff; border:1px solid #dfe3ee; font-size:.7rem; color:#6b7088; display:flex; align-items:center; justify-content:center; }
 </style>
@@ -170,6 +177,12 @@ const ITEM_LABELS = {
 };
 const TYPE_FIELDS = { hero: ['subtitle', 'body'] };
 const VIDEO_TYPES = <?= json_encode(PresentationRules::VIDEO_TYPES) ?>;
+// Mesma regra de PresentationRules::wantsVideoLayout: sem escolha salva, liga em "Quem somos".
+SECTIONS.forEach(s => {
+    if (VIDEO_TYPES.includes(s.type) && typeof s.video_layout !== 'boolean') {
+        s.video_layout = !!s.video || /^\s*quem\s+somos\b/i.test(s.title || '');
+    }
+});
 const usesField = (type, f) => (TYPE_FIELDS[type] || ['subtitle', 'body', 'items', 'note']).includes(f);
 
 function esc(v) {
@@ -230,15 +243,25 @@ function fieldsHtml(i, s) {
         h += `<button class="btn btn-sm btn-link px-0 mt-1" onclick="addItem(${i})"><i class="bi bi-plus-circle"></i> Adicionar item</button></div>`;
     }
     if (VIDEO_TYPES.includes(s.type)) h += `<div class="mt-2 p-2 border rounded" style="background:#f8fffd;">
-          <label class="form-label small fw-semibold mb-1"><i class="bi bi-camera-video"></i> Vídeo institucional <span class="field-hint">— opcional, horizontal (16:9). Fica à direita do texto, só no link online (não vai para o PDF).</span></label>
-          ${s.video ? `<video class="video-thumb" src="${esc(PRES_BASE + s.video)}" controls preload="metadata"></video>` : ''}
-          <div class="d-flex gap-2 align-items-center flex-wrap">
-            <label class="btn btn-sm btn-outline-secondary mb-0" id="video-btn-${i}"><i class="bi bi-upload"></i> ${s.video ? 'Trocar vídeo' : 'Enviar vídeo'}
-              <input type="file" accept="video/mp4,video/webm,video/quicktime" hidden onchange="uploadSectionVideo(${i},this)"></label>
-            ${s.video ? `<button class="btn btn-sm btn-outline-danger" onclick="removeSectionVideo(${i})"><i class="bi bi-x-lg"></i> Remover vídeo</button>` : ''}
-            <span class="field-hint" id="video-status-${i}">MP4 (recomendado), WEBM ou MOV até 200 MB.</span>
+          <div class="form-check form-switch mb-2">
+            <input class="form-check-input" type="checkbox" id="video-layout-${i}" ${s.video_layout || s.video ? 'checked' : ''} ${s.video ? 'disabled' : ''} onchange="setField(${i},'video_layout',this.checked);renderSections()">
+            <label class="form-check-label small fw-semibold" for="video-layout-${i}"><i class="bi bi-layout-split"></i> Duas colunas: texto à esquerda, vídeo institucional à direita</label>
           </div>
-          <div class="progress mt-1 d-none" id="video-progress-${i}" style="height:6px;"><div class="progress-bar bg-success" style="width:0%"></div></div>
+          ${(s.video_layout || s.video) ? `<div class="video-edit">
+            <div class="video-edit-text small text-muted">Todo o texto desta seção (título, subtítulo, texto e itens) fica nesta coluna da esquerda.</div>
+            <div class="video-edit-box">
+              ${s.video
+                ? `<video class="video-thumb" src="${esc(PRES_BASE + s.video)}" controls preload="metadata"></video>`
+                : `<div class="video-placeholder"><i class="bi bi-play-circle"></i><strong>Aqui vai ficar o vídeo</strong><span>Vídeo na horizontal (16:9)</span></div>`}
+              <div class="d-flex gap-2 align-items-center flex-wrap mt-2">
+                <label class="btn btn-sm btn-success mb-0" id="video-btn-${i}"><i class="bi bi-upload"></i> ${s.video ? 'Trocar vídeo' : 'Enviar vídeo'}
+                  <input type="file" accept="video/mp4,video/webm,video/quicktime" hidden onchange="uploadSectionVideo(${i},this)"></label>
+                ${s.video ? `<button class="btn btn-sm btn-outline-danger" onclick="removeSectionVideo(${i})"><i class="bi bi-x-lg"></i> Remover</button>` : ''}
+              </div>
+              <div class="field-hint mt-1" id="video-status-${i}">MP4 (recomendado), WEBM ou MOV até 200 MB. Só no link online; o PDF sai sem o vídeo.</div>
+              <div class="progress mt-1 d-none" id="video-progress-${i}" style="height:6px;"><div class="progress-bar bg-success" style="width:0%"></div></div>
+            </div>
+          </div>` : ''}
         </div>`;
     if (s.type === 'cta') h += `<div class="mt-2 p-2 border rounded" style="background:#f8fffd;">
           <label class="form-label small fw-semibold mb-1"><i class="bi bi-cursor"></i> Botão com link <span class="field-hint">— aparece no fim da seção</span></label>
@@ -313,6 +336,7 @@ function uploadSectionVideo(i, input) {
 function removeSectionVideo(i) {
     if (!confirm('Remover o vídeo desta seção?')) return;
     SECTIONS[i].video = '';
+    SECTIONS[i].video_layout = true; // mantém o espaço reservado para o próximo vídeo
     renderSections();
 }
 async function uploadItemImage(i, j, input) {
@@ -369,7 +393,7 @@ function removeSection(i) {
 function addSection() {
     const type = document.getElementById('new-section-type').value;
     const at = OPEN !== null ? OPEN + 1 : SECTIONS.length;
-    SECTIONS.splice(at, 0, { type, title: SECTION_TYPES[type] || '', subtitle: '', body: '', note: '', visible: true, items: [], button_text: '', button_url: '', video: '' });
+    SECTIONS.splice(at, 0, { type, title: SECTION_TYPES[type] || '', subtitle: '', body: '', note: '', visible: true, items: [], button_text: '', button_url: '', video: '', video_layout: false });
     OPEN = at;
     renderSections();
     document.getElementById('row-' + at).scrollIntoView({ block: 'center', behavior: 'smooth' });

@@ -185,6 +185,11 @@ foreach ($sections as $idx => $s) {
         .split .body, .split .sub { max-width:none; }
         .split-video { position:relative; }
         .inst-video { display:block; width:100%; aspect-ratio:16 / 9; object-fit:cover; border-radius:18px; background:#0b1a24; border:1px solid var(--line); box-shadow:0 18px 40px rgba(10,143,125,.14); }
+        .video-slot { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; width:100%; aspect-ratio:16 / 9; padding:24px; text-align:center;
+            border:2px dashed rgba(10,143,125,.45); border-radius:18px; background:rgba(0,191,166,.06); color:#41545b; }
+        .video-slot strong { color:#0b1a24; font-size:1.1rem; }
+        .video-slot span { font-size:.92rem; line-height:1.5; max-width:340px; }
+        .video-slot .video-slot-icon { display:flex; align-items:center; justify-content:center; width:56px; height:56px; border-radius:50%; background:#0a8f7d; color:#fff; font-size:1.3rem; }
         .sec.cta { text-align:center; background:#fff; }
         .sec.light.cta .contacts div { background:#fff; color:#0b1a24; border:1px solid var(--line); box-shadow:0 6px 18px rgba(10,143,125,.06); }
         .cta-action { margin-top:44px; text-align:center; }
@@ -309,8 +314,12 @@ foreach ($sections as $idx => $s) {
                     // Vídeo institucional: texto à esquerda, vídeo (16:9) à direita.
                     $video = in_array($s['type'], PresentationRules::VIDEO_TYPES, true) ? PresentationRules::safeVideo($s['video'] ?? '') : '';
                     $videoSrc = $video !== '' ? preg_replace('#(?<!:)/{2,}#', '/', str_replace('\\', '/', baseUrl($video))) : '';
+                    // Sem vídeo ainda: o quadro reservado aparece só na pré-visualização
+                    // interna; o cliente nunca vê um espaço vazio.
+                    $videoSlot = $videoSrc === '' && $isPreview && PresentationRules::wantsVideoLayout($s);
+                    $split = $videoSrc !== '' || $videoSlot;
                     ?>
-                    <?php if ($videoSrc !== ''): ?><div class="split"><div class="split-text"><?php endif; ?>
+                    <?php if ($split): ?><div class="split"><div class="split-text"><?php endif; ?>
                     <?php if ($s['type'] !== 'stats' && ($num !== '' || $title !== '')): ?>
                     <div class="sec-head">
                         <?php if ($num !== ''): ?><span class="num"><?= $num ?></span><?php endif; ?>
@@ -359,8 +368,8 @@ foreach ($sections as $idx => $s) {
                     ?>
                     <div class="cta-action"><a class="cta-btn" href="<?= htmlspecialchars($btnUrl, ENT_QUOTES) ?>"<?= $btnExternal ? ' target="_blank" rel="noopener noreferrer"' : '' ?>><?= $t($btnText !== '' ? $btnText : 'Vamos conversar') ?></a></div>
                     <?php endif; ?>
-                    <?php if ($videoSrc !== ''): ?></div>
-                    <div class="split-video"><video class="inst-video" src="<?= htmlspecialchars($videoSrc, ENT_QUOTES) ?>" controls playsinline preload="metadata"></video></div>
+                    <?php if ($split): ?></div>
+                    <div class="split-video"><?php if ($videoSrc !== ''): ?><video class="inst-video" src="<?= htmlspecialchars($videoSrc, ENT_QUOTES) ?>" controls playsinline preload="metadata"></video><?php else: ?><div class="video-slot"><span class="video-slot-icon">▶</span><strong>Aqui vai ficar o vídeo institucional</strong><span>Vídeo na horizontal (16:9). Envie pela edição da apresentação, na seção “<?= $t($s['title']) ?>”.</span></div><?php endif; ?></div>
                     </div><?php endif; ?>
                     <?php if (($s['note'] ?? '') !== ''): ?><div class="note"><div><?= $p($s['note']) ?></div></div><?php endif; ?>
                 </div>

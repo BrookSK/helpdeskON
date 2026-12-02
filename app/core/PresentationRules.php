@@ -92,6 +92,7 @@ class PresentationRules
             $out[$last]['button_url']  = self::safeLink($s['button_url'] ?? '');
             // Vídeo institucional ao lado do texto (só no link online; fora do PDF).
             $out[$last]['video'] = in_array($s['type'], self::VIDEO_TYPES, true) ? self::safeVideo($s['video'] ?? '') : '';
+            $out[$last]['video_layout'] = $out[$last]['video'] !== '' || self::wantsVideoLayout($s);
             if (count($out) >= self::MAX_SECTIONS) break;
         }
         return $out;
@@ -247,6 +248,18 @@ class PresentationRules
     {
         if (!is_int($bytes) && !ctype_digit((string) $bytes)) return false;
         return (int) $bytes > 0 && (int) $bytes <= self::MAX_VIDEO_BYTES;
+    }
+
+    /**
+     * A seção usa o layout de duas colunas (texto à esquerda, vídeo à direita)?
+     * Respeita a escolha salva ("video_layout"). Conteúdo antigo, sem a escolha,
+     * liga sozinho na seção "Quem somos". Só vale para os tipos que aceitam vídeo.
+     */
+    public static function wantsVideoLayout(array $s): bool
+    {
+        if (!in_array($s['type'] ?? null, self::VIDEO_TYPES, true)) return false;
+        if (array_key_exists('video_layout', $s)) return filter_var($s['video_layout'], FILTER_VALIDATE_BOOLEAN);
+        return (bool) preg_match('/^\s*quem\s+somos\b/iu', (string) ($s['title'] ?? ''));
     }
 
     /** Caminho do vídeo enviado pela tela (só a pasta de apresentações). Outro valor vira ''. */
