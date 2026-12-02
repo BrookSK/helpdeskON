@@ -657,6 +657,52 @@ class PlanningCard
     }
 
     /**
+     * Cards criados por CLIENTES que ainda precisam de triagem: ativos e sem
+     * responsável OU sem nenhuma data (regra em PlanningTriageRules).
+     *
+     * @param array|null $allowedCompanies escopo de empresas do usuário (null = todas;
+     *                   [0] = só cards sem empresa), como em getUserAllowedCompanies()
+     * @return array{cards: array, total: int}
+     */
+    public function getPendingClientCards($allowedCompanies = null, $limit = 20)
+    {
+        $inactive = "'" . implode("','", PlanningTriageRules::INACTIVE_STATUSES) . "'";
+        $where = "cu.role = 'client'
+                  AND pc.status NOT IN ($inactive)
+                  AND (pc.assigned_to IS NULL
+                       OR (pc.due_date IS NULL AND pc.start_date IS NULL AND pc.end_date IS NULL))";
+        $params = [];
+        if ($allowedCompanies !== null) {
+            $real = array_values(array_filter(array_map('intval', (array) $allowedCompanies), fn($v) => $v > 0));
+            if ($real) {
+                $where .= " AND (pc.company_id IS NULL OR pc.company_id IN (" . implode(',', array_fill(0, count($real), '?')) . "))";
+                $params = array_merge($params, $real);
+            } else {
+                $where .= " AND pc.company_id IS NULL";
+            }
+        }
+
+        $total = $this->db->fetch(
+            "SELECT COUNT(*) AS n FROM planning_cards pc JOIN users cu ON cu.id = pc.created_by WHERE $where",
+            $params
+        );
+        $cards = $this->db->fetchAll(
+            "SELECT pc.id, pc.title, pc.priority, pc.status, pc.created_at, pc.assigned_to,
+                    pc.start_date, pc.end_date, pc.due_date,
+                    co.name AS company_name, cu.name AS created_by_name, u.name AS assigned_name
+             FROM planning_cards pc
+             JOIN users cu ON cu.id = pc.created_by
+             LEFT JOIN companies co ON co.id = pc.company_id
+             LEFT JOIN users u ON u.id = pc.assigned_to
+             WHERE $where
+             ORDER BY pc.created_at DESC
+             LIMIT " . max(1, (int) $limit),
+            $params
+        );
+        return ['cards' => $cards, 'total' => (int) ($total['n'] ?? 0)];
+    }
+
+    /**
      * Cards em atraso: prazo (due_date) no passado e não concluídos/arquivados.
      */
     public function getOverdue($limit = 10)

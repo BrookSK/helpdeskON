@@ -353,9 +353,34 @@ class CrmController extends Controller
         if (isset($_POST['value'])) $data['value'] = floatval($_POST['value']) ?: null;
         if (isset($_POST['assigned_to'])) $data['assigned_to'] = $_POST['assigned_to'] ?: null;
 
-        if (empty($data)) $this->json(['error' => 'Nada para atualizar'], 400);
+        // Nome, telefone e e-mail do contato vinculado: editados aqui valem para
+        // "Meus leads", sequências de e-mail e demais telas (fonte única).
+        $syncInput = [];
+        foreach (['contact_name', 'lead_email'] as $k) {
+            if (isset($_POST[$k])) $syncInput[$k] = $_POST[$k];
+        }
+        $linkedCard = ($syncInput || isset($_POST['phone'])) ? $this->boardModel->findCard($cardId) : null;
+        if ($linkedCard && !empty($linkedCard['contact_id'])) {
+            if (isset($_POST['phone'])) $syncInput['phone'] = $_POST['phone'];
+            if (isset($syncInput['contact_name']) && trim($syncInput['contact_name']) === '') {
+                $this->json(['error' => 'O nome do contato não pode ficar em branco.'], 422);
+            }
+            $sync = (new LeadContactSync())->apply((int) $linkedCard['contact_id'], $syncInput, $this->currentUser()['id'] ?? null);
+            if (empty($sync['success'])) {
+                $this->json(['error' => $sync['error'] ?? 'Não foi possível salvar o contato.'], 422);
+            }
+            // Já gravados nos cards do contato pelo sync.
+            if (isset($syncInput['contact_name'])) unset($data['title']);
+            if (in_array('phone', $sync['changed'], true)) {
+                unset($data['phone']);
+            } elseif (isset($data['phone'])) {
+                $data['phone'] = preg_replace('/\D/', '', (string) $data['phone']) ?: null; // mesmo formato do contato
+            }
+        }
 
-        $this->boardModel->updateCard($cardId, $data);
+        if (empty($data) && empty($syncInput)) $this->json(['error' => 'Nada para atualizar'], 400);
+
+        if (!empty($data)) $this->boardModel->updateCard($cardId, $data);
 
         // Sincronizar valor com o briefing do contato vinculado
         if (isset($data['value']) && $data['value']) {
@@ -890,38 +915,15 @@ class CrmController extends Controller
             $this->json(['error' => 'Sem permissão'], 403);
         }
 
-        // Dados do contato
-        $data = [];
-        if (isset($_POST['contact_name'])) $data['contact_name'] = trim($_POST['contact_name']) ?: null;
-        $newPhone = null;
-        if (isset($_POST['phone'])) {
-            $newPhone = preg_replace('/\D/', '', $_POST['phone']) ?: null;
-            $data['phone'] = $newPhone;
+        // Dados do contato: LeadContactSync grava no contato e leva a mudança para
+        // o card do CRM, o registro do Apollo e as sequências de e-mail.
+        $input = [];
+        foreach (['contact_name', 'phone', 'lead_email'] as $k) {
+            if (isset($_POST[$k])) $input[$k] = $_POST[$k];
         }
-        if (isset($_POST['lead_email'])) {
-            $em = trim($_POST['lead_email']);
-            $data['lead_email'] = ($em && filter_var($em, FILTER_VALIDATE_EMAIL)) ? $em : null;
-            // E-mail corrigido: o bloqueio de "e-mail devolvido" era do endereço antigo.
-            if (EmailBounceRules::shouldClearBounce($contact['lead_email'] ?? null, $data['lead_email'])) {
-                $data['email_bounced'] = 0;
-            }
-        }
-
-        // Ao cadastrar um telefone real num lead captado (JID sintético lead_/manual_),
-        // regenera o remote_jid para o JID real — assim ele passa a aparecer no chat.
-        $isSynthetic = preg_match('/^(lead_|manual_)/', (string) $contact['remote_jid']);
-        if ($newPhone && $isSynthetic) {
-            $realJid = $newPhone . '@s.whatsapp.net';
-            // Evita colidir com um contato já existente com esse JID na mesma instância
-            $dup = Database::getInstance()->fetch(
-                "SELECT id FROM whatsapp_contacts WHERE instance_id = ? AND remote_jid = ? AND id <> ?",
-                [$contact['instance_id'], $realJid, $contactId]
-            );
-            if (!$dup) $data['remote_jid'] = $realJid;
-        }
-
-        if (!empty($data)) {
-            Database::getInstance()->update('whatsapp_contacts', $data, 'id = ?', [$contactId]);
+        $sync = (new LeadContactSync())->apply((int) $contactId, $input, $user['id']);
+        if (empty($sync['success'])) {
+            $this->json(['error' => $sync['error'] ?? 'Não foi possível salvar o contato.'], 422);
         }
 
         // Briefing
@@ -938,7 +940,7 @@ class CrmController extends Controller
             $contactModel->saveBriefing($contactId, $bf, $user['id']);
         }
 
-        $this->json(['success' => true]);
+        $this->json(['success' => true, 'reactivated' => (int) ($sync['reactivated'] ?? 0)]);
     }
 
     /**

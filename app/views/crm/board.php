@@ -302,7 +302,7 @@
                     <div class="col-md-8">
                         <div id="card-lead-profile" class="card-lead-profile mb-3" style="display:none;"></div>
                         <div class="mb-3">
-                            <label class="form-label small fw-medium">Título</label>
+                            <label class="form-label small fw-medium">Nome / Título</label>
                             <input type="text" id="card-title" class="form-control form-control-sm">
                         </div>
                         <div class="mb-3">
@@ -321,6 +321,11 @@
                         <div class="mb-3">
                             <label class="form-label small fw-medium">Telefone</label>
                             <input type="text" id="card-phone" class="form-control form-control-sm">
+                        </div>
+                        <div class="mb-3" id="card-email-wrap">
+                            <label class="form-label small fw-medium mb-0">E-mail</label>
+                            <span class="text-muted d-block" style="font-weight:400;font-size:0.68rem">Vale também em Meus Leads e nas sequências</span>
+                            <input type="email" id="card-lead-email" class="form-control form-control-sm" autocomplete="off" placeholder="nome@empresa.com">
                         </div>
                         <div class="mb-3">
                             <label class="form-label small fw-medium mb-0">Valor (R$)</label>
@@ -662,9 +667,19 @@ function openCardDetail(cardId) {
         if (card.in_recovery == 1) {
             titleEl.insertAdjacentHTML('beforeend', ' <span class="badge align-middle" style="font-size:0.6rem;background:#7e57c2;color:#fff;"><i class="bi bi-arrow-repeat"></i> Em recuperação</span>');
         }
-        document.getElementById('card-title').value = displayTitle;
+        const cardTitleEl = document.getElementById('card-title');
+        const cardPhoneEl = document.getElementById('card-phone');
+        const cardEmailEl = document.getElementById('card-lead-email');
+        cardTitleEl.value = displayTitle;
         document.getElementById('card-description').value = card.description || '';
-        document.getElementById('card-phone').value = card.phone || '';
+        cardPhoneEl.value = card.phone || card.contact_phone || '';
+        cardEmailEl.value = card.lead_email || '';
+        // Valores originais: só o que o usuário mudou é enviado (não sobrescreve o contato à toa).
+        cardTitleEl.dataset.orig = cardTitleEl.value;
+        cardPhoneEl.dataset.orig = cardPhoneEl.value;
+        cardEmailEl.dataset.orig = cardEmailEl.value;
+        cardTitleEl.dataset.linked = card.contact_id ? '1' : '';
+        document.getElementById('card-email-wrap').style.display = card.contact_id ? '' : 'none';
         // Valor: prioriza a faixa de investimento do briefing; senão usa o value numérico
         let displayValue = '';
         if (card.investment_range) {
@@ -994,16 +1009,28 @@ function escapeHtmlSafe(str) {
 
 function saveCardDetail() {
     if (!currentCardId) return;
+    const titleEl = document.getElementById('card-title');
+    const phoneEl = document.getElementById('card-phone');
+    const emailEl = document.getElementById('card-lead-email');
+    const linked = titleEl.dataset.linked === '1';
     const fd = new FormData();
-    fd.append('title', document.getElementById('card-title').value);
+    if (linked) {
+        // Card ligado a um contato: nome e e-mail são do contato (valem em Meus Leads e nas sequências).
+        if (titleEl.value !== titleEl.dataset.orig) fd.append('contact_name', titleEl.value);
+        if (emailEl.value.trim() !== (emailEl.dataset.orig || '').trim()) fd.append('lead_email', emailEl.value.trim());
+        if (phoneEl.value !== phoneEl.dataset.orig) fd.append('phone', phoneEl.value);
+    } else {
+        fd.append('title', titleEl.value);
+        fd.append('phone', phoneEl.value);
+    }
     fd.append('description', document.getElementById('card-description').value);
-    fd.append('phone', document.getElementById('card-phone').value);
     fd.append('value', parseCurrency(document.getElementById('card-value').value));
     fd.append('assigned_to', document.getElementById('card-assigned').value);
 
     fetch(BASE + 'crm/updateCard/' + currentCardId, { method: 'POST', body: fd, headers: {'X-Requested-With': 'XMLHttpRequest'} })
     .then(r => r.json())
     .then(data => {
+        if (data.error) { alert(data.error); return; }
         if (data.success) location.reload();
     });
 }

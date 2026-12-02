@@ -70,6 +70,54 @@ class AgendaMeeting
         return $this->db->fetchAll($sql, $params);
     }
 
+    /**
+     * Reuniões para o Planejamento: no período, não canceladas, em que a pessoa
+     * é responsável OU participante. Já devolve os eventos montados por
+     * PlanningMeetingRules (com o nome dos participantes).
+     *
+     * @param int[]|null $userIds null = todas as reuniões; [] = nenhuma
+     */
+    public function getForPlanning($start, $end, ?array $userIds = null): array
+    {
+        if ($userIds !== null && !$userIds) return [];
+
+        $sql = "SELECT m.*, u.name AS assigned_name, wc.contact_name AS crm_contact_name
+                FROM agenda_meetings m
+                LEFT JOIN users u ON m.assigned_to = u.id
+                LEFT JOIN whatsapp_contacts wc ON m.contact_id = wc.id
+                WHERE m.meeting_at IS NOT NULL AND m.meeting_at BETWEEN ? AND ?
+                  AND m.status <> 'cancelada'";
+        $params = [$start, $end];
+        if ($userIds !== null) {
+            $ph = implode(',', array_fill(0, count($userIds), '?'));
+            $sql .= " AND (m.assigned_to IN ($ph)
+                           OR EXISTS (SELECT 1 FROM agenda_meeting_participants p
+                                      WHERE p.meeting_id = m.id AND p.user_id IN ($ph)))";
+            $params = array_merge($params, $userIds, $userIds);
+        }
+        $sql .= " ORDER BY m.meeting_at ASC, m.id ASC";
+        $rows = $this->db->fetchAll($sql, $params);
+        if (!$rows) return [];
+
+        $ids = array_map(fn($r) => (int) $r['id'], $rows);
+        $names = [];
+        $ph = implode(',', array_fill(0, count($ids), '?'));
+        foreach ($this->db->fetchAll(
+            "SELECT p.meeting_id, u.name FROM agenda_meeting_participants p
+             JOIN users u ON u.id = p.user_id WHERE p.meeting_id IN ($ph) ORDER BY u.name",
+            $ids
+        ) as $r) {
+            $names[(int) $r['meeting_id']][] = $r['name'];
+        }
+
+        $events = [];
+        foreach ($rows as $r) {
+            if (!PlanningMeetingRules::isShown($r)) continue;
+            $events[] = PlanningMeetingRules::toEvent($r, $names[(int) $r['id']] ?? []);
+        }
+        return $events;
+    }
+
     public function create($data)
     {
         return $this->db->insert('agenda_meetings', $data);
@@ -294,8 +342,13 @@ class AgendaMeeting
     /**
      * Série mensal de reuniões por status (últimos N meses), opcionalmente por usuário.
      */
-    public function getMonthlyTrend($months = 6, $userId = null, $endAnchor = null)
+    public function getMonthlyTrend($months = 6, $userId = null, $endAnchor = null, ?array $userIds = null)
     {
+        // $userIds: restringe a série a um conjunto de pessoas (ex.: só a equipe
+        // comercial no Dashboard Comercial). Lista vazia = ninguém → série zerada.
+        $userIds = $userIds === null ? null : array_values(array_filter(array_map('intval', $userIds)));
+        if ($userIds !== null && !$userIds) $userIds = [0];
+
         // Âncora do último mês da série: por padrão o mês atual; quando o dashboard
         // filtra um período, ancora no fim do período para a série refletir o filtro.
         $anchorTs = $endAnchor ? strtotime((string) $endAnchor) : time();
@@ -311,6 +364,9 @@ class AgendaMeeting
             if ($userId) {
                 $sql .= " AND assigned_to = ?";
                 $params[] = $userId;
+            } elseif ($userIds !== null) {
+                $sql .= " AND assigned_to IN (" . implode(',', array_fill(0, count($userIds), '?')) . ")";
+                $params = array_merge($params, $userIds);
             }
             $sql .= " GROUP BY status";
             $rows = $this->db->fetchAll($sql, $params);

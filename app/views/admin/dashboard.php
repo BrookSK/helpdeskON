@@ -14,6 +14,8 @@
         <div class="alert alert-success alert-dismissible fade show"><?= escape($msg) ?><button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>
     <?php endif; ?>
 
+    <?php require APP_PATH . '/views/planning/_pending_client_banner.php'; ?>
+
     <div class="row g-3 mb-4">
         <div class="col-6 col-md-3">
             <div class="card stat-card">

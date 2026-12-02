@@ -68,7 +68,9 @@ export default defineConfig({
     url: BASE_URL + '/login',
     // O long-poll da sala segura uma requisição por 6 s; com um só worker o
     // segundo participante não consegue entrar. (Ignorado no Windows.)
-    env: { PHP_CLI_SERVER_WORKERS: '4' },
+    // HELPDESK_E2E=1: o servidor de teste não dispara WhatsApp/e-mail de verdade para a
+    // equipe (o banco local tem dados reais). Ver TicketNotificationService::externalAlertsDisabled.
+    env: { PHP_CLI_SERVER_WORKERS: '4', HELPDESK_E2E: '1' },
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,
     stdout: 'ignore',

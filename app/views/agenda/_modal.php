@@ -226,6 +226,10 @@
                         <label class="form-label small fw-medium">Data e horário da reunião</label>
                         <input type="datetime-local" id="mt-meeting-at" class="form-control form-control-sm">
                     </div>
+                    <!-- Repetir (só ao criar): reuniões recorrentes, inclusive quinzenais -->
+                    <div class="col-12" id="mt-recurrence-wrap">
+                        <?php $recAnchorHint = 'da data e do horário da reunião'; require APP_PATH . '/views/partials/_recurrence_fields.php'; ?>
+                    </div>
                     <!-- ===== Opções de reunião (uma OU outra — mutuamente exclusivas) ===== -->
                     <div class="col-12">
                         <label class="form-label small fw-medium mb-1"><i class="bi bi-camera-video"></i> Opções de reunião</label>
@@ -741,6 +745,13 @@ function setMeetingAtMinNow() {
 function openMeetingModal(id = null, dateStr = null) {
     resetMeetingForm();
     checkGoogleReady();
+    // "Repetir" só existe ao criar; ao editar, cada ocorrência é independente.
+    const recWrap = document.getElementById('mt-recurrence-wrap');
+    if (recWrap) {
+        recWrap.style.display = id ? 'none' : '';
+        const recRoot = recWrap.querySelector('[data-rec-root]');
+        if (recRoot && window.recReset) window.recReset(recRoot);
+    }
     if (dateStr) document.getElementById('mt-meeting-at').value = dateStr + 'T09:00';
     if (id) {
         // Edição: permite data retroativa (registro de reunião já ocorrida).
@@ -1196,6 +1207,14 @@ function collectPayload() {
     fd.append('status', statusVal);
     fd.append('closed_by', document.getElementById('mt-closed-by').value);
     fd.append('notes', document.getElementById('mt-notes').value);
+    // Recorrência (só reunião nova): repeat, repeat_interval, repeat_unit, repeat_end/count/until.
+    const recRoot = document.querySelector('#mt-recurrence-wrap [data-rec-root]');
+    if (recRoot && !document.getElementById('mt-id').value) {
+        ['repeat', 'repeat_interval', 'repeat_unit', 'repeat_end', 'repeat_count', 'repeat_until'].forEach(n => {
+            const el = recRoot.querySelector('[name="' + n + '"]');
+            if (el) fd.append(n, el.value);
+        });
+    }
     // Clientes da reunião (N): envia arrays paralelos. O backend usa o primeiro
     // como principal (campos escalares). Convite externo não usa estes campos.
     // O e-mail digitado manualmente (#mt-client-email) completa o 1º cliente

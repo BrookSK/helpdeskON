@@ -86,8 +86,36 @@ class PlanningController extends Controller
             'today' => $this->cardModel->countCards(array_merge($filters, ['deadline' => 'today'])),
         ];
 
+        // Destaque: cards criados por clientes que ainda precisam de triagem.
+        $pendingClient = ['cards' => [], 'total' => 0];
+        if (PlanningTriageRules::canSeeHighlight($user['role'])) {
+            try {
+                $pendingClient = $this->cardModel->getPendingClientCards(
+                    PlanningTriageRules::companyScope($user['role'], $allowedCompanies), 8
+                );
+            } catch (\Throwable $e) { /* o destaque nunca derruba a tela */ }
+        }
+
+        // Próximas reuniões da Agenda do próprio usuário (hoje + 7 dias).
+        $upcomingMeetings = [];
+        try {
+            $upcomingMeetings = (new AgendaMeeting())->getForPlanning(
+                date('Y-m-d 00:00:00'), date('Y-m-d 23:59:59', strtotime('+7 days')), [(int) $user['id']]
+            );
+            // Hoje: some o que já terminou.
+            $nowTs = time();
+            $upcomingMeetings = array_values(array_filter(
+                $upcomingMeetings,
+                fn($m) => strtotime($m['end_at']) >= $nowTs
+            ));
+        } catch (\Throwable $e) { /* reuniões são complementares */ }
+
         $this->view('planning/index', [
             'user' => $user,
+            'pendingClient' => $pendingClient,
+            'upcomingMeetings' => $upcomingMeetings,
+            'canOpenAgenda' => Permissions::canAccess($user['role'], 'agenda'),
+            'googleCalendar' => (new GoogleUserCalendar())->statusFor((int) $user['id']),
             'grouped' => $grouped,
             'companies' => $companies,
             'teamMembers' => $teamMembers,
@@ -461,7 +489,34 @@ class PlanningController extends Controller
             $recess = [];
         }
 
-        $this->json(['events' => $events, 'undated_count' => $undatedCount, 'recess' => $recess]);
+        // Reuniões da Agenda (responsável ou participante). Mesmo recorte do filtro
+        // "Responsável"; quem não é super_admin vê só as próprias.
+        $meetings = [];
+        try {
+            $scope = PlanningMeetingRules::scopeUserIds(
+                (string) $user['role'], (int) $user['id'], array_values((array) ($filters['assigned_to'] ?? []))
+            );
+            $meetings = (new AgendaMeeting())->getForPlanning($start, $end, $scope);
+        } catch (\Throwable $e) {
+            $meetings = [];
+        }
+
+        // Eventos do Google Agenda de quem conectou a própria conta (só leitura).
+        $google = ['connected' => false, 'events' => []];
+        try {
+            $google = (new GoogleUserCalendar())->eventsForUser((int) $user['id'], $start, $end);
+        } catch (\Throwable $e) {
+            $google = ['connected' => false, 'events' => []];
+        }
+
+        $this->json([
+            'events' => $events,
+            'meetings' => $meetings,
+            'google_events' => $google['events'],
+            'google_error' => $google['error'] ?? null,
+            'undated_count' => $undatedCount,
+            'recess' => $recess,
+        ]);
     }
 
     /**
@@ -664,6 +719,22 @@ class PlanningController extends Controller
             $this->redirect('planning');
         }
 
+        // Recorrência ("Repetir"): valida antes de criar qualquer coisa.
+        $recParsed = RecurrenceRules::parse($_POST);
+        $recConfig = $recParsed['config'];
+        $recAnchor = $recConfig ? ($data['start_date'] ?: ($data['due_date'] ?: $data['end_date'])) : null;
+        $recError = $recParsed['error'];
+        if (!$recError && $recConfig && !$recAnchor) {
+            $recError = 'Informe o início do desenvolvimento ou o prazo para repetir o card.';
+        }
+        if ($recError) {
+            if ($this->isAjax()) {
+                $this->json(['error' => $recError], 422);
+            }
+            flash('error', $recError);
+            $this->redirect('planning');
+        }
+
         $cardId = $this->cardModel->create($data);
 
         // Se o card nasce com predecessor e ainda não tem datas próprias, já as
@@ -715,12 +786,20 @@ class PlanningController extends Controller
             $this->triggerCardWebhook($cardId, $user, $title);
         }
 
-        if ($this->isAjax()) {
-            $card = $this->cardModel->findById($cardId);
-            $this->json(['success' => true, 'card' => $card]);
+        // Cria as demais ocorrências da série (a primeira já foi criada acima).
+        $recurrenceCount = 1;
+        if ($recConfig) {
+            $recurrenceCount = $this->createRecurringCards($cardId, $data, $recConfig, $recAnchor);
         }
 
-        flash('success', 'Card criado com sucesso!');
+        if ($this->isAjax()) {
+            $card = $this->cardModel->findById($cardId);
+            $this->json(['success' => true, 'card' => $card, 'recurrence_count' => $recurrenceCount]);
+        }
+
+        flash('success', $recurrenceCount > 1
+            ? "Card criado com sucesso! Mais " . ($recurrenceCount - 1) . " repetições foram criadas."
+            : 'Card criado com sucesso!');
 
         // Preserva o filtro que estava aplicado ao criar o card: volta para
         // a mesma listagem (mesma query string) em vez de resetar os filtros.
@@ -733,6 +812,39 @@ class PlanningController extends Controller
             $returnQuery = http_build_query($returnParams);
         }
         $this->redirect('planning' . ($returnQuery !== '' ? '?' . $returnQuery : ''));
+    }
+
+    /**
+     * Gera as repetições de um card recém-criado. Cada ocorrência é um card
+     * independente (mesmo recurrence_group), com as datas deslocadas e sem
+     * predecessor. Retorna o total de cards da série (a primeira inclusive).
+     */
+    private function createRecurringCards(int $firstCardId, array $data, array $config, string $anchor): int
+    {
+        $hasGroup = SchemaInfo::hasColumn('planning_cards', 'recurrence_group');
+        $group = RecurrenceRules::newGroup();
+        if ($hasGroup) {
+            $this->cardModel->update($firstCardId, ['recurrence_group' => $group]);
+        }
+
+        $dates = RecurrenceRules::occurrences($anchor, $config);
+        $total = 1;
+        foreach (array_slice($dates, 1) as $occurrence) {
+            $delta = RecurrenceRules::dayDelta($dates[0], $occurrence);
+            $copy = $data;
+            foreach (['due_date', 'start_date', 'end_date', 'client_start_date', 'client_end_date'] as $field) {
+                $copy[$field] = RecurrenceRules::shift($data[$field] ?? null, $delta);
+            }
+            // Predecessor vale só para a primeira ocorrência; as demais seguem as próprias datas.
+            $copy['predecessor_id'] = null;
+            $copy['predecessor_lag_days'] = 0;
+            $copy['status'] = 'open';
+            $copy['position'] = 0;
+            if ($hasGroup) $copy['recurrence_group'] = $group;
+            $this->cardModel->create($copy);
+            $total++;
+        }
+        return $total;
     }
 
     // Obter card (JSON)

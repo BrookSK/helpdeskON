@@ -46,6 +46,18 @@ class DashboardController extends Controller
             'unreadMessages' => $unreadMessages,
         ];
 
+        // Destaque: cards criados por clientes aguardando triagem (responsável/data).
+        $data['pendingClient'] = ['cards' => [], 'total' => 0];
+        if (PlanningTriageRules::canSeeHighlight($user['role'])) {
+            try {
+                $data['pendingClient'] = (new PlanningCard())->getPendingClientCards(
+                    PlanningTriageRules::companyScope(
+                        $user['role'], PlanningCard::getUserAllowedCompanies($user['id'], $user['role'])
+                    ), 8
+                );
+            } catch (\Throwable $e) { /* o destaque nunca derruba o dashboard */ }
+        }
+
         if (in_array($user['role'], ['attendant', 'developer', 'analyst', 'comercial'])) {
             $data['tickets'] = ($user['role'] === 'comercial')
                 ? $ticketModel->getByAttendantOrCreator($user['id'])
