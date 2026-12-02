@@ -70,6 +70,8 @@ class EmailThreadRules
         $html = preg_replace('#</(p|div|li|tr|h[1-6]|blockquote|table)>#i', "\n", $html);
         $html = preg_replace('#<li\b[^>]*>#i', '• ', $html);
         $text = html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        // "&amp;nbsp;" (duplo escape vindo do editor) sobra como "&nbsp;" literal.
+        $text = preg_replace('/&nbsp;/i', ' ', $text);
         $text = preg_replace('/[ \t\x{00A0}]+/u', ' ', $text);
         return self::tidy($text);
     }

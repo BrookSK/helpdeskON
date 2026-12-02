@@ -152,4 +152,11 @@ final class EmailThreadRulesTest extends TestCase
         $this->assertSame(EmailThreadRules::PREVIEW_LEN, mb_strlen($p));
         $this->assertStringEndsWith('…', $p);
     }
+
+    public function testHtmlToTextNaoDeixaNbspLiteral(): void
+    {
+        $text = EmailThreadRules::htmlToText('<p>Tudo bem?&amp;nbsp;Aqui é a Evelyn, &nbsp;informações</p>');
+        $this->assertStringNotContainsString('&nbsp;', $text);
+        $this->assertSame('Tudo bem? Aqui é a Evelyn, informações', $text);
+    }
 }

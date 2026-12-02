@@ -315,12 +315,12 @@ class EmailProspection
 
             // Construir headers e body
             $boundary = '----=_Part_' . md5(uniqid());
-            $headers = "From: {$fromName} <{$fromEmail}>\r\n";
+            $headers = "From: " . self::encodeHeader($fromName) . " <{$fromEmail}>\r\n";
             $headers .= "To: {$to}\r\n";
             if (!empty($ccList)) {
                 $headers .= "Cc: " . implode(', ', $ccList) . "\r\n";
             }
-            $headers .= "Subject: {$subject}\r\n";
+            $headers .= "Subject: " . self::encodeHeader($subject) . "\r\n";
             $headers .= "MIME-Version: 1.0\r\n";
             $headers .= "Date: " . date('r') . "\r\n";
             // Message-ID: usa o fornecido pelo chamador (com track_token embutido,
@@ -357,9 +357,13 @@ class EmailProspection
                 }
                 $headers .= "--{$boundary}--\r\n";
             } else {
+                // base64: UTF-8 cru de 8 bits sem Content-Transfer-Encoding era
+                // reinterpretado como Latin-1 por servidores/clientes no caminho
+                // (informações -> informaÃ§Ãµes). Também evita linhas > 998 bytes.
                 $headers .= "Content-Type: text/html; charset=UTF-8\r\n";
+                $headers .= "Content-Transfer-Encoding: base64\r\n";
                 $headers .= "\r\n";
-                $headers .= $htmlBody . "\r\n";
+                $headers .= chunk_split(base64_encode($htmlBody)) . "\r\n";
             }
 
             fwrite($socket, $headers . ".\r\n");
@@ -392,6 +396,14 @@ class EmailProspection
      * Remove quebras de linha (CR/LF) de um valor que será usado em cabeçalho
      * de e-mail, prevenindo header/BCC injection. Também apara espaços das pontas.
      */
+    /** Cabeçalho com acento vira "=?UTF-8?B?...?=" (RFC 2047); ASCII puro fica igual. */
+    public static function encodeHeader($value): string
+    {
+        $value = (string) $value;
+        if ($value === '' || !preg_match('/[^\x20-\x7E]/', $value)) return $value;
+        return mb_encode_mimeheader($value, 'UTF-8', 'B', "\r\n");
+    }
+
     public static function sanitizeHeader($value): string
     {
         return trim(str_replace(["\r", "\n", "\0"], '', (string) $value));
