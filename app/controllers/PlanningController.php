@@ -110,10 +110,23 @@ class PlanningController extends Controller
             ));
         } catch (\Throwable $e) { /* reuniões são complementares */ }
 
+        // Mural "Quem está indisponível": hoje + próximos dias, de todas as pessoas.
+        $unavailBoard = [];
+        try {
+            $nowStr = date('Y-m-d H:i:s');
+            $unavailBoard = UnavailabilityRules::boardItems(
+                (new Unavailability())->getForRange(
+                    $nowStr, date('Y-m-d 23:59:59', strtotime('+' . (UnavailabilityRules::BOARD_DAYS - 1) . ' days'))
+                ),
+                $nowStr
+            );
+        } catch (\Throwable $e) { /* o mural nunca derruba a tela (tabela ausente, etc.) */ }
+
         $this->view('planning/index', [
             'user' => $user,
             'pendingClient' => $pendingClient,
             'upcomingMeetings' => $upcomingMeetings,
+            'unavailBoard' => $unavailBoard,
             'canOpenAgenda' => Permissions::canAccess($user['role'], 'agenda'),
             'googleCalendar' => (new GoogleUserCalendar())->statusFor((int) $user['id']),
             'grouped' => $grouped,
@@ -509,9 +522,23 @@ class PlanningController extends Controller
             $google = ['connected' => false, 'events' => []];
         }
 
+        // Indisponibilidades: todos veem as de todos (o objetivo é enxergar a
+        // disponibilidade da equipe), sem depender do filtro "Responsável" dos cards.
+        $unavailabilities = [];
+        try {
+            foreach ((new Unavailability())->getForRange($start, $end) as $row) {
+                $unavailabilities[] = UnavailabilityRules::toEvent(
+                    $row, UnavailabilityRules::canManage((string) $user['role'], (int) $user['id'], (int) $row['user_id'])
+                );
+            }
+        } catch (\Throwable $e) {
+            $unavailabilities = [];
+        }
+
         $this->json([
             'events' => $events,
             'meetings' => $meetings,
+            'unavailabilities' => $unavailabilities,
             'google_events' => $google['events'],
             'google_error' => $google['error'] ?? null,
             'undated_count' => $undatedCount,
@@ -635,6 +662,85 @@ class PlanningController extends Controller
         }
         $recessModel = new RecessPeriod();
         $recessModel->delete((int) $id);
+        $this->json(['success' => true]);
+    }
+
+    /**
+     * Indisponibilidade por pessoa (horários em que alguém não está disponível).
+     *
+     * - GET  planning/unavailabilities  -> lista o que ainda não terminou (JSON):
+     *        as do próprio usuário; super_admin vê as de todos.
+     * - POST planning/unavailabilities  -> cria (start_date, start_time, end_date,
+     *        end_time, all_day, reason; user_id só vale para super_admin).
+     * Todos os papéis do Planejamento registram as próprias; super_admin, de qualquer um.
+     */
+    public function unavailabilities()
+    {
+        $this->requireRole(UnavailabilityRules::ROLES);
+        $user = $this->currentUser();
+        $role = (string) $user['role'];
+        $model = new Unavailability();
+
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            $parsed = UnavailabilityRules::parse($_POST);
+            if ($parsed['error']) {
+                $this->json(['error' => $parsed['error']], 400);
+            }
+
+            $ownerId = UnavailabilityRules::resolveOwner($role, (int) $user['id'], $_POST['user_id'] ?? 0);
+            if ($ownerId !== (int) $user['id'] && !(new User())->findById($ownerId)) {
+                $this->json(['error' => 'Pessoa não encontrada.'], 404);
+            }
+
+            try {
+                $id = $model->create($parsed['data'] + [
+                    'user_id'    => $ownerId,
+                    'created_by' => (int) $user['id'],
+                ]);
+            } catch (\Throwable $e) {
+                // Causa mais comum: migration 178 ainda não aplicada no banco.
+                Logger::exception($e, ['ctx' => 'planning/unavailabilities']);
+                $this->json(['error' => 'Não foi possível salvar. Verifique se a migration 178_user_unavailabilities.sql foi executada no banco.'], 500);
+            }
+
+            $row = $model->findById($id);
+            $this->json(['success' => true, 'unavailability' => UnavailabilityRules::toEvent(
+                $row, UnavailabilityRules::canManage($role, (int) $user['id'], (int) $row['user_id'])
+            )]);
+        }
+
+        $rows = [];
+        try {
+            $rows = $model->getUpcoming(date('Y-m-d H:i:s'), $role === 'super_admin' ? null : (int) $user['id']);
+        } catch (\Throwable $e) {
+            $rows = [];
+        }
+        $this->json(['unavailabilities' => array_map(
+            fn($r) => UnavailabilityRules::toEvent($r, UnavailabilityRules::canManage($role, (int) $user['id'], (int) $r['user_id'])),
+            $rows
+        )]);
+    }
+
+    /**
+     * Exclui uma indisponibilidade. POST planning/deleteUnavailability/{id}.
+     * Cada pessoa exclui as próprias; super_admin, qualquer uma.
+     */
+    public function deleteUnavailability($id = null)
+    {
+        $this->requireRole(UnavailabilityRules::ROLES);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$id) {
+            $this->json(['error' => 'Requisição inválida'], 400);
+        }
+        $user = $this->currentUser();
+        $model = new Unavailability();
+        $row = $model->findById((int) $id);
+        if (!$row) {
+            $this->json(['error' => 'Indisponibilidade não encontrada.'], 404);
+        }
+        if (!UnavailabilityRules::canManage((string) $user['role'], (int) $user['id'], (int) $row['user_id'])) {
+            $this->json(['error' => 'Você só pode excluir as suas próprias indisponibilidades.'], 403);
+        }
+        $model->delete((int) $id);
         $this->json(['success' => true]);
     }
 

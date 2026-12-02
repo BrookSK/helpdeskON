@@ -62,6 +62,8 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
     require __DIR__ . '/_pending_client_banner.php';
     // Reuniões da Agenda em que o usuário participa (próximos dias).
     require __DIR__ . '/_upcoming_meetings.php';
+    // Mural de quem está indisponível (hoje + próximos dias).
+    require __DIR__ . '/_unavailability_board.php';
     ?>
     </div>
     <style>
@@ -69,6 +71,7 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
         body.pm-on .pl-notices { padding: 8px 10px 0; }
         body.pm-on .pl-notices .alert,
         body.pm-on .pl-notices .pending-client-banner,
+        body.pm-on .pl-notices .unavail-board,
         body.pm-on .pl-notices .upcoming-meetings { margin-bottom: 10px; }
     </style>
     <?php
@@ -110,6 +113,9 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                     <?php endforeach; ?>
                 </div>
             </div>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-unavail" onclick="openUnavailModal()" title="Registrar um horário em que você não está disponível">
+                <i class="bi bi-slash-circle"></i> Indisponibilidade
+            </button>
             <button class="btn btn-primary btn-sm" onclick="openCreateModal()"><i class="bi bi-plus-lg"></i> Novo Card</button>
         </div>
     </div>
@@ -407,6 +413,7 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                     <span class="cal-legend-item"><span class="cal-legend-swatch cat-denied"></span>Negada</span>
                     <span class="cal-legend-item"><span class="cal-legend-swatch legend-recess"></span>Recesso (ninguém trabalha)</span>
                     <span class="cal-legend-item"><span class="cal-legend-swatch legend-meeting"></span>Reunião (Agenda)</span>
+                    <span class="cal-legend-item"><span class="cal-legend-swatch legend-unavail"></span>Indisponível</span>
                     <?php if (!empty($googleCalendar['connected'])): ?>
                     <span class="cal-legend-item"><span class="cal-legend-swatch legend-google"></span>Google Agenda</span>
                     <?php endif; ?>
@@ -496,6 +503,71 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
 
                     <!-- Lista de recessos cadastrados -->
                     <div id="recess-list">
+                        <div class="text-center py-3 text-muted small"><span class="spinner-border spinner-border-sm"></span> Carregando...</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL INDISPONIBILIDADE (cada pessoa registra a própria; super_admin, a de qualquer um) -->
+    <div class="modal fade" id="unavailModal" tabindex="-1">
+        <div class="modal-dialog modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header py-2">
+                    <h6 class="modal-title mb-0 fw-bold"><i class="bi bi-slash-circle text-secondary"></i> Indisponibilidade</h6>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="text-muted small mb-3">Registre os horários em que você não está disponível. Eles aparecem no calendário e no mural "Quem está indisponível", visíveis para a equipe.</p>
+
+                    <form id="unavailForm" class="border rounded p-2 mb-3" autocomplete="off">
+                        <div class="row g-2 align-items-end">
+                            <?php if (($user['role'] ?? '') === 'super_admin'): ?>
+                            <div class="col-12">
+                                <label class="form-label small mb-1">Pessoa</label>
+                                <select class="form-select form-select-sm" name="user_id" id="unavail-user">
+                                    <?php foreach ($teamMembers as $tm): ?>
+                                    <option value="<?= (int) $tm['id'] ?>" <?= (int) $tm['id'] === (int) $user['id'] ? 'selected' : '' ?>><?= escape($tm['name']) ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <?php endif; ?>
+                            <div class="col-12">
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" name="all_day" value="1" id="unavail-allday">
+                                    <label class="form-check-label small" for="unavail-allday">Dia inteiro</label>
+                                </div>
+                            </div>
+                            <div class="col-7">
+                                <label class="form-label small mb-1">Data de início</label>
+                                <input type="date" class="form-control form-control-sm" name="start_date" id="unavail-start-date" required>
+                            </div>
+                            <div class="col-5 unavail-time">
+                                <label class="form-label small mb-1">Hora</label>
+                                <input type="time" class="form-control form-control-sm" name="start_time" id="unavail-start-time" required>
+                            </div>
+                            <div class="col-7">
+                                <label class="form-label small mb-1">Data de fim <span class="text-muted">(vazio = mesmo dia)</span></label>
+                                <input type="date" class="form-control form-control-sm" name="end_date" id="unavail-end-date">
+                            </div>
+                            <div class="col-5 unavail-time">
+                                <label class="form-label small mb-1">Hora</label>
+                                <input type="time" class="form-control form-control-sm" name="end_time" id="unavail-end-time" required>
+                            </div>
+                            <div class="col-12">
+                                <label class="form-label small mb-1">Motivo <span class="text-muted">(a equipe vê)</span></label>
+                                <input type="text" class="form-control form-control-sm" name="reason" id="unavail-reason" maxlength="255" placeholder="Ex.: Consulta médica">
+                            </div>
+                            <div class="col-12 d-grid">
+                                <button type="submit" class="btn btn-sm btn-primary" id="unavail-submit"><i class="bi bi-plus-lg"></i> Registrar indisponibilidade</button>
+                            </div>
+                        </div>
+                        <div id="unavail-form-error" class="text-danger small mt-2" style="display:none;"></div>
+                    </form>
+
+                    <div class="small fw-semibold mb-1" id="unavail-list-title">Próximas indisponibilidades</div>
+                    <div id="unavail-list">
                         <div class="text-center py-3 text-muted small"><span class="spinner-border spinner-border-sm"></span> Carregando...</div>
                     </div>
                 </div>
@@ -1261,6 +1333,10 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
 /* Reunião da Agenda e evento do Google */
 .cal-ext-meeting, .tg-ev.ev-meeting { background: #e0f2fe; border-left: 3px solid #0284c7; color: #075985; }
 .cal-ext-google, .tg-ev.ev-google { background: #f1f5f9; border-left: 3px solid #64748b; color: #334155; }
+/* Indisponibilidade: bloco cinza listrado */
+.cal-ext-unavail, .tg-ev.ev-unavail { background: repeating-linear-gradient(135deg, #f1f5f9, #f1f5f9 6px, #e2e8f0 6px, #e2e8f0 12px); border-left: 3px solid #475569; color: #334155; }
+.cal-legend-swatch.legend-unavail { background: repeating-linear-gradient(135deg, #f1f5f9, #f1f5f9 4px, #cbd5e1 4px, #cbd5e1 8px); border-left-color: #475569; }
+.unavail-row { display: flex; align-items: center; gap: 8px; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 8px; margin-bottom: 4px; }
 .cal-ext-chip { position: absolute; height: 22px; display: flex; align-items: center; gap: 4px; padding: 2px 6px; cursor: pointer; overflow: hidden; white-space: nowrap; font-size: .68rem; font-weight: 600; border-radius: 4px; z-index: 1; }
 .cal-ext-chip:hover { filter: brightness(.96); z-index: 10; }
 .cal-ext-chip .t { overflow: hidden; text-overflow: ellipsis; }
@@ -1327,6 +1403,8 @@ let quill = null;
 let calendarEvents = [];
 // Reuniões da Agenda (responsável/participante) e eventos do Google Agenda do usuário.
 let calendarMeetings = [];
+// Indisponibilidades da equipe (blocos cinza no calendário).
+let calendarUnavail = [];
 let googleEvents = [];
 // Rolar a grade de horas (Dia/Semana) até a hora atual/08:00 na próxima renderização.
 let tgScrollPending = true;
@@ -2865,6 +2943,7 @@ function loadCalendar() {
             const undatedCount = Array.isArray(resp) ? 0 : (resp.undated_count || 0);
             calendarEvents = events;
             calendarMeetings = Array.isArray(resp) ? [] : (resp.meetings || []);
+            calendarUnavail = Array.isArray(resp) ? [] : (resp.unavailabilities || []);
             const gToggle = document.getElementById('google-toggle');
             googleEvents = (!Array.isArray(resp) && (!gToggle || gToggle.checked)) ? (resp.google_events || []) : [];
             const gErr = document.getElementById('cal-google-error');
@@ -3010,6 +3089,127 @@ function deleteRecess(id) {
 document.addEventListener('DOMContentLoaded', function () {
     const rf = document.getElementById('recessForm');
     if (rf) rf.addEventListener('submit', submitRecessForm);
+});
+
+// ===== Indisponibilidade =====
+// Registrou algo novo? Ao fechar o modal a página recarrega, para o mural do topo atualizar.
+let unavailChanged = false;
+
+function isCalendarVisible() {
+    const cv = document.getElementById('calendar-view');
+    return !!cv && cv.style.display !== 'none';
+}
+
+function dmyFromDt(s) { return String(s).slice(0, 10).split('-').reverse().join('/'); }
+
+// "08/12/2026 · 16:30–20:00", "08/12/2026 · dia todo" ou "08/12 a 11/12" (vários dias).
+function unavailWhenLabel(u) {
+    return /\sa\s/.test(u.range_label) ? u.range_label : dmyFromDt(u.start_at) + ' · ' + u.range_label;
+}
+
+function syncUnavailAllDay() {
+    const allDay = document.getElementById('unavail-allday').checked;
+    document.querySelectorAll('#unavailForm .unavail-time').forEach(c => { c.style.display = allDay ? 'none' : ''; });
+    ['unavail-start-time', 'unavail-end-time'].forEach(id => { document.getElementById(id).disabled = allDay; });
+}
+
+function resetUnavailForm() {
+    const form = document.getElementById('unavailForm');
+    form.reset();
+    document.getElementById('unavail-start-date').value = calYmd(new Date());
+    document.getElementById('unavail-form-error').style.display = 'none';
+    syncUnavailAllDay();
+}
+
+function openUnavailModal() {
+    resetUnavailForm();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('unavailModal')).show();
+    loadUnavailList();
+}
+
+function loadUnavailList() {
+    const list = document.getElementById('unavail-list');
+    list.innerHTML = '<div class="text-center py-3 text-muted small"><span class="spinner-border spinner-border-sm"></span> Carregando...</div>';
+    fetch(BASE + 'planning/unavailabilities')
+        .then(r => r.json())
+        .then(data => {
+            const items = (data && data.unavailabilities) ? data.unavailabilities : [];
+            if (!items.length) {
+                list.innerHTML = '<div class="text-center py-3 text-muted small">Nenhuma indisponibilidade registrada.</div>';
+                return;
+            }
+            list.innerHTML = items.map(u =>
+                '<div class="unavail-row" data-unavail-row="' + Number(u.id) + '">' +
+                    '<div class="flex-grow-1 min-w-0">' +
+                        '<div class="small fw-semibold text-truncate">' + escHtml(u.user_name) + '</div>' +
+                        '<div class="text-muted" style="font-size:0.72rem;">' + escHtml(unavailWhenLabel(u)) + (u.reason ? ' · ' + escHtml(u.reason) : '') + '</div>' +
+                    '</div>' +
+                    (u.can_manage ? '<button type="button" class="btn btn-sm btn-outline-danger" title="Excluir" onclick="deleteUnavail(' + Number(u.id) + ')"><i class="bi bi-trash"></i></button>' : '') +
+                '</div>'
+            ).join('');
+        })
+        .catch(() => { list.innerHTML = '<div class="text-center py-3 text-danger small">Falha ao carregar.</div>'; });
+}
+
+function submitUnavailForm(ev) {
+    ev.preventDefault();
+    const form = ev.target;
+    const err = document.getElementById('unavail-form-error');
+    const btn = document.getElementById('unavail-submit');
+    err.style.display = 'none';
+    btn.disabled = true;
+    fetch(BASE + 'planning/unavailabilities', { method: 'POST', body: new FormData(form) })
+        .then(r => r.json())
+        .then(data => {
+            btn.disabled = false;
+            if (data && data.error) {
+                err.textContent = data.error;
+                err.style.display = '';
+                return;
+            }
+            unavailChanged = true;
+            resetUnavailForm();
+            loadUnavailList();
+            if (isCalendarVisible()) loadCalendar();
+        })
+        .catch(() => {
+            btn.disabled = false;
+            err.textContent = 'Falha ao salvar.';
+            err.style.display = '';
+        });
+}
+
+function deleteUnavail(id) {
+    if (!confirm('Excluir esta indisponibilidade?')) return;
+    fetch(BASE + 'planning/deleteUnavailability/' + id, { method: 'POST' })
+        .then(r => r.json())
+        .then(data => {
+            if (data && data.error) { alert(data.error); return; }
+            // Mural do topo: tira o item (e o próprio mural quando esvazia).
+            document.querySelectorAll('#unavail-board [data-unavail-id="' + id + '"]').forEach(el => el.remove());
+            const board = document.getElementById('unavail-board');
+            if (board && !board.querySelector('.ub-item')) board.remove();
+            const infoEl = document.getElementById('calInfoModal');
+            if (infoEl && infoEl.classList.contains('show')) bootstrap.Modal.getOrCreateInstance(infoEl).hide();
+            if (document.getElementById('unavailModal').classList.contains('show')) loadUnavailList();
+            if (isCalendarVisible()) loadCalendar();
+        })
+        .catch(() => alert('Falha ao excluir.'));
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+    const form = document.getElementById('unavailForm');
+    if (form) form.addEventListener('submit', submitUnavailForm);
+    const allDay = document.getElementById('unavail-allday');
+    if (allDay) allDay.addEventListener('change', syncUnavailAllDay);
+    const modalEl = document.getElementById('unavailModal');
+    if (modalEl) modalEl.addEventListener('hidden.bs.modal', function () {
+        if (!unavailChanged) return;
+        unavailChanged = false;
+        const url = new URL(location.href);
+        url.searchParams.set('view', isCalendarVisible() ? 'calendar' : 'kanban');
+        location.href = url.toString();
+    });
 });
 
 function reviewUndated(id) {
@@ -3203,6 +3403,21 @@ function buildSpanSegments(rangeDays) {
         }
     });
 
+    // Indisponibilidades: uma barra/chip por registro, do primeiro ao último dia.
+    calendarUnavail.forEach(u => {
+        const s = spanStartOfDay(parseLocalDt(u.start_at));
+        const e = unavailLastDay(u);
+        if (e < first || s > last) return;
+        const segStart = new Date(Math.max(s.getTime(), first.getTime()));
+        const segEnd = new Date(Math.min(e.getTime(), last.getTime()));
+        const sameDay = s.getTime() === e.getTime();
+        segments.push({ kind: 'unavail', id: u.id, all_day: !!u.all_day,
+                        title: u.user_name + ' indisponível' + (u.reason ? ': ' + u.reason : ''),
+                        timeLabel: (sameDay && !u.all_day) ? u.range_label : '',
+                        colStart: Math.round((segStart - first) / 86400000), colEnd: Math.round((segEnd - first) / 86400000),
+                        isStart: s.getTime() === segStart.getTime(), isEnd: e.getTime() === segEnd.getTime() });
+    });
+
     // Google Agenda do usuário: dia inteiro vira barra pelos dias; com horário vira chip.
     googleEvents.forEach(g => {
         const s = spanStartOfDay(parseLocalDt(g.start));
@@ -3217,6 +3432,14 @@ function buildSpanSegments(rangeDays) {
     });
 
     return segments;
+}
+
+// Último dia (00:00) coberto por uma indisponibilidade. Um fim exatamente à
+// meia-noite (sem ser "dia inteiro") pertence ao dia anterior.
+function unavailLastDay(u) {
+    const e = parseLocalDt(u.end_at);
+    if (!u.all_day && e.getHours() === 0 && e.getMinutes() === 0 && e.getSeconds() === 0) e.setSeconds(-1);
+    return spanStartOfDay(e);
 }
 
 // 'YYYY-MM-DD HH:MM:SS' -> Date local (compatível com Safari).
@@ -3234,9 +3457,8 @@ function extEventHtml(seg, numCols) {
     const left = (seg.colStart / numCols * 100).toFixed(2);
     const width = ((seg.colEnd - seg.colStart + 1) / numCols * 100).toFixed(2);
     const top = seg.lane * 26 + 2;
-    const isMeeting = seg.kind === 'meeting';
-    const icon = isMeeting ? 'bi-camera-video' : 'bi-google';
-    const cls = isMeeting ? 'cal-ext-meeting' : 'cal-ext-google';
+    const icon = { meeting: 'bi-camera-video', unavail: 'bi-slash-circle' }[seg.kind] || 'bi-google';
+    const cls = { meeting: 'cal-ext-meeting', unavail: 'cal-ext-unavail' }[seg.kind] || 'cal-ext-google';
     const time = seg.timeLabel ? '<span>' + escHtml(seg.timeLabel) + '</span>' : '';
     return `<div class="cal-ext-chip ${cls}" style="left:${left}%;width:${width}%;top:${top}px;"
         onclick="showCalEventInfo('${seg.kind}','${escAttr(String(seg.id))}')" title="${escAttr((seg.timeLabel ? seg.timeLabel + ' ' : '') + seg.title)}">
@@ -3268,7 +3490,7 @@ function allocateSpanLanes(segments) {
 // Monta o HTML de uma barra de span (reaproveitado por Mês e faixa all-day).
 // numCols = número de colunas do intervalo (7 na semana, 1 no dia, 7 no mês).
 function spanEventHtml(seg, numCols, today) {
-    if (seg.kind === 'meeting' || seg.kind === 'google') return extEventHtml(seg, numCols);
+    if (seg.kind === 'meeting' || seg.kind === 'google' || seg.kind === 'unavail') return extEventHtml(seg, numCols);
     const cat = deadlineCategory(seg, today);
     const left = (seg.colStart / numCols * 100).toFixed(2);
     const width = ((seg.colEnd - seg.colStart + 1) / numCols * 100).toFixed(2);
@@ -3479,6 +3701,14 @@ function tgEventHtml(it, minHour, today) {
             ${sub ? `<span class="tg-ev-sub">${escHtml(sub)}</span>` : ''}
         </div>`;
     }
+    if (it.kind === 'unavail') {
+        const u = it.u;
+        return `<div class="tg-ev ev-unavail ${short}" style="${pos}" onclick="showCalEventInfo('unavail','${escAttr(String(u.id))}')" title="${escAttr(u.user_name + ' indisponível' + (u.reason ? ': ' + u.reason : ''))}">
+            <span class="tg-ev-time"><i class="bi bi-slash-circle"></i> ${time}</span>
+            <span class="tg-ev-title">${escHtml(u.user_name)} · indisponível</span>
+            ${u.reason ? `<span class="tg-ev-sub">${escHtml(u.reason)}</span>` : ''}
+        </div>`;
+    }
     if (it.kind === 'google') {
         const g = it.g;
         return `<div class="tg-ev ev-google ${short}" style="${pos}" onclick="showCalEventInfo('google','${escAttr(String(g.id))}')" title="${escAttr(g.title)}">
@@ -3553,9 +3783,23 @@ function renderTimeGrid(container, startDate, numDays) {
         addTimed(calYmd(s), { kind: 'google', g: g, startMin: sMin, endMin: Math.max(eMin, sMin + 15) });
     });
 
+    // Indisponibilidade com horário: um bloco por dia coberto (recortado ao dia).
+    // As de dia inteiro vão para a faixa "dia todo".
+    calendarUnavail.forEach(u => {
+        if (u.all_day) return;
+        const us = parseLocalDt(u.start_at).getTime(), ue = parseLocalDt(u.end_at).getTime();
+        ymds.forEach((y, i) => {
+            const dayStart = gridDays[i].getTime(), dayEnd = dayStart + 86400000;
+            const s = Math.max(us, dayStart), e = Math.min(ue, dayEnd);
+            if (e <= s) return;
+            addTimed(y, { kind: 'unavail', u: u, startMin: Math.round((s - dayStart) / 60000), endMin: Math.min(Math.round((e - dayStart) / 60000), 1440) });
+        });
+    });
+
     // 2) Faixa "dia todo": barras de vários dias, prazos sem horário, eventos de dia inteiro do Google.
     const bandSegs = buildSpanSegments(gridDays).filter(s => {
         if (s.kind === 'google') return s.all_day;
+        if (s.kind === 'unavail') return !!s.all_day;
         if (s.kind === 'meeting') return false;
         if (s.type === 'dev') return !timedCardIds.has(s.id);
         if (s.type === 'due') return !hasTimePart(s.due_date);
@@ -3647,6 +3891,14 @@ function showCalEventInfo(kind, id) {
             row('bi-people', (m.participants || []).length ? 'Participantes: ' + escHtml(m.participants.join(', ')) : '');
         if (m.meet_link) btns += `<a class="btn btn-sm btn-primary" href="${escAttr(m.meet_link)}" target="_blank" rel="noopener"><i class="bi bi-camera-video"></i> Entrar na reunião</a>`;
         if (CAN_OPEN_AGENDA) btns += `<a class="btn btn-sm btn-outline-secondary" href="${BASE}agenda"><i class="bi bi-calendar-event"></i> Abrir na Agenda</a>`;
+    } else if (kind === 'unavail') {
+        const u = calendarUnavail.find(x => String(x.id) === String(id));
+        if (!u) return;
+        titleEl.innerHTML = '<i class="bi bi-slash-circle text-secondary"></i> ' + escHtml(u.user_name) + ' · indisponível';
+        bodyEl.innerHTML =
+            row('bi-clock', escHtml(unavailWhenLabel(u))) +
+            row('bi-chat-left-text', escHtml(u.reason));
+        if (u.can_manage) btns += `<button type="button" class="btn btn-sm btn-outline-danger" onclick="deleteUnavail(${Number(u.id)})"><i class="bi bi-trash"></i> Excluir</button>`;
     } else {
         const g = googleEvents.find(x => String(x.id) === String(id));
         if (!g) return;
