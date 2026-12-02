@@ -40,6 +40,7 @@ document.body.classList.toggle('pm-on', window.matchMedia('(max-width: 991.98px)
             <span class="pm-res" id="pm-res"></span>
             <button type="button" class="pm-tl" id="pm-btn-sel"><i class="bi bi-check2-square"></i>Selecionar</button>
             <button type="button" class="pm-tl" id="pm-btn-cmp"><i class="bi bi-list"></i>Compacto</button>
+            <button type="button" class="pm-tl" id="pm-btn-unav" onclick="openUnavailModal()"><i class="bi bi-slash-circle"></i>Indisponível</button>
         </div>
         <div id="pm-cards"></div>
     </div>

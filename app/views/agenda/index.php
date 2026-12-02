@@ -51,12 +51,18 @@ $totalHistory = array_sum(array_map('count', $groupedHistory));
 ?>
 
 <div class="main-content">
+    <?php foreach (['success' => 'success', 'error' => 'danger'] as $flashKey => $flashClass): ?>
+        <?php if ($flashMsg = flash($flashKey)): ?>
+        <div class="alert alert-<?= $flashClass ?> alert-dismissible fade show py-2" role="alert"><?= escape($flashMsg) ?><button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>
+        <?php endif; ?>
+    <?php endforeach; ?>
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
         <div>
             <h5 class="mb-0 fw-semibold"><i class="bi bi-calendar2-week"></i> Agenda Comercial</h5>
             <small class="text-muted">Reuniões vinculadas aos leads do CRM</small>
         </div>
-        <div class="d-flex gap-2">
+        <div class="d-flex gap-2 flex-wrap align-items-center">
+            <?php $googleReturn = 'agenda'; $googleShowToggle = false; require APP_PATH . '/views/partials/_google_connect.php'; ?>
             <div class="btn-group btn-group-sm" id="view-toggle">
                 <button type="button" class="btn btn-outline-primary" data-view="kanban"><i class="bi bi-kanban"></i> Kanban</button>
                 <button type="button" class="btn btn-outline-primary active" data-view="calendar"><i class="bi bi-calendar3"></i> Calendário</button>

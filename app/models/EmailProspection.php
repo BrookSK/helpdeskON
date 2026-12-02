@@ -136,6 +136,93 @@ class EmailProspection
     }
 
     /**
+     * E-mails enviados por RESPONSÁVEL (dono do lead) em um período. É a visão do
+     * Dashboard Comercial e usa a mesma fonte do Dashboard CRM (email_messages),
+     * por isso os números batem entre as duas telas.
+     *
+     * Quem recebe o crédito de cada e-mail (primeiro que existir):
+     *   1. e-mail MANUAL: quem enviou (sent_by);
+     *   2. dono do lead (whatsapp_contacts.assigned_to). Na captação automática é
+     *      o responsável da campanha, não a conta que enviou;
+     *   3. quem inscreveu o lead na sequência (sequence_participants.added_by);
+     *   4. dono da conta de envio (email_account_users / email_accounts.created_by).
+     *
+     * Envios antigos que só existem no histórico (email_prospections, sem
+     * registro em email_messages) entram creditados a quem enviou.
+     *
+     * Retorna: [user_id => ['sent','failed','total','unique_contacts'], ...]
+     */
+    public function getStatsByOwner($startDate = null, $endDate = null, $userId = null)
+    {
+        $from = ($startDate ?: '1970-01-01') . ' 00:00:00';
+        $to = ($endDate ?: '2999-12-31') . ' 23:59:59';
+
+        $owner = "COALESCE(
+                    CASE WHEN m.origin = 'manual' THEN NULLIF(m.sent_by, 0) END,
+                    NULLIF(c.assigned_to, 0),
+                    NULLIF(sp.added_by, 0),
+                    (SELECT eau.user_id FROM email_account_users eau
+                      WHERE eau.email_account_id = m.email_account_id ORDER BY eau.id ASC LIMIT 1),
+                    (SELECT ea.created_by FROM email_accounts ea WHERE ea.id = m.email_account_id)
+                 )";
+
+        $result = [];
+        $add = function ($uid, $sent, $failed, $contacts) use (&$result, $userId) {
+            $uid = (int) $uid;
+            if ($uid <= 0) return;
+            if ($userId && (int) $userId !== $uid) return;
+            if (!isset($result[$uid])) {
+                $result[$uid] = ['sent' => 0, 'failed' => 0, 'total' => 0, 'unique_contacts' => 0];
+            }
+            $result[$uid]['sent'] += (int) $sent;
+            $result[$uid]['failed'] += (int) $failed;
+            $result[$uid]['total'] += (int) $sent + (int) $failed;
+            $result[$uid]['unique_contacts'] += (int) $contacts;
+        };
+
+        // 1) Enviados (pelo momento do envio).
+        $rows = $this->db->fetchAll(
+            "SELECT {$owner} AS owner_id, COUNT(*) AS sent, COUNT(DISTINCT m.contact_id) AS contacts
+             FROM email_messages m
+             LEFT JOIN whatsapp_contacts c ON c.id = m.contact_id
+             LEFT JOIN sequence_participants sp ON sp.id = m.sequence_participant_id
+             WHERE m.direction = 'outbound' AND m.status = 'sent' AND m.sent_at BETWEEN ? AND ?
+             GROUP BY owner_id",
+            [$from, $to]
+        );
+        foreach ($rows as $r) $add($r['owner_id'], $r['sent'], 0, $r['contacts']);
+
+        // 2) Falhas (o registro de falha não tem sent_at; vale a data de criação).
+        $rows = $this->db->fetchAll(
+            "SELECT {$owner} AS owner_id, COUNT(*) AS failed
+             FROM email_messages m
+             LEFT JOIN whatsapp_contacts c ON c.id = m.contact_id
+             LEFT JOIN sequence_participants sp ON sp.id = m.sequence_participant_id
+             WHERE m.direction = 'outbound' AND m.status = 'failed' AND m.created_at BETWEEN ? AND ?
+             GROUP BY owner_id",
+            [$from, $to]
+        );
+        foreach ($rows as $r) $add($r['owner_id'], 0, $r['failed'], 0);
+
+        // 3) Histórico sem registro rastreado (envios antigos / respostas pela caixa).
+        $rows = $this->db->fetchAll(
+            "SELECT ep.user_id AS owner_id, COUNT(*) AS sent, COUNT(DISTINCT ep.contact_id) AS contacts
+             FROM email_prospections ep
+             WHERE ep.status = 'sent' AND ep.sent_at BETWEEN ? AND ?
+               AND (ep.contact_id IS NULL OR NOT EXISTS (
+                    SELECT 1 FROM email_messages m
+                    WHERE m.contact_id = ep.contact_id AND m.direction = 'outbound'
+                      AND m.subject = ep.subject
+                      AND m.sent_at BETWEEN ep.sent_at - INTERVAL 2 MINUTE AND ep.sent_at + INTERVAL 2 MINUTE))
+             GROUP BY ep.user_id",
+            [$from, $to]
+        );
+        foreach ($rows as $r) $add($r['owner_id'], $r['sent'], 0, $r['contacts']);
+
+        return $result;
+    }
+
+    /**
      * Série mensal de e-mails enviados (últimos N meses), opcionalmente por usuário.
      */
     public function getMonthlyTrend($months = 6, $userId = null)

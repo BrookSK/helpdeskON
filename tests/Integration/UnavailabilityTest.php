@@ -1,0 +1,173 @@
+<?php
+namespace Tests\Integration;
+
+use PHPUnit\Framework\TestCase;
+use Database;
+use Unavailability;
+use UnavailabilityRules;
+
+/**
+ * Indisponibilidade por pessoa: gravação, consulta por período/pessoa, ordem,
+ * exclusão e mural, contra o banco de teste.
+ */
+final class UnavailabilityTest extends TestCase
+{
+    private Database $db;
+    private Unavailability $model;
+    private string $u;
+    private int $lucas;
+    private int $isaac;
+    /** @var int[] */
+    private array $ids = [];
+
+    private const DAY = '2032-06-15';
+
+    protected function setUp(): void
+    {
+        $cfg = require BASE_PATH . '/config/database.php';
+        if (($cfg['database'] ?? null) !== 'helpdesk_on_test') $this->markTestSkipped('Banco de teste não configurado.');
+        $this->db = Database::getInstance();
+        $this->model = new Unavailability();
+        $this->u = uniqid();
+        $this->lucas = $this->user('Lucas', 'super_admin');
+        $this->isaac = $this->user('Isaac', 'analyst');
+    }
+
+    protected function tearDown(): void
+    {
+        if (!isset($this->db)) return;
+        foreach ($this->ids as $id) {
+            try { $this->db->delete('user_unavailabilities', 'id = ?', [$id]); } catch (\Throwable $e) {}
+        }
+        foreach ([$this->lucas, $this->isaac] as $id) {
+            try { $this->db->delete('users', 'id = ?', [$id]); } catch (\Throwable $e) {}
+        }
+    }
+
+    private function user(string $name, string $role): int
+    {
+        return (int) $this->db->insert('users', [
+            'name' => "{$name} {$this->u}", 'email' => strtolower($name) . "_{$this->u}@example.test",
+            'password' => password_hash('x', PASSWORD_BCRYPT), 'role' => $role, 'is_active' => 1,
+        ]);
+    }
+
+    /** Cria pelo mesmo caminho do controller: formulário -> regra -> model. */
+    private function create(int $userId, array $form): int
+    {
+        $parsed = UnavailabilityRules::parse($form);
+        $this->assertNull($parsed['error'], (string) $parsed['error']);
+        $id = (int) $this->model->create($parsed['data'] + ['user_id' => $userId, 'created_by' => $userId]);
+        $this->ids[] = $id;
+        return $id;
+    }
+
+    public function testGravaEDevolveComONomeDaPessoa(): void
+    {
+        $id = $this->create($this->lucas, [
+            'start_date' => self::DAY, 'start_time' => '16:30', 'end_time' => '20:00', 'reason' => 'Compromisso pessoal',
+        ]);
+
+        $row = $this->model->findById($id);
+        $this->assertSame("Lucas {$this->u}", $row['user_name']);
+        $this->assertSame(self::DAY . ' 16:30:00', $row['start_at']);
+        $this->assertSame(self::DAY . ' 20:00:00', $row['end_at']);
+        $this->assertSame(0, (int) $row['all_day']);
+        $this->assertSame('Compromisso pessoal', $row['reason']);
+        $this->assertSame($this->lucas, (int) $row['created_by']);
+    }
+
+    public function testDiaInteiroOcupaOsDiasTodos(): void
+    {
+        $id = $this->create($this->isaac, ['start_date' => self::DAY, 'end_date' => '2032-06-17', 'all_day' => '1', 'reason' => 'Férias']);
+        $row = $this->model->findById($id);
+        $this->assertSame(1, (int) $row['all_day']);
+        $this->assertSame(self::DAY . ' 00:00:00', $row['start_at']);
+        $this->assertSame('2032-06-17 23:59:59', $row['end_at']);
+
+        // Aparece em qualquer dia do meio.
+        $mid = $this->model->getForRange('2032-06-16 00:00:00', '2032-06-16 23:59:59', [$this->isaac]);
+        $this->assertSame([$id], array_map(fn($r) => (int) $r['id'], $mid));
+    }
+
+    public function testConsultaPorPeriodoTrazOQueTocaAFaixaEIgnoraOResto(): void
+    {
+        $dentro = $this->create($this->lucas, ['start_date' => self::DAY, 'start_time' => '10:00', 'end_time' => '11:00']);
+        $this->create($this->lucas, ['start_date' => '2032-06-16', 'start_time' => '10:00', 'end_time' => '11:00']);   // outro dia
+        // Começa na véspera e termina dentro do dia: toca a faixa.
+        $viraDia = $this->create($this->lucas, [
+            'start_date' => '2032-06-14', 'start_time' => '22:00', 'end_date' => self::DAY, 'end_time' => '02:00',
+        ]);
+
+        $rows = $this->model->getForRange(self::DAY . ' 00:00:00', self::DAY . ' 23:59:59');
+        $mine = array_values(array_filter($rows, fn($r) => in_array((int) $r['id'], $this->ids, true)));
+        $this->assertSame([$viraDia, $dentro], array_map(fn($r) => (int) $r['id'], $mine), 'ordenado por início');
+    }
+
+    public function testFiltroPorPessoa(): void
+    {
+        $l = $this->create($this->lucas, ['start_date' => self::DAY, 'start_time' => '10:00', 'end_time' => '11:00']);
+        $i = $this->create($this->isaac, ['start_date' => self::DAY, 'start_time' => '12:00', 'end_time' => '13:00']);
+        $from = self::DAY . ' 00:00:00';
+        $to = self::DAY . ' 23:59:59';
+
+        $this->assertSame([$l], array_map(fn($r) => (int) $r['id'], $this->model->getForRange($from, $to, [$this->lucas])));
+        $both = array_map(fn($r) => (int) $r['id'], $this->model->getForRange($from, $to, [$this->lucas, $this->isaac]));
+        $this->assertSame([$l, $i], $both);
+        $this->assertSame([], $this->model->getForRange($from, $to, []), 'lista vazia = ninguém');
+    }
+
+    public function testFimExatoNoInicioDaFaixaNaoConta(): void
+    {
+        // Termina às 10:00; a faixa começa às 10:00:01: não toca.
+        $this->create($this->lucas, ['start_date' => self::DAY, 'start_time' => '09:00', 'end_time' => '10:00']);
+        $this->assertSame([], $this->model->getForRange(self::DAY . ' 10:00:01', self::DAY . ' 11:00:00', [$this->lucas]));
+    }
+
+    public function testProximasIgnoraOQueJaTerminouEFiltraPorPessoa(): void
+    {
+        $this->create($this->lucas, ['start_date' => '2032-06-10', 'start_time' => '10:00', 'end_time' => '11:00']);   // passado
+        $futuro = $this->create($this->lucas, ['start_date' => self::DAY, 'start_time' => '10:00', 'end_time' => '11:00']);
+        $outro = $this->create($this->isaac, ['start_date' => self::DAY, 'start_time' => '12:00', 'end_time' => '13:00']);
+
+        $now = '2032-06-12 08:00:00';
+        $mine = array_map(fn($r) => (int) $r['id'], $this->model->getUpcoming($now, $this->lucas));
+        $this->assertSame([$futuro], $mine);
+
+        $all = array_map(fn($r) => (int) $r['id'], $this->model->getUpcoming($now));
+        $this->assertContains($futuro, $all);
+        $this->assertContains($outro, $all);
+    }
+
+    public function testExcluirRemoveSoOAlvo(): void
+    {
+        $a = $this->create($this->lucas, ['start_date' => self::DAY, 'start_time' => '10:00', 'end_time' => '11:00']);
+        $b = $this->create($this->lucas, ['start_date' => self::DAY, 'start_time' => '14:00', 'end_time' => '15:00']);
+
+        $this->model->delete($a);
+        $this->assertFalse($this->model->findById($a));
+        $this->assertNotFalse($this->model->findById($b));
+    }
+
+    public function testApagarAPessoaApagaAsIndisponibilidades(): void
+    {
+        $id = $this->create($this->isaac, ['start_date' => self::DAY, 'start_time' => '10:00', 'end_time' => '11:00']);
+        $this->db->delete('users', 'id = ?', [$this->isaac]);
+        $this->assertFalse($this->model->findById($id), 'ON DELETE CASCADE');
+    }
+
+    public function testMuralMontadoComDadosReais(): void
+    {
+        $this->create($this->lucas, ['start_date' => self::DAY, 'start_time' => '16:30', 'end_time' => '20:00', 'reason' => 'Médico']);
+
+        $now = self::DAY . ' 17:00:00';
+        $rows = $this->model->getForRange($now, self::DAY . ' 23:59:59', [$this->lucas]);
+        $items = UnavailabilityRules::boardItems($rows, $now);
+
+        $this->assertCount(1, $items);
+        $this->assertTrue($items[0]['is_now']);
+        $this->assertSame("Lucas {$this->u}", $items[0]['user_name']);
+        $this->assertSame('16:30–20:00', $items[0]['range_label']);
+        $this->assertSame('Médico', $items[0]['reason']);
+    }
+}

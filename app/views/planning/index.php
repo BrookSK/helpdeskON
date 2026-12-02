@@ -48,6 +48,32 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
 ?>
 
 <div class="main-content">
+    <!-- Avisos no topo (desktop e celular): retorno do Google, cards de clientes aguardando
+         triagem e as próximas reuniões da Agenda. -->
+    <div class="pl-notices">
+    <?php foreach (['success' => 'success', 'error' => 'danger'] as $flashKey => $flashClass): ?>
+        <?php if ($flashMsg = flash($flashKey)): ?>
+        <div class="alert alert-<?= $flashClass ?> alert-dismissible fade show py-2" role="alert"><?= escape($flashMsg) ?><button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>
+        <?php endif; ?>
+    <?php endforeach; ?>
+    <?php
+    // Cards criados por clientes aguardando triagem (sem responsável e/ou sem data).
+    $pendingClientInPlanning = true;
+    require __DIR__ . '/_pending_client_banner.php';
+    // Reuniões da Agenda em que o usuário participa (próximos dias).
+    require __DIR__ . '/_upcoming_meetings.php';
+    // Mural de quem está indisponível (hoje + próximos dias).
+    require __DIR__ . '/_unavailability_board.php';
+    ?>
+    </div>
+    <style>
+        /* No celular o conteúdo vai de borda a borda (padding 0): dá respiro aos avisos. */
+        body.pm-on .pl-notices { padding: 8px 10px 0; }
+        body.pm-on .pl-notices .alert,
+        body.pm-on .pl-notices .pending-client-banner,
+        body.pm-on .pl-notices .unavail-board,
+        body.pm-on .pl-notices .upcoming-meetings { margin-bottom: 10px; }
+    </style>
     <?php
     // Planejamento no celular/tablet (< 992px): lista vertical com abas de status,
     // filtros em gaveta e ações rápidas. No desktop fica oculto (Kanban normal).
@@ -87,6 +113,9 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                     <?php endforeach; ?>
                 </div>
             </div>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-unavail" onclick="openUnavailModal()" title="Registrar um horário em que você não está disponível">
+                <i class="bi bi-slash-circle"></i> Indisponibilidade
+            </button>
             <button class="btn btn-primary btn-sm" onclick="openCreateModal()"><i class="bi bi-plus-lg"></i> Novo Card</button>
         </div>
     </div>
@@ -362,6 +391,7 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                         <span class="fw-medium" id="cal-title" style="font-size:0.9rem;min-width:140px;text-align:center;"></span>
                         <button class="btn btn-sm btn-outline-secondary" id="cal-next"><i class="bi bi-chevron-right"></i></button>
                         <button class="btn btn-sm btn-outline-primary" id="cal-today">Hoje</button>
+                        <?php $googleReturn = 'planning'; $googleShowToggle = true; require APP_PATH . '/views/partials/_google_connect.php'; ?>
                         <?php if (($user['role'] ?? '') === 'super_admin'): ?>
                         <button type="button" class="btn btn-sm btn-outline-secondary" onclick="openRecessModal()" title="Gerenciar períodos de recesso">
                             <i class="bi bi-calendar-x"></i> Recessos
@@ -382,7 +412,13 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                     <span class="cal-legend-item"><span class="cal-legend-swatch cat-homolog"></span>Em homologação</span>
                     <span class="cal-legend-item"><span class="cal-legend-swatch cat-denied"></span>Negada</span>
                     <span class="cal-legend-item"><span class="cal-legend-swatch legend-recess"></span>Recesso (ninguém trabalha)</span>
+                    <span class="cal-legend-item"><span class="cal-legend-swatch legend-meeting"></span>Reunião (Agenda)</span>
+                    <span class="cal-legend-item"><span class="cal-legend-swatch legend-unavail"></span>Indisponível</span>
+                    <?php if (!empty($googleCalendar['connected'])): ?>
+                    <span class="cal-legend-item"><span class="cal-legend-swatch legend-google"></span>Google Agenda</span>
+                    <?php endif; ?>
                 </div>
+                <div id="cal-google-error" class="alert alert-warning py-1 px-2 small mb-2" style="display:none;"></div>
                 <!-- Aviso de demandas sem data: aparece só quando há cards ativos
                      sem prazo/janela. O botão "Revisar" abre o modal de revisão. -->
                 <div id="cal-undated-banner" class="cal-undated-banner" style="display:none;" role="status">
@@ -414,6 +450,20 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                         <div class="text-center py-4 text-muted small"><span class="spinner-border spinner-border-sm"></span> Carregando...</div>
                     </div>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL DETALHE DE REUNIÃO (Agenda) / EVENTO DO GOOGLE -->
+    <div class="modal fade" id="calInfoModal" tabindex="-1">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header py-2">
+                    <h6 class="modal-title mb-0 fw-bold" id="calInfoTitle"></h6>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body small" id="calInfoBody"></div>
+                <div class="modal-footer py-2 flex-wrap gap-2" id="calInfoFooter"></div>
             </div>
         </div>
     </div>
@@ -453,6 +503,71 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
 
                     <!-- Lista de recessos cadastrados -->
                     <div id="recess-list">
+                        <div class="text-center py-3 text-muted small"><span class="spinner-border spinner-border-sm"></span> Carregando...</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL INDISPONIBILIDADE (cada pessoa registra a própria; super_admin, a de qualquer um) -->
+    <div class="modal fade" id="unavailModal" tabindex="-1">
+        <div class="modal-dialog modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header py-2">
+                    <h6 class="modal-title mb-0 fw-bold"><i class="bi bi-slash-circle text-secondary"></i> Indisponibilidade</h6>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="text-muted small mb-3">Registre os horários em que você não está disponível. Eles aparecem no calendário e no mural "Quem está indisponível", visíveis para a equipe.</p>
+
+                    <form id="unavailForm" class="border rounded p-2 mb-3" autocomplete="off">
+                        <div class="row g-2 align-items-end">
+                            <?php if (($user['role'] ?? '') === 'super_admin'): ?>
+                            <div class="col-12">
+                                <label class="form-label small mb-1">Pessoa</label>
+                                <select class="form-select form-select-sm" name="user_id" id="unavail-user">
+                                    <?php foreach ($teamMembers as $tm): ?>
+                                    <option value="<?= (int) $tm['id'] ?>" <?= (int) $tm['id'] === (int) $user['id'] ? 'selected' : '' ?>><?= escape($tm['name']) ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <?php endif; ?>
+                            <div class="col-12">
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" name="all_day" value="1" id="unavail-allday">
+                                    <label class="form-check-label small" for="unavail-allday">Dia inteiro</label>
+                                </div>
+                            </div>
+                            <div class="col-7">
+                                <label class="form-label small mb-1">Data de início</label>
+                                <input type="date" class="form-control form-control-sm" name="start_date" id="unavail-start-date" required>
+                            </div>
+                            <div class="col-5 unavail-time">
+                                <label class="form-label small mb-1">Hora</label>
+                                <input type="time" class="form-control form-control-sm" name="start_time" id="unavail-start-time" required>
+                            </div>
+                            <div class="col-7">
+                                <label class="form-label small mb-1">Data de fim <span class="text-muted">(vazio = mesmo dia)</span></label>
+                                <input type="date" class="form-control form-control-sm" name="end_date" id="unavail-end-date">
+                            </div>
+                            <div class="col-5 unavail-time">
+                                <label class="form-label small mb-1">Hora</label>
+                                <input type="time" class="form-control form-control-sm" name="end_time" id="unavail-end-time" required>
+                            </div>
+                            <div class="col-12">
+                                <label class="form-label small mb-1">Motivo <span class="text-muted">(a equipe vê)</span></label>
+                                <input type="text" class="form-control form-control-sm" name="reason" id="unavail-reason" maxlength="255" placeholder="Ex.: Consulta médica">
+                            </div>
+                            <div class="col-12 d-grid">
+                                <button type="submit" class="btn btn-sm btn-primary" id="unavail-submit"><i class="bi bi-plus-lg"></i> Registrar indisponibilidade</button>
+                            </div>
+                        </div>
+                        <div id="unavail-form-error" class="text-danger small mt-2" style="display:none;"></div>
+                    </form>
+
+                    <div class="small fw-semibold mb-1" id="unavail-list-title">Próximas indisponibilidades</div>
+                    <div id="unavail-list">
                         <div class="text-center py-3 text-muted small"><span class="spinner-border spinner-border-sm"></span> Carregando...</div>
                     </div>
                 </div>
@@ -606,6 +721,8 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                                 <input type="date" name="client_end_date" class="form-control form-control-sm">
                             </div>
                         </div>
+                        <hr class="my-2">
+                        <?php $recAnchorHint = 'do início do desenvolvimento (ou do prazo, se não houver início)'; require APP_PATH . '/views/partials/_recurrence_fields.php'; ?>
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
@@ -1181,6 +1298,52 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
 /* Week/Day view */
 .cal-time-slot { height: 50px; border-bottom: 1px solid #eee; position: relative; }
 .cal-time-label { font-size: 0.7rem; color: #999; width: 50px; text-align: right; padding-right: 8px; }
+/* Visão Dia/Semana: grade de horas com eventos posicionados pelo horário */
+.tg-scroll { overflow-x: auto; }
+.tg-wrap { --tg-hour: 48px; border: 1px solid #e9ecef; border-radius: 6px; overflow: hidden; background: #fff; }
+.tg-wrap.is-week { min-width: 680px; }
+.tg-row { display: grid; grid-template-columns: 52px repeat(var(--tg-days), minmax(0, 1fr)); }
+.tg-head { background: #f8f9fa; border-bottom: 1px solid #e9ecef; }
+.tg-corner { border-right: 1px solid #e9ecef; }
+.tg-dayhead { text-align: center; padding: 6px 4px; font-size: .78rem; font-weight: 600; color: #555; border-right: 1px solid #e9ecef; cursor: pointer; }
+.tg-dayhead:last-child { border-right: none; }
+.tg-dayhead:hover { background: #eef6f4; }
+.tg-dayhead.is-today { color: var(--primary, #00BFA6); }
+.tg-dayhead.is-today b { background: var(--primary, #00BFA6); color: #fff; border-radius: 50%; display: inline-flex; width: 24px; height: 24px; align-items: center; justify-content: center; }
+.tg-allday { border-bottom: 2px solid #e2e8f0; background: #fcfcfd; }
+.tg-allday-label { font-size: .62rem; color: #999; text-align: right; padding: 4px 6px 0 0; border-right: 1px solid #e9ecef; }
+.tg-allday-band { grid-column: 2 / -1; position: relative; }
+.tg-body { max-height: 640px; overflow-y: auto; position: relative; }
+.tg-gutter { border-right: 1px solid #e9ecef; }
+.tg-hour-label { height: var(--tg-hour); font-size: .66rem; color: #999; text-align: right; padding: 0 6px; transform: translateY(-7px); box-sizing: border-box; }
+.tg-col { position: relative; border-right: 1px solid #f0f0f0; cursor: cell;
+          background-image: repeating-linear-gradient(to bottom, transparent 0, transparent calc(var(--tg-hour) - 1px), #eef0f2 calc(var(--tg-hour) - 1px), #eef0f2 var(--tg-hour)); }
+.tg-col:last-child { border-right: none; }
+.tg-col.is-today { background-color: #f6fbfa; }
+.tg-col.is-recess { background-color: #eef2f6; }
+.tg-now { position: absolute; left: 0; right: 0; height: 0; border-top: 2px solid #ef4444; z-index: 5; pointer-events: none; }
+.tg-now::before { content: ''; position: absolute; left: -4px; top: -5px; width: 8px; height: 8px; border-radius: 50%; background: #ef4444; }
+.tg-ev { position: absolute; box-sizing: border-box; padding: 2px 6px; border-radius: 4px; font-size: .7rem; line-height: 1.25; overflow: hidden; cursor: pointer; z-index: 2; border-left: 3px solid #94a3b8; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.tg-ev:hover { filter: brightness(.96); z-index: 6; box-shadow: 0 3px 10px rgba(0,0,0,.15); }
+.tg-ev .tg-ev-time { font-weight: 700; font-size: .64rem; opacity: .85; }
+.tg-ev .tg-ev-title { font-weight: 600; display: block; overflow: hidden; text-overflow: ellipsis; }
+.tg-ev .tg-ev-sub { font-size: .62rem; opacity: .85; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tg-ev.is-short .tg-ev-sub { display: none; }
+.tg-ev.is-due { border-style: dashed; border-left-width: 3px; }
+/* Reunião da Agenda e evento do Google */
+.cal-ext-meeting, .tg-ev.ev-meeting { background: #e0f2fe; border-left: 3px solid #0284c7; color: #075985; }
+.cal-ext-google, .tg-ev.ev-google { background: #f1f5f9; border-left: 3px solid #64748b; color: #334155; }
+/* Indisponibilidade: bloco cinza listrado */
+.cal-ext-unavail, .tg-ev.ev-unavail { background: repeating-linear-gradient(135deg, #f1f5f9, #f1f5f9 6px, #e2e8f0 6px, #e2e8f0 12px); border-left: 3px solid #475569; color: #334155; }
+.cal-legend-swatch.legend-unavail { background: repeating-linear-gradient(135deg, #f1f5f9, #f1f5f9 4px, #cbd5e1 4px, #cbd5e1 8px); border-left-color: #475569; }
+.unavail-row { display: flex; align-items: center; gap: 8px; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 8px; margin-bottom: 4px; }
+.cal-ext-chip { position: absolute; height: 22px; display: flex; align-items: center; gap: 4px; padding: 2px 6px; cursor: pointer; overflow: hidden; white-space: nowrap; font-size: .68rem; font-weight: 600; border-radius: 4px; z-index: 1; }
+.cal-ext-chip:hover { filter: brightness(.96); z-index: 10; }
+.cal-ext-chip .t { overflow: hidden; text-overflow: ellipsis; }
+.cal-legend-swatch.legend-meeting { background: #e0f2fe; border-left-color: #0284c7; }
+.cal-legend-swatch.legend-google { background: #f1f5f9; border-left-color: #64748b; }
+.cal-month-day-num .day-number { cursor: pointer; }
+.cal-month-day-num .day-number:hover { text-decoration: underline; }
 /* Legenda de cores */
 .cal-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 8px 4px 12px; border-bottom: 1px solid #eef0f2; margin-bottom: 8px; }
 .cal-legend-item { display: inline-flex; align-items: center; gap: 6px; font-size: 0.72rem; color: #556; }
@@ -1238,6 +1401,15 @@ let currentCardId = null;
 let currentTicket = null;
 let quill = null;
 let calendarEvents = [];
+// Reuniões da Agenda (responsável/participante) e eventos do Google Agenda do usuário.
+let calendarMeetings = [];
+// Indisponibilidades da equipe (blocos cinza no calendário).
+let calendarUnavail = [];
+let googleEvents = [];
+// Rolar a grade de horas (Dia/Semana) até a hora atual/08:00 na próxima renderização.
+let tgScrollPending = true;
+const GOOGLE_CONNECTED = <?= json_encode(!empty($googleCalendar['connected'])) ?>;
+const CAN_OPEN_AGENDA = <?= json_encode(!empty($canOpenAgenda)) ?>;
 // Períodos de recesso (ninguém trabalha) para pintar faixas no calendário.
 let recessPeriods = [];
 let calDate = new Date();
@@ -1490,8 +1662,14 @@ function resetCreatePredecessor() {
     delete root.dataset.excludeId;
 }
 
+function resetCreateRecurrence() {
+    const root = document.querySelector('#createCardForm [data-rec-root]');
+    if (root && window.recReset) window.recReset(root);
+}
+
 function openCreateModal() {
     resetCreatePredecessor();
+    resetCreateRecurrence();
     // Garante que o prazo não fica preso de uma abertura anterior pelo atalho do dia.
     const dueEl = document.querySelector('#createCardForm [name="due_date"]');
     if (dueEl) dueEl.value = '';
@@ -1500,11 +1678,13 @@ function openCreateModal() {
 }
 
 // Atalho do calendário: abre o modal de criar card já com o PRAZO DE ENTREGA
-// (due_date) preenchido no dia clicado. Hora padrão 18:00 (fim do dia útil).
-function openCreateForDate(ymd) {
+// (due_date) preenchido no dia clicado. Hora padrão 18:00 (fim do dia útil);
+// na visão Dia/Semana, clicar num horário vazio passa o horário clicado (hhmm).
+function openCreateForDate(ymd, hhmm) {
     resetCreatePredecessor();
+    resetCreateRecurrence();
     const dueEl = document.querySelector('#createCardForm [name="due_date"]');
-    if (dueEl) dueEl.value = ymd + 'T18:00';
+    if (dueEl) dueEl.value = ymd + 'T' + (hhmm || '18:00');
     new bootstrap.Modal(document.getElementById('createCardModal')).show();
 }
 
@@ -1530,6 +1710,11 @@ function openCreateForDate(ymd) {
         .then(data => {
             if (!data.success || !data.card) {
                 alert(data.error || 'Erro ao criar o card.');
+                return;
+            }
+            // Série recorrente: várias ocorrências foram criadas; recarrega para mostrar todas.
+            if (data.recurrence_count && data.recurrence_count > 1) {
+                location.reload();
                 return;
             }
             // Reflete o novo card na visão ATIVA, sem F5:
@@ -2678,18 +2863,47 @@ function deleteAttachment(attId) {
 // === CALENDAR ===
 document.getElementById('cal-prev').addEventListener('click', () => { navCalendar(-1); });
 document.getElementById('cal-next').addEventListener('click', () => { navCalendar(1); });
-document.getElementById('cal-today').addEventListener('click', () => { calDate = new Date(); loadCalendar(); });
+document.getElementById('cal-today').addEventListener('click', () => { calDate = new Date(); tgScrollPending = true; loadCalendar(); });
 document.querySelectorAll('#cal-mode-toggle button').forEach(btn => {
     btn.addEventListener('click', function() {
-        document.querySelectorAll('#cal-mode-toggle button').forEach(b => b.classList.remove('active'));
-        this.classList.add('active');
-        calMode = this.dataset.mode;
-        loadCalendar();
+        setCalMode(this.dataset.mode);
     });
 });
 
+// Troca Mês/Semana/Dia (marca o botão e recarrega).
+function setCalMode(mode) {
+    calMode = ['month', 'week', 'day'].indexOf(mode) !== -1 ? mode : 'month';
+    document.querySelectorAll('#cal-mode-toggle button').forEach(b => b.classList.toggle('active', b.dataset.mode === calMode));
+    tgScrollPending = true;
+    loadCalendar();
+}
+
+// Abre a visão Dia numa data 'YYYY-MM-DD' (clique no número do dia ou no cabeçalho da semana).
+function goToDay(ymd) {
+    const p = String(ymd).split('-').map(Number);
+    if (p.length !== 3 || p.some(isNaN)) return;
+    calDate = new Date(p[0], p[1] - 1, p[2]);
+    setCalMode('day');
+}
+
+// Mostrar/ocultar os eventos do Google (preferência guardada neste navegador).
+(function () {
+    const t = document.getElementById('google-toggle');
+    if (!t) return;
+    try { if (localStorage.getItem('planningGoogle') === '0') t.checked = false; } catch (e) {}
+    t.addEventListener('change', function () {
+        try { localStorage.setItem('planningGoogle', t.checked ? '1' : '0'); } catch (e) {}
+        loadCalendar();
+    });
+})();
+
 function navCalendar(dir) {
-    if (calMode === 'month') calDate.setMonth(calDate.getMonth() + dir);
+    if (calMode === 'month') {
+        // Mantém o dia (ou o último dia do mês destino): evita pular um mês a partir do dia 31.
+        const y = calDate.getFullYear(), m = calDate.getMonth() + dir;
+        const last = new Date(y, m + 1, 0).getDate();
+        calDate = new Date(y, m, Math.min(calDate.getDate(), last));
+    }
     else if (calMode === 'week') calDate.setDate(calDate.getDate() + (7 * dir));
     else calDate.setDate(calDate.getDate() + dir);
     loadCalendar();
@@ -2728,6 +2942,16 @@ function loadCalendar() {
             const events = Array.isArray(resp) ? resp : (resp.events || []);
             const undatedCount = Array.isArray(resp) ? 0 : (resp.undated_count || 0);
             calendarEvents = events;
+            calendarMeetings = Array.isArray(resp) ? [] : (resp.meetings || []);
+            calendarUnavail = Array.isArray(resp) ? [] : (resp.unavailabilities || []);
+            const gToggle = document.getElementById('google-toggle');
+            googleEvents = (!Array.isArray(resp) && (!gToggle || gToggle.checked)) ? (resp.google_events || []) : [];
+            const gErr = document.getElementById('cal-google-error');
+            if (gErr) {
+                const msg = Array.isArray(resp) ? '' : (resp.google_error || '');
+                gErr.textContent = msg ? ('Google Agenda: ' + msg) : '';
+                gErr.style.display = msg ? '' : 'none';
+            }
             recessPeriods = Array.isArray(resp) ? [] : (resp.recess || []);
             updateUndatedBanner(undatedCount);
             renderCalendar(start, end);
@@ -2865,6 +3089,127 @@ function deleteRecess(id) {
 document.addEventListener('DOMContentLoaded', function () {
     const rf = document.getElementById('recessForm');
     if (rf) rf.addEventListener('submit', submitRecessForm);
+});
+
+// ===== Indisponibilidade =====
+// Registrou algo novo? Ao fechar o modal a página recarrega, para o mural do topo atualizar.
+let unavailChanged = false;
+
+function isCalendarVisible() {
+    const cv = document.getElementById('calendar-view');
+    return !!cv && cv.style.display !== 'none';
+}
+
+function dmyFromDt(s) { return String(s).slice(0, 10).split('-').reverse().join('/'); }
+
+// "08/12/2026 · 16:30–20:00", "08/12/2026 · dia todo" ou "08/12 a 11/12" (vários dias).
+function unavailWhenLabel(u) {
+    return /\sa\s/.test(u.range_label) ? u.range_label : dmyFromDt(u.start_at) + ' · ' + u.range_label;
+}
+
+function syncUnavailAllDay() {
+    const allDay = document.getElementById('unavail-allday').checked;
+    document.querySelectorAll('#unavailForm .unavail-time').forEach(c => { c.style.display = allDay ? 'none' : ''; });
+    ['unavail-start-time', 'unavail-end-time'].forEach(id => { document.getElementById(id).disabled = allDay; });
+}
+
+function resetUnavailForm() {
+    const form = document.getElementById('unavailForm');
+    form.reset();
+    document.getElementById('unavail-start-date').value = calYmd(new Date());
+    document.getElementById('unavail-form-error').style.display = 'none';
+    syncUnavailAllDay();
+}
+
+function openUnavailModal() {
+    resetUnavailForm();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('unavailModal')).show();
+    loadUnavailList();
+}
+
+function loadUnavailList() {
+    const list = document.getElementById('unavail-list');
+    list.innerHTML = '<div class="text-center py-3 text-muted small"><span class="spinner-border spinner-border-sm"></span> Carregando...</div>';
+    fetch(BASE + 'planning/unavailabilities')
+        .then(r => r.json())
+        .then(data => {
+            const items = (data && data.unavailabilities) ? data.unavailabilities : [];
+            if (!items.length) {
+                list.innerHTML = '<div class="text-center py-3 text-muted small">Nenhuma indisponibilidade registrada.</div>';
+                return;
+            }
+            list.innerHTML = items.map(u =>
+                '<div class="unavail-row" data-unavail-row="' + Number(u.id) + '">' +
+                    '<div class="flex-grow-1 min-w-0">' +
+                        '<div class="small fw-semibold text-truncate">' + escHtml(u.user_name) + '</div>' +
+                        '<div class="text-muted" style="font-size:0.72rem;">' + escHtml(unavailWhenLabel(u)) + (u.reason ? ' · ' + escHtml(u.reason) : '') + '</div>' +
+                    '</div>' +
+                    (u.can_manage ? '<button type="button" class="btn btn-sm btn-outline-danger" title="Excluir" onclick="deleteUnavail(' + Number(u.id) + ')"><i class="bi bi-trash"></i></button>' : '') +
+                '</div>'
+            ).join('');
+        })
+        .catch(() => { list.innerHTML = '<div class="text-center py-3 text-danger small">Falha ao carregar.</div>'; });
+}
+
+function submitUnavailForm(ev) {
+    ev.preventDefault();
+    const form = ev.target;
+    const err = document.getElementById('unavail-form-error');
+    const btn = document.getElementById('unavail-submit');
+    err.style.display = 'none';
+    btn.disabled = true;
+    fetch(BASE + 'planning/unavailabilities', { method: 'POST', body: new FormData(form) })
+        .then(r => r.json())
+        .then(data => {
+            btn.disabled = false;
+            if (data && data.error) {
+                err.textContent = data.error;
+                err.style.display = '';
+                return;
+            }
+            unavailChanged = true;
+            resetUnavailForm();
+            loadUnavailList();
+            if (isCalendarVisible()) loadCalendar();
+        })
+        .catch(() => {
+            btn.disabled = false;
+            err.textContent = 'Falha ao salvar.';
+            err.style.display = '';
+        });
+}
+
+function deleteUnavail(id) {
+    if (!confirm('Excluir esta indisponibilidade?')) return;
+    fetch(BASE + 'planning/deleteUnavailability/' + id, { method: 'POST' })
+        .then(r => r.json())
+        .then(data => {
+            if (data && data.error) { alert(data.error); return; }
+            // Mural do topo: tira o item (e o próprio mural quando esvazia).
+            document.querySelectorAll('#unavail-board [data-unavail-id="' + id + '"]').forEach(el => el.remove());
+            const board = document.getElementById('unavail-board');
+            if (board && !board.querySelector('.ub-item')) board.remove();
+            const infoEl = document.getElementById('calInfoModal');
+            if (infoEl && infoEl.classList.contains('show')) bootstrap.Modal.getOrCreateInstance(infoEl).hide();
+            if (document.getElementById('unavailModal').classList.contains('show')) loadUnavailList();
+            if (isCalendarVisible()) loadCalendar();
+        })
+        .catch(() => alert('Falha ao excluir.'));
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+    const form = document.getElementById('unavailForm');
+    if (form) form.addEventListener('submit', submitUnavailForm);
+    const allDay = document.getElementById('unavail-allday');
+    if (allDay) allDay.addEventListener('change', syncUnavailAllDay);
+    const modalEl = document.getElementById('unavailModal');
+    if (modalEl) modalEl.addEventListener('hidden.bs.modal', function () {
+        if (!unavailChanged) return;
+        unavailChanged = false;
+        const url = new URL(location.href);
+        url.searchParams.set('view', isCalendarVisible() ? 'calendar' : 'kanban');
+        location.href = url.toString();
+    });
 });
 
 function reviewUndated(id) {
@@ -3048,7 +3393,77 @@ function buildSpanSegments(rangeDays) {
         }
     });
 
+    // Reuniões da Agenda: um chip por reunião, no dia dela (com o horário no texto).
+    calendarMeetings.forEach(m => {
+        const d = spanStartOfDay(parseLocalDt(m.meeting_at));
+        if (d >= first && d <= last) {
+            const col = Math.round((d - first) / 86400000);
+            segments.push({ kind: 'meeting', id: m.id, title: m.title, timeLabel: hhmm(parseLocalDt(m.meeting_at)),
+                            colStart: col, colEnd: col, isStart: true, isEnd: true });
+        }
+    });
+
+    // Indisponibilidades: uma barra/chip por registro, do primeiro ao último dia.
+    calendarUnavail.forEach(u => {
+        const s = spanStartOfDay(parseLocalDt(u.start_at));
+        const e = unavailLastDay(u);
+        if (e < first || s > last) return;
+        const segStart = new Date(Math.max(s.getTime(), first.getTime()));
+        const segEnd = new Date(Math.min(e.getTime(), last.getTime()));
+        const sameDay = s.getTime() === e.getTime();
+        segments.push({ kind: 'unavail', id: u.id, all_day: !!u.all_day,
+                        title: u.user_name + ' indisponível' + (u.reason ? ': ' + u.reason : ''),
+                        timeLabel: (sameDay && !u.all_day) ? u.range_label : '',
+                        colStart: Math.round((segStart - first) / 86400000), colEnd: Math.round((segEnd - first) / 86400000),
+                        isStart: s.getTime() === segStart.getTime(), isEnd: e.getTime() === segEnd.getTime() });
+    });
+
+    // Google Agenda do usuário: dia inteiro vira barra pelos dias; com horário vira chip.
+    googleEvents.forEach(g => {
+        const s = spanStartOfDay(parseLocalDt(g.start));
+        const e = g.all_day ? spanStartOfDay(parseLocalDt(g.end)) : new Date(s);
+        if (e < first || s > last) return;
+        const segStart = new Date(Math.max(s.getTime(), first.getTime()));
+        const segEnd = new Date(Math.min(e.getTime(), last.getTime()));
+        segments.push({ kind: 'google', id: g.id, title: g.title, all_day: g.all_day,
+                        timeLabel: g.all_day ? '' : hhmm(parseLocalDt(g.start)),
+                        colStart: Math.round((segStart - first) / 86400000), colEnd: Math.round((segEnd - first) / 86400000),
+                        isStart: s.getTime() === segStart.getTime(), isEnd: e.getTime() === segEnd.getTime() });
+    });
+
     return segments;
+}
+
+// Último dia (00:00) coberto por uma indisponibilidade. Um fim exatamente à
+// meia-noite (sem ser "dia inteiro") pertence ao dia anterior.
+function unavailLastDay(u) {
+    const e = parseLocalDt(u.end_at);
+    if (!u.all_day && e.getHours() === 0 && e.getMinutes() === 0 && e.getSeconds() === 0) e.setSeconds(-1);
+    return spanStartOfDay(e);
+}
+
+// 'YYYY-MM-DD HH:MM:SS' -> Date local (compatível com Safari).
+function parseLocalDt(s) { return new Date(String(s).replace(' ', 'T')); }
+function hhmm(d) { return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+// A data/hora tem horário de verdade (diferente de 00:00)? 00:00 = "dia inteiro".
+function hasTimePart(s) {
+    if (!s) return false;
+    const m = String(s).match(/[ T](\d{2}):(\d{2})/);
+    return !!m && !(m[1] === '00' && m[2] === '00');
+}
+
+// Chip de reunião (Agenda) ou de evento do Google dentro do calendário em mês/semana.
+function extEventHtml(seg, numCols) {
+    const left = (seg.colStart / numCols * 100).toFixed(2);
+    const width = ((seg.colEnd - seg.colStart + 1) / numCols * 100).toFixed(2);
+    const top = seg.lane * 26 + 2;
+    const icon = { meeting: 'bi-camera-video', unavail: 'bi-slash-circle' }[seg.kind] || 'bi-google';
+    const cls = { meeting: 'cal-ext-meeting', unavail: 'cal-ext-unavail' }[seg.kind] || 'cal-ext-google';
+    const time = seg.timeLabel ? '<span>' + escHtml(seg.timeLabel) + '</span>' : '';
+    return `<div class="cal-ext-chip ${cls}" style="left:${left}%;width:${width}%;top:${top}px;"
+        onclick="showCalEventInfo('${seg.kind}','${escAttr(String(seg.id))}')" title="${escAttr((seg.timeLabel ? seg.timeLabel + ' ' : '') + seg.title)}">
+        <i class="bi ${icon}"></i>${time}<span class="t">${escHtml(seg.title)}</span>
+    </div>`;
 }
 
 // Aloca "lanes" (linhas) para os segmentos evitando sobreposição horizontal.
@@ -3075,6 +3490,7 @@ function allocateSpanLanes(segments) {
 // Monta o HTML de uma barra de span (reaproveitado por Mês e faixa all-day).
 // numCols = número de colunas do intervalo (7 na semana, 1 no dia, 7 no mês).
 function spanEventHtml(seg, numCols, today) {
+    if (seg.kind === 'meeting' || seg.kind === 'google' || seg.kind === 'unavail') return extEventHtml(seg, numCols);
     const cat = deadlineCategory(seg, today);
     const left = (seg.colStart / numCols * 100).toFixed(2);
     const width = ((seg.colEnd - seg.colStart + 1) / numCols * 100).toFixed(2);
@@ -3192,7 +3608,7 @@ function renderCalendar(start, end) {
                 // Botão "+" (aparece no hover do dia): cria um card já com o prazo
                 // de entrega preenchido com este dia. Igual ao atalho da agenda.
                 html += `<div class="cal-month-day-num ${isOther?'other-month':''} ${isToday?'today':''} ${recClass}" ${recTitle}>
-                    <span class="day-number">${d.getDate()}</span>
+                    <span class="day-number" onclick="goToDay('${ymd}')" title="Ver o dia ${d.getDate()}">${d.getDate()}</span>
                     <button type="button" class="cal-day-add" title="Novo card com prazo ${d.getDate()}" onclick="openCreateForDate('${ymd}')" aria-label="Criar card neste dia">
                         <i class="bi bi-plus-lg"></i>
                     </button>
@@ -3224,67 +3640,279 @@ function renderCalendar(start, end) {
     }
 }
 
+// ---- Visão Dia/Semana: grade de horas ----
+// Itens com horário ficam na posição exata (altura = duração, lado a lado quando
+// se sobrepõem). Itens de "dia inteiro" e barras de vários dias ficam na faixa do
+// topo. Reuniões da Agenda e eventos do Google entram no horário certo.
+const TG_HOUR_PX = 48;
+
+function tgPad(n) { return String(n).padStart(2, '0'); }
+function tgMinutes(d) { return d.getHours() * 60 + d.getMinutes(); }
+function tgRange(startMin, endMin) {
+    const f = m => tgPad(Math.floor(m / 60) % 24) + ':' + tgPad(m % 60);
+    return f(startMin) + '–' + (endMin >= 1440 ? '24:00' : f(endMin));
+}
+
+// Distribui itens sobrepostos em colunas lado a lado (por grupo de sobreposição).
+function tgLayoutDay(items) {
+    items.sort((a, b) => a.startMin - b.startMin || b.endMin - a.endMin);
+    const clusters = [];
+    let cur = null;
+    items.forEach(it => {
+        if (!cur || it.startMin >= cur.end) { cur = { items: [], end: it.endMin }; clusters.push(cur); }
+        cur.items.push(it);
+        cur.end = Math.max(cur.end, it.endMin);
+    });
+    clusters.forEach(cl => {
+        const colEnds = [];
+        cl.items.forEach(it => {
+            let c = colEnds.findIndex(end => end <= it.startMin);
+            if (c < 0) { c = colEnds.length; colEnds.push(0); }
+            colEnds[c] = it.endMin;
+            it.col = c;
+        });
+        cl.items.forEach(it => { it.cols = colEnds.length; });
+    });
+    return items;
+}
+
+// Clique num espaço vazio da grade: cria um card com prazo naquele dia/horário (de 30 em 30 min).
+function tgSlotClick(ev, ymd, minHour) {
+    if (ev.target !== ev.currentTarget) return;
+    const mins = minHour * 60 + Math.floor((ev.offsetY / TG_HOUR_PX) * 2) * 30;
+    openCreateForDate(ymd, tgPad(Math.min(23, Math.floor(mins / 60))) + ':' + tgPad(mins % 60));
+}
+
+function tgEventHtml(it, minHour, today) {
+    const top = (it.startMin - minHour * 60) * TG_HOUR_PX / 60;
+    const height = Math.max(22, (it.endMin - it.startMin) * TG_HOUR_PX / 60 - 2);
+    const left = (it.col / it.cols * 100).toFixed(2);
+    const width = (100 / it.cols).toFixed(2);
+    let pos = `top:${top}px;height:${height}px;left:calc(${left}% + 1px);width:calc(${width}% - 3px);`;
+    const short = height < 40 ? 'is-short' : '';
+    const time = escHtml(tgRange(it.startMin, it.endMin));
+
+    if (it.kind === 'meeting') {
+        const m = it.m;
+        const sub = [m.client, (m.participants || []).join(', ')].filter(Boolean).join(' · ');
+        return `<div class="tg-ev ev-meeting ${short}" style="${pos}" onclick="showCalEventInfo('meeting','${escAttr(String(m.id))}')" title="${escAttr(m.title)}">
+            <span class="tg-ev-time"><i class="bi bi-camera-video"></i> ${time}</span>
+            <span class="tg-ev-title">${escHtml(m.title)}</span>
+            ${sub ? `<span class="tg-ev-sub">${escHtml(sub)}</span>` : ''}
+        </div>`;
+    }
+    if (it.kind === 'unavail') {
+        const u = it.u;
+        return `<div class="tg-ev ev-unavail ${short}" style="${pos}" onclick="showCalEventInfo('unavail','${escAttr(String(u.id))}')" title="${escAttr(u.user_name + ' indisponível' + (u.reason ? ': ' + u.reason : ''))}">
+            <span class="tg-ev-time"><i class="bi bi-slash-circle"></i> ${time}</span>
+            <span class="tg-ev-title">${escHtml(u.user_name)} · indisponível</span>
+            ${u.reason ? `<span class="tg-ev-sub">${escHtml(u.reason)}</span>` : ''}
+        </div>`;
+    }
+    if (it.kind === 'google') {
+        const g = it.g;
+        return `<div class="tg-ev ev-google ${short}" style="${pos}" onclick="showCalEventInfo('google','${escAttr(String(g.id))}')" title="${escAttr(g.title)}">
+            <span class="tg-ev-time"><i class="bi bi-google"></i> ${time}</span>
+            <span class="tg-ev-title">${escHtml(g.title)}</span>
+            ${g.location ? `<span class="tg-ev-sub">${escHtml(g.location)}</span>` : ''}
+        </div>`;
+    }
+    // card do Planejamento (desenvolvimento no mesmo dia ou prazo com horário)
+    const e = it.ev;
+    const cat = deadlineCategory(e, today);
+    const sub = [e.company_name, e.assigned_name].filter(Boolean).join(' · ');
+    const label = it.kind === 'due' ? 'Prazo · ' : '';
+    return `<div class="tg-ev cat-${cat.key} ${it.kind === 'due' ? 'is-due' : ''} ${short}"
+        style="${pos}background:${cat.bg};border-left-color:${cat.border};color:${cat.text};" onclick="openCardModal(${e.id})" title="${escAttr(label + e.title)}">
+        <span class="tg-ev-time">${time}</span>
+        <span class="tg-ev-title">${escHtml(label + e.title)}</span>
+        ${sub ? `<span class="tg-ev-sub">${escHtml(sub)}</span>` : ''}
+    </div>`;
+}
+
 function renderTimeGrid(container, startDate, numDays) {
     const days = ['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'];
     const today = startOfDay(new Date());
+    const todayYmd = calYmd(today);
 
-    // Barra única contínua (multi-dia) atravessando os dias — mesma lógica do
-    // Mês. Cards com start_date+end_date viram UMA barra que se estende, em vez
-    // de se repetir dia a dia na grade de horas.
     const gridDays = [];
     for (let d = 0; d < numDays; d++) {
         const dd = spanStartOfDay(startDate); dd.setDate(dd.getDate() + d);
         gridDays.push(dd);
     }
-    const spanSegments = buildSpanSegments(gridDays).filter(s => s.type === 'dev');
-    const spanLanes = allocateSpanLanes(spanSegments);
-    // Ids dos cards que já viram barra contínua: não repetir na grade de horas.
-    const spannedIds = new Set(spanSegments.map(s => s.id));
+    const ymds = gridDays.map(calYmd);
 
-    let html = '<div style="overflow-x:auto;"><table style="min-width:'+(numDays>1?'700px':'100%')+'"><thead><tr><th style="width:50px;"></th>';
-    for (let d = 0; d < numDays; d++) {
-        const dd = new Date(startDate); dd.setDate(dd.getDate() + d);
-        html += `<th>${days[dd.getDay()]} ${dd.getDate()}/${dd.getMonth()+1}</th>`;
-    }
-    html += '</tr></thead><tbody>';
+    // 1) Itens com horário, agrupados por dia (minutos desde 00:00).
+    const timed = {};
+    ymds.forEach(y => { timed[y] = []; });
+    const addTimed = (ymd, item) => { if (timed[ymd]) timed[ymd].push(item); };
+    const timedCardIds = new Set();
 
-    // Linha com a(s) barra(s) contínua(s), sem rótulo e sem fundo destacado.
-    if (spanSegments.length > 0) {
-        const bandHeight = spanLanes * 26 + 4;
-        html += '<tr>';
-        html += '<td style="padding:0;border:none;"></td>';
-        html += `<td colspan="${numDays}" style="padding:0;border:none;">
-            <div style="position:relative;min-height:${bandHeight}px;">`;
-        spanSegments.forEach(seg => {
-            html += spanEventHtml(seg, numDays, today);
-        });
-        html += `</div></td>`;
-        html += '</tr>';
-    }
-
-    for (let h = 6; h <= 22; h++) {
-        html += '<tr>';
-        html += `<td class="cal-time-label">${String(h).padStart(2,'0')}:00</td>`;
-        for (let d = 0; d < numDays; d++) {
-            const dd = new Date(startDate); dd.setDate(dd.getDate() + d);
-            html += '<td class="cal-time-slot" style="position:relative;">';
-            // Eventos de intervalo já estão na barra contínua acima; não repetir.
-            const hourEvents = getEventsForHour(dd, h).filter(e => !spannedIds.has(e.id));
-            hourEvents.forEach(e => {
-                const cat = deadlineCategory(e, today);
-                const pLabel = priorityLabelsJs[e.priority] || '';
-                html += `<div class="cal-time-event cat-${cat.key}" onclick="openCardModal(${e.id})" title="${escAttr(e.title)}"
-                    style="background:${cat.bg};border-left:3px solid ${cat.border};color:${cat.text};">
-                    <span class="cal-time-title">${escHtml(e.title)}</span>
-                    ${pLabel ? `<span class="cal-span-tag">${escHtml(pLabel)}</span>` : ''}
-                </div>`;
-            });
-            html += '</td>';
+    calendarEvents.forEach(e => {
+        // Desenvolvimento com horário no MESMO dia (ou sem fim): bloco no horário.
+        if (e.start_date && hasTimePart(e.start_date)) {
+            const s = parseLocalDt(e.start_date);
+            const en = e.end_date ? parseLocalDt(e.end_date) : null;
+            if (!en || calYmd(en) === calYmd(s)) {
+                const sMin = tgMinutes(s);
+                const eMin = (en && tgMinutes(en) > sMin) ? tgMinutes(en) : sMin + 60;
+                addTimed(calYmd(s), { kind: 'card', ev: e, startMin: sMin, endMin: Math.min(eMin, 1440) });
+                timedCardIds.add(e.id);
+            }
         }
-        html += '</tr>';
-    }
-    html += '</tbody></table></div>';
+        // Prazo com horário: marcador de 30 min no horário do prazo.
+        if (e.due_date && hasTimePart(e.due_date)) {
+            const dd = parseLocalDt(e.due_date);
+            const sMin = tgMinutes(dd);
+            addTimed(calYmd(dd), { kind: 'due', ev: e, startMin: sMin, endMin: Math.min(sMin + 30, 1440) });
+        }
+    });
+
+    calendarMeetings.forEach(m => {
+        const s = parseLocalDt(m.meeting_at), en = parseLocalDt(m.end_at);
+        const sMin = tgMinutes(s);
+        const eMin = calYmd(en) === calYmd(s) ? tgMinutes(en) : 1440;
+        addTimed(calYmd(s), { kind: 'meeting', m: m, startMin: sMin, endMin: Math.max(eMin, sMin + 15) });
+    });
+
+    googleEvents.forEach(g => {
+        if (g.all_day) return;
+        const s = parseLocalDt(g.start), en = parseLocalDt(g.end);
+        const sMin = tgMinutes(s);
+        const eMin = calYmd(en) === calYmd(s) ? tgMinutes(en) : 1440;
+        addTimed(calYmd(s), { kind: 'google', g: g, startMin: sMin, endMin: Math.max(eMin, sMin + 15) });
+    });
+
+    // Indisponibilidade com horário: um bloco por dia coberto (recortado ao dia).
+    // As de dia inteiro vão para a faixa "dia todo".
+    calendarUnavail.forEach(u => {
+        if (u.all_day) return;
+        const us = parseLocalDt(u.start_at).getTime(), ue = parseLocalDt(u.end_at).getTime();
+        ymds.forEach((y, i) => {
+            const dayStart = gridDays[i].getTime(), dayEnd = dayStart + 86400000;
+            const s = Math.max(us, dayStart), e = Math.min(ue, dayEnd);
+            if (e <= s) return;
+            addTimed(y, { kind: 'unavail', u: u, startMin: Math.round((s - dayStart) / 60000), endMin: Math.min(Math.round((e - dayStart) / 60000), 1440) });
+        });
+    });
+
+    // 2) Faixa "dia todo": barras de vários dias, prazos sem horário, eventos de dia inteiro do Google.
+    const bandSegs = buildSpanSegments(gridDays).filter(s => {
+        if (s.kind === 'google') return s.all_day;
+        if (s.kind === 'unavail') return !!s.all_day;
+        if (s.kind === 'meeting') return false;
+        if (s.type === 'dev') return !timedCardIds.has(s.id);
+        if (s.type === 'due') return !hasTimePart(s.due_date);
+        return false;
+    });
+    const laneCount = allocateSpanLanes(bandSegs);
+
+    // 3) Faixa de horas: padrão 06–22h, estendida se houver algo fora dela.
+    let minHour = 6, maxHour = 22;
+    ymds.forEach(y => timed[y].forEach(it => {
+        minHour = Math.min(minHour, Math.floor(it.startMin / 60));
+        maxHour = Math.max(maxHour, Math.ceil(it.endMin / 60) - 1);
+    }));
+    minHour = Math.max(0, minHour);
+    maxHour = Math.min(23, maxHour);
+    const bodyHeight = (maxHour - minHour + 1) * TG_HOUR_PX;
+
+    const prevScroll = (document.getElementById('tg-body') || {}).scrollTop;
+
+    let html = `<div class="tg-scroll"><div class="tg-wrap ${numDays > 1 ? 'is-week' : ''}" style="--tg-days:${numDays};--tg-hour:${TG_HOUR_PX}px;">`;
+
+    html += '<div class="tg-row tg-head"><div class="tg-corner"></div>';
+    gridDays.forEach((dd, i) => {
+        html += `<div class="tg-dayhead ${ymds[i] === todayYmd ? 'is-today' : ''}" onclick="goToDay('${ymds[i]}')" title="Ver só este dia">${days[dd.getDay()]} <b>${dd.getDate()}</b>/${dd.getMonth() + 1}</div>`;
+    });
+    html += '</div>';
+
+    html += `<div class="tg-row tg-allday"><div class="tg-allday-label">dia todo</div>
+        <div class="tg-allday-band" style="min-height:${bandSegs.length ? laneCount * 26 + 6 : 24}px;">`;
+    bandSegs.forEach(seg => { html += spanEventHtml(seg, numDays, today); });
+    html += '</div></div>';
+
+    html += '<div class="tg-body" id="tg-body">';
+    html += `<div class="tg-row" style="height:${bodyHeight}px;margin-top:8px;"><div class="tg-gutter">`;
+    for (let h = minHour; h <= maxHour; h++) html += `<div class="tg-hour-label">${tgPad(h)}:00</div>`;
+    html += '</div>';
+    gridDays.forEach((dd, i) => {
+        const ymd = ymds[i];
+        const rec = recessForYmd(ymd);
+        html += `<div class="tg-col ${ymd === todayYmd ? 'is-today' : ''} ${rec ? 'is-recess' : ''}"
+            onclick="tgSlotClick(event,'${ymd}',${minHour})" ${rec ? `title="Recesso: ${escAttr(rec.title)}"` : ''}>`;
+        tgLayoutDay(timed[ymd]).forEach(it => { html += tgEventHtml(it, minHour, today); });
+        if (ymd === todayYmd) {
+            const nowMin = tgMinutes(new Date());
+            if (nowMin >= minHour * 60 && nowMin < (maxHour + 1) * 60) {
+                html += `<div class="tg-now" style="top:${(nowMin - minHour * 60) * TG_HOUR_PX / 60}px;"></div>`;
+            }
+        }
+        html += '</div>';
+    });
+    html += '</div></div></div></div>';
     container.innerHTML = html;
+
+    // Rolagem: na troca de visão/Hoje vai para a hora atual (ou 08:00); ao navegar mantém onde estava.
+    const body = document.getElementById('tg-body');
+    if (body) {
+        if (tgScrollPending || prevScroll == null) {
+            const focusMin = ymds.indexOf(todayYmd) !== -1 ? Math.max(tgMinutes(new Date()) - 90, 0) : 8 * 60 - 30;
+            body.scrollTop = Math.max(0, (Math.max(focusMin, minHour * 60) - minHour * 60) * TG_HOUR_PX / 60);
+            tgScrollPending = false;
+        } else {
+            body.scrollTop = prevScroll;
+        }
+    }
+}
+
+// Detalhes de uma reunião da Agenda ou de um evento do Google (somente leitura).
+function showCalEventInfo(kind, id) {
+    const titleEl = document.getElementById('calInfoTitle');
+    const bodyEl = document.getElementById('calInfoBody');
+    const footEl = document.getElementById('calInfoFooter');
+    const row = (icon, text) => text ? `<div class="mb-2"><i class="bi ${icon} text-muted me-2"></i>${text}</div>` : '';
+    const fmtRange = (a, b) => {
+        const da = parseLocalDt(a), db = parseLocalDt(b);
+        const day = da.toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: 'long' });
+        return day + ' · ' + hhmm(da) + '–' + hhmm(db);
+    };
+    let btns = '';
+
+    if (kind === 'meeting') {
+        const m = calendarMeetings.find(x => String(x.id) === String(id));
+        if (!m) return;
+        titleEl.innerHTML = '<i class="bi bi-camera-video text-primary"></i> ' + escHtml(m.title);
+        bodyEl.innerHTML =
+            row('bi-clock', escHtml(fmtRange(m.meeting_at, m.end_at))) +
+            row('bi-tag', escHtml(m.type_label) + ' · ' + escHtml(m.status_label)) +
+            row('bi-person-badge', m.client ? 'Cliente: ' + escHtml(m.client) : '') +
+            row('bi-person', m.assigned_name ? 'Responsável: ' + escHtml(m.assigned_name) : '') +
+            row('bi-people', (m.participants || []).length ? 'Participantes: ' + escHtml(m.participants.join(', ')) : '');
+        if (m.meet_link) btns += `<a class="btn btn-sm btn-primary" href="${escAttr(m.meet_link)}" target="_blank" rel="noopener"><i class="bi bi-camera-video"></i> Entrar na reunião</a>`;
+        if (CAN_OPEN_AGENDA) btns += `<a class="btn btn-sm btn-outline-secondary" href="${BASE}agenda"><i class="bi bi-calendar-event"></i> Abrir na Agenda</a>`;
+    } else if (kind === 'unavail') {
+        const u = calendarUnavail.find(x => String(x.id) === String(id));
+        if (!u) return;
+        titleEl.innerHTML = '<i class="bi bi-slash-circle text-secondary"></i> ' + escHtml(u.user_name) + ' · indisponível';
+        bodyEl.innerHTML =
+            row('bi-clock', escHtml(unavailWhenLabel(u))) +
+            row('bi-chat-left-text', escHtml(u.reason));
+        if (u.can_manage) btns += `<button type="button" class="btn btn-sm btn-outline-danger" onclick="deleteUnavail(${Number(u.id)})"><i class="bi bi-trash"></i> Excluir</button>`;
+    } else {
+        const g = googleEvents.find(x => String(x.id) === String(id));
+        if (!g) return;
+        titleEl.innerHTML = '<i class="bi bi-google"></i> ' + escHtml(g.title);
+        bodyEl.innerHTML = (g.all_day
+            ? row('bi-clock', 'Dia inteiro · ' + escHtml(g.start_date.split('-').reverse().join('/')) + (g.end_date !== g.start_date ? ' a ' + escHtml(g.end_date.split('-').reverse().join('/')) : ''))
+            : row('bi-clock', escHtml(fmtRange(g.start, g.end)))) +
+            row('bi-geo-alt', escHtml(g.location)) +
+            '<div class="text-muted small mt-2">Evento do seu Google Agenda (somente leitura).</div>';
+        if (g.meet_link) btns += `<a class="btn btn-sm btn-primary" href="${escAttr(g.meet_link)}" target="_blank" rel="noopener"><i class="bi bi-camera-video"></i> Entrar (Meet)</a>`;
+        if (g.html_link) btns += `<a class="btn btn-sm btn-outline-secondary" href="${escAttr(g.html_link)}" target="_blank" rel="noopener"><i class="bi bi-box-arrow-up-right"></i> Abrir no Google</a>`;
+    }
+    footEl.innerHTML = btns + '<button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Fechar</button>';
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('calInfoModal')).show();
 }
 
 // === INIT QUILL ===

@@ -47,6 +47,7 @@ class AgendaController extends Controller
             'companies' => $companies,
             'participants' => $participants,
             'isAdmin' => $user['role'] === 'super_admin',
+            'googleCalendar' => (new GoogleUserCalendar())->statusFor((int) $user['id']),
         ]);
     }
 
@@ -319,6 +320,16 @@ class AgendaController extends Controller
             $this->json(['error' => 'A data e o horário da reunião não podem estar no passado.'], 400);
         }
 
+        // Recorrência ("Repetir"): valida antes de criar a reunião.
+        $recParsed = RecurrenceRules::parse($_POST);
+        if ($recParsed['error']) {
+            $this->json(['error' => $recParsed['error']], 400);
+        }
+        $recConfig = $recParsed['config'];
+        if ($recConfig && empty($data['meeting_at'])) {
+            $this->json(['error' => 'Informe a data e o horário da reunião para repetir.'], 400);
+        }
+
         try {
             $id = $this->model->create($data);
         } catch (\Throwable $e) {
@@ -392,7 +403,55 @@ class AgendaController extends Controller
         // (sala criada antes do save via modal — meeting_id ficava NULL).
         $this->syncNativeRoomLink($id, $autoRecord);
 
-        $this->json(['success' => true, 'meeting' => $this->model->findById($id)]);
+        // Demais ocorrências da série (convites saem só para a primeira).
+        $recurrenceCount = 1;
+        if ($recConfig) {
+            $recurrenceCount = $this->createRecurringMeetings((int) $id, $recConfig, $participantIds, $clients);
+        }
+
+        $this->json(['success' => true, 'meeting' => $this->model->findById($id), 'recurrence_count' => $recurrenceCount]);
+    }
+
+    /**
+     * Gera as repetições de uma reunião recém-criada. Cada ocorrência é uma
+     * reunião independente (mesmo recurrence_group), com os mesmos participantes,
+     * clientes e link. Sem convites/notificações: o convite sai só para a primeira.
+     * Retorna o total da série (a primeira inclusive).
+     */
+    private function createRecurringMeetings(int $firstId, array $config, array $participantIds, array $clients): int
+    {
+        $first = $this->model->findById($firstId);
+        if (!$first || empty($first['meeting_at'])) return 1;
+
+        $hasGroup = SchemaInfo::hasColumn('agenda_meetings', 'recurrence_group');
+        $group = RecurrenceRules::newGroup();
+        if ($hasGroup) $this->model->update($firstId, ['recurrence_group' => $group]);
+
+        $copyFields = ['title', 'meeting_type', 'contact_id', 'client_name', 'client_phone', 'client_email',
+                       'assigned_to', 'created_by', 'urgency', 'temperature', 'notes', 'auto_record',
+                       'external_guests', 'register_google', 'meet_link'];
+        $dates = RecurrenceRules::occurrences($first['meeting_at'], $config);
+        $total = 1;
+        foreach (array_slice($dates, 1) as $occurrence) {
+            $copy = [];
+            foreach ($copyFields as $f) {
+                if (array_key_exists($f, $first)) $copy[$f] = $first[$f];
+            }
+            $copy['status'] = 'agendada';
+            $copy['meeting_at'] = $occurrence;
+            $copy['position'] = 0;
+            if ($hasGroup) $copy['recurrence_group'] = $group;
+            try {
+                $newId = $this->model->create($copy);
+                if (!empty($participantIds)) $this->model->setParticipants($newId, $participantIds);
+                if (!empty($clients)) $this->model->setClients($newId, $clients);
+                $total++;
+            } catch (\Throwable $e) {
+                Logger::exception($e, ['ctx' => 'agenda/recurrence', 'meeting' => $firstId]);
+                break;
+            }
+        }
+        return $total;
     }
 
     /**
@@ -1113,21 +1172,22 @@ class AgendaController extends Controller
         $messageStats = $msgModel->getMessageStatsByUser($startDate, $endDate, $filterUserId);
         $responseStats = $msgModel->getContactResponseStats($startDate, $endDate, $filterUserId);
 
-        // Métricas de e-mail prospecção
+        // Métricas de e-mail: por RESPONSÁVEL (dono do lead), a mesma fonte do
+        // Dashboard CRM. Antes só contava o espelho do histórico, creditado ao
+        // dono da conta de envio, o que subcontava a captação automática e
+        // creditava o envio a quem só tem a conta de e-mail.
         $emailModel = new EmailProspection();
-        $emailStats = $emailModel->getStatsByUser($startDate, $endDate, $filterUserId);
+        $emailStats = $emailModel->getStatsByOwner($startDate, $endDate, $filterUserId);
 
         // Métricas de fechamento (próprio vs terceiros)
         $closingStats = $this->model->getClosingStats($startDate, $endDate, $filterUserId);
 
-        // Série mensal (gráfico) — cobre o período filtrado (mínimo 6 meses para
-        // manter a leitura de tendência) em vez de sempre os últimos 6 meses.
-        $trendMonths = $this->monthsBetween($startDate, $endDate);
-        $trend = $this->model->getMonthlyTrend(max(6, $trendMonths), $filterUserId, $endDate);
-
         // Lista de usuários comerciais (para filtro no admin)
         $userModel = new User();
-        $comerciais = $userModel->getByRoles(['super_admin', 'comercial', 'marketing']);
+        $comerciais = $userModel->getByRoles(CommercialDashboardRules::FILTER_ROLES);
+
+        // Administradores/equipe técnica só entram no comparativo quando pedido.
+        $includeTeam = $user['role'] === 'super_admin' && !empty($_GET['incluir_equipe']);
 
         // Monta dados consolidados por usuário para a tabela comparativa.
         // Inclui TODAS as fontes no union (inclusive closingStats e uniqueContacts),
@@ -1145,12 +1205,14 @@ class AgendaController extends Controller
 
         // Buscar nomes de todos os usuários envolvidos para evitar "Usuário #ID"
         $userNames = [];
+        $userRoles = [];
         if (!empty($allUserIds)) {
             $db = Database::getInstance();
             $placeholders = implode(',', array_fill(0, count($allUserIds), '?'));
-            $nameRows = $db->fetchAll("SELECT id, name FROM users WHERE id IN ($placeholders)", array_values($allUserIds));
+            $nameRows = $db->fetchAll("SELECT id, name, role FROM users WHERE id IN ($placeholders)", array_values($allUserIds));
             foreach ($nameRows as $nr) {
                 $userNames[$nr['id']] = $nr['name'];
+                $userRoles[(int) $nr['id']] = $nr['role'];
             }
         }
 
@@ -1187,8 +1249,19 @@ class AgendaController extends Controller
             ];
         }
 
+        // Só a equipe comercial (ou a pessoa escolhida no filtro) entra na tabela e nos totais.
+        $tableData = CommercialDashboardRules::visibleRows($tableData, $userRoles, $filterUserId, $includeTeam);
+
         // Ordena por total de conversões (desc)
         usort($tableData, fn($a, $b) => $b['convertida'] <=> $a['convertida']);
+
+        // Série mensal (gráfico) — cobre o período filtrado (mínimo 6 meses para
+        // manter a leitura de tendência) e as mesmas pessoas da tabela.
+        $trendMonths = $this->monthsBetween($startDate, $endDate);
+        $trend = $this->model->getMonthlyTrend(
+            max(6, $trendMonths), $filterUserId, $endDate,
+            $filterUserId ? null : CommercialDashboardRules::visibleUserIds($tableData)
+        );
 
         $this->view('agenda/dashboard', [
             'user' => $user,
@@ -1199,6 +1272,8 @@ class AgendaController extends Controller
             'endDate' => $endDate,
             'filterUserId' => $filterUserId,
             'isAdmin' => $user['role'] === 'super_admin',
+            'includeTeam' => $includeTeam,
+            'periodPresets' => CommercialDashboardRules::periodPresets(),
         ]);
     }
 

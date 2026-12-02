@@ -673,6 +673,10 @@
             <div class="card-header bg-white"><h6 class="mb-0" style="font-size:0.9rem"><i class="bi bi-google"></i> Google Agenda / Meet</h6></div>
             <div class="card-body">
                 <small class="text-muted d-block mb-3">Integração para criar eventos no Google Agenda com link do Google Meet ao agendar reuniões. Crie credenciais OAuth (tipo Web) no Google Cloud com o escopo <code>https://www.googleapis.com/auth/calendar</code> e gere um <strong>refresh token</strong> offline.</small>
+                <div class="alert alert-light border small py-2 mb-3">
+                    <strong><i class="bi bi-person-check"></i> Conexão de cada usuário:</strong> com o <em>Client ID</em> e o <em>Client Secret</em> abaixo preenchidos, cada pessoa vê o botão <strong>Conectar Google Agenda</strong> no Planejamento e na Agenda e traz os próprios eventos para o calendário (somente leitura). Sem Client ID/Secret o botão não aparece.<br>
+                    No Google Cloud, em <em>URIs de redirecionamento autorizados</em>, cadastre: <code><?= escape(GoogleUserCalendar::redirectUri()) ?></code> e ative a <em>Google Calendar API</em>.
+                </div>
                 <div class="row g-2">
                     <div class="col-md-6">
                         <label class="form-label fw-medium small">Client ID</label>

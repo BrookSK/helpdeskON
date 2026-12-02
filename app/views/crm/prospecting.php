@@ -89,6 +89,18 @@
 
     <!-- Lista de campanhas -->
     <div class="card" id="tab-campaigns">
+        <?php
+        $campActive = 0; $campInactive = 0;
+        foreach (($campaigns ?: []) as $cc) { if (!empty($cc['is_active'])) $campActive++; else $campInactive++; }
+        ?>
+        <div class="card-header bg-white d-flex flex-wrap align-items-center gap-2 py-2">
+            <label for="camp-status-filter" class="small text-muted mb-0">Mostrar:</label>
+            <select id="camp-status-filter" class="form-select form-select-sm" style="width:auto;" onchange="filterCampaignsByStatus(this.value)" aria-label="Filtrar campanhas por situação">
+                <option value="all">Todas (<?= $campActive + $campInactive ?>)</option>
+                <option value="active">Ativas (<?= $campActive ?>)</option>
+                <option value="inactive">Inativas (<?= $campInactive ?>)</option>
+            </select>
+        </div>
         <div class="card-body p-0">
             <div class="table-responsive">
                 <table class="table table-hover align-middle mb-0" style="font-size:0.85rem;">
@@ -108,7 +120,7 @@
                     </thead>
                     <tbody>
                         <?php foreach (($campaigns ?: []) as $c): ?>
-                        <tr data-id="<?= $c['id'] ?>">
+                        <tr data-id="<?= $c['id'] ?>" data-status="<?= !empty($c['is_active']) ? 'active' : 'inactive' ?>">
                             <td class="fw-semibold"><?= escape($c['name']) ?><br><small class="text-muted"><?= escape($c['assigned_name'] ?? 'Sem responsável') ?></small></td>
                             <td class="small">
                                 <?php if (($c['lead_source'] ?? 'apollo') === 'my_leads'): ?>
@@ -151,6 +163,8 @@
                         <?php endforeach; ?>
                         <?php if (empty($campaigns)): ?>
                         <tr><td colspan="10" class="text-center text-muted py-4">Nenhuma campanha. Clique em "Nova campanha".</td></tr>
+                        <?php else: ?>
+                        <tr id="camp-filter-empty" style="display:none;"><td colspan="10" class="text-center text-muted py-4">Nenhuma campanha nesta situação.</td></tr>
                         <?php endif; ?>
                     </tbody>
                 </table>
@@ -841,6 +855,28 @@ function chipRenderAll(values) {
         chipRender(cs, arr);
     });
 }
+
+// ===== Filtro de campanhas: ativas / inativas / todas =====
+function filterCampaignsByStatus(status) {
+    let shown = 0;
+    document.querySelectorAll('#tab-campaigns tbody tr[data-status]').forEach(tr => {
+        const ok = status === 'all' || tr.dataset.status === status;
+        tr.style.display = ok ? '' : 'none';
+        if (ok) shown++;
+    });
+    const empty = document.getElementById('camp-filter-empty');
+    if (empty) empty.style.display = shown === 0 ? '' : 'none';
+    try { localStorage.setItem('prospCampStatus', status); } catch (e) {}
+}
+document.addEventListener('DOMContentLoaded', function () {
+    const sel = document.getElementById('camp-status-filter');
+    if (!sel) return;
+    let saved = 'all';
+    try { saved = localStorage.getItem('prospCampStatus') || 'all'; } catch (e) {}
+    if (['all','active','inactive'].indexOf(saved) === -1) saved = 'all';
+    sel.value = saved;
+    filterCampaignsByStatus(saved);
+});
 
 // ===== Abas =====
 function switchProspectTab(tab) {

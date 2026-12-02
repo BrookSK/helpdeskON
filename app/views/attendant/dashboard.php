@@ -14,6 +14,8 @@
         </div>
     </div>
 
+    <?php require APP_PATH . '/views/planning/_pending_client_banner.php'; ?>
+
     <div class="row g-3 mb-4">
         <div class="col-4 col-md-2">
             <div class="card stat-card">

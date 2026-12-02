@@ -384,6 +384,15 @@ class TicketsController extends Controller
         // mostrar 500. Logamos e seguimos — o card, se faltar, é recriado sob
         // demanda em showCard().
         try {
+            // Criar card automático no Planejamento (antes dos avisos: a notificação
+            // de "cliente criou um card" leva o link direto do card).
+            try {
+                $ticket = $this->ticketModel->findById($ticketId);
+                (new PlanningCard())->createFromTicket($ticket);
+            } catch (\Throwable $e) {
+                Logger::exception($e, ['ctx' => 'tickets/store:planning-card', 'ticket_id' => $ticketId]);
+            }
+
             // Enviar notificação (lógica compartilhada com a criação via API).
             (new TicketNotificationService())->notifyNewTicket($ticketId);
 
@@ -392,11 +401,6 @@ class TicketsController extends Controller
             foreach ($attendantIds as $aId) {
                 $this->notifyAssignment($ticketId, $aId, 'atendente');
             }
-
-            // Criar card automático no Planejamento
-            $ticket = $this->ticketModel->findById($ticketId);
-            $planningCard = new PlanningCard();
-            $planningCard->createFromTicket($ticket);
         } catch (\Throwable $e) {
             Logger::exception($e, ['ctx' => 'tickets/store:after-create', 'ticket_id' => $ticketId]);
         }

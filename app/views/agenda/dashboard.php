@@ -49,17 +49,27 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
                 <div>
                     <label class="form-label small mb-0">Usuário</label>
                     <select name="user_id" class="form-select form-select-sm">
-                        <option value="">Todos</option>
+                        <option value="">Equipe comercial</option>
                         <?php foreach ($comerciais as $c): ?>
                         <option value="<?= $c['id'] ?>" <?= $filterUserId == $c['id'] ? 'selected' : '' ?>><?= escape($c['name']) ?> (<?= roleLabel($c['role']) ?>)</option>
                         <?php endforeach; ?>
                     </select>
+                </div>
+                <div class="form-check mb-1">
+                    <input class="form-check-input" type="checkbox" name="incluir_equipe" value="1" id="incEquipe" <?= !empty($includeTeam) ? 'checked' : '' ?>>
+                    <label class="form-check-label small" for="incEquipe">Incluir administradores</label>
                 </div>
                 <?php endif; ?>
                 <div>
                     <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-funnel"></i> Filtrar</button>
                 </div>
             </form>
+            <div class="d-flex flex-wrap gap-1 mt-2">
+                <?php foreach (($periodPresets ?? []) as $label => $range): ?>
+                <a class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:.75rem"
+                   href="?<?= escape(http_build_query(array_filter(['start' => $range[0], 'end' => $range[1], 'user_id' => $filterUserId ?: null, 'incluir_equipe' => !empty($includeTeam) ? 1 : null]))) ?>"><?= escape($label) ?></a>
+                <?php endforeach; ?>
+            </div>
         </div>
     </div>
 
