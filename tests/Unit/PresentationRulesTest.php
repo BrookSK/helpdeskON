@@ -96,6 +96,83 @@ final class PresentationRulesTest extends TestCase
         $this->assertSame('', PresentationRules::safeImage('uploads/presentation/x.php'));
     }
 
+    public function testSafeLinkAceitaWhatsappAgendaEmailETelefone(): void
+    {
+        $this->assertSame('https://wa.me/5517999999999', PresentationRules::safeLink('https://wa.me/5517999999999'));
+        $this->assertSame('https://calendly.com/on/reuniao', PresentationRules::safeLink('calendly.com/on/reuniao'));
+        $this->assertSame('https://wa.me/5517999999999?text=Ol%C3%A1', PresentationRules::safeLink('  wa.me/5517999999999?text=Ol%C3%A1 '));
+        $this->assertSame('mailto:comercial@onsolutionsbrasil.com.br', PresentationRules::safeLink('mailto:comercial@onsolutionsbrasil.com.br'));
+        $this->assertSame('tel:+5517999999999', PresentationRules::safeLink('tel:+5517999999999'));
+    }
+
+    public function testSafeLinkRecusaEsquemasPerigososEEntradaInvalida(): void
+    {
+        foreach (['javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'data:text/html,<b>x</b>', 'vbscript:x', 'ftp://x.com/a', '', '   ', 'texto sem link', 'https://a.com/"onclick="x', "https://a.com/\nx"] as $bad) {
+            $this->assertSame('', PresentationRules::safeLink($bad), 'deveria recusar: ' . $bad);
+        }
+    }
+
+    public function testSanitizeGuardaBotaoDaChamadaFinal(): void
+    {
+        $out = PresentationRules::sanitizeSections([
+            ['type' => 'cta', 'title' => 'Vamos conversar ?', 'button_text' => '  Agendar reunião  ', 'button_url' => 'wa.me/5517999999999'],
+            ['type' => 'cta', 'title' => 'B', 'button_text' => 'Clique', 'button_url' => 'javascript:alert(1)'],
+            ['type' => 'text', 'title' => 'C'],
+        ]);
+        $this->assertSame('Agendar reunião', $out[0]['button_text']);
+        $this->assertSame('https://wa.me/5517999999999', $out[0]['button_url']);
+        $this->assertSame('', $out[1]['button_url']);
+        $this->assertSame('', $out[2]['button_url']);
+        $this->assertSame('', $out[2]['button_text']);
+    }
+
+    public function testSafeVideoSoAceitaVideoEnviadoPelaTela(): void
+    {
+        $this->assertSame('uploads/presentation/presvid_1_2.mp4', PresentationRules::safeVideo('uploads/presentation/presvid_1_2.mp4'));
+        $this->assertSame('uploads/presentation/presvid_1_2.webm', PresentationRules::safeVideo('uploads\\presentation\\presvid_1_2.webm'));
+        $this->assertSame('uploads/presentation/presvid_1_2.mov', PresentationRules::safeVideo('uploads/presentation/presvid_1_2.mov'));
+        foreach (['', 'https://evil.test/v.mp4', 'uploads/presentation/../brand/v.mp4', 'uploads/brand/v.mp4',
+                  'uploads/presentation/a/v.mp4', 'uploads/presentation/v.php', 'uploads/presentation/v.png', 'javascript:alert(1)'] as $bad) {
+            $this->assertSame('', PresentationRules::safeVideo($bad), 'deveria recusar: ' . $bad);
+        }
+    }
+
+    public function testVideoAceitaSoFormatosQueONavegadorToca(): void
+    {
+        $this->assertSame('mp4', PresentationRules::videoExtensionForMime('video/mp4'));
+        $this->assertSame('webm', PresentationRules::videoExtensionForMime(' VIDEO/WEBM '));
+        $this->assertSame('mov', PresentationRules::videoExtensionForMime('video/quicktime'));
+        $this->assertNull(PresentationRules::videoExtensionForMime('video/x-msvideo'));
+        $this->assertNull(PresentationRules::videoExtensionForMime('application/x-php'));
+        $this->assertNull(PresentationRules::videoExtensionForMime(null));
+    }
+
+    public function testLimiteDeTamanhoDoVideo(): void
+    {
+        $this->assertTrue(PresentationRules::isVideoSizeAllowed(1));
+        $this->assertTrue(PresentationRules::isVideoSizeAllowed(PresentationRules::MAX_VIDEO_BYTES));
+        $this->assertFalse(PresentationRules::isVideoSizeAllowed(PresentationRules::MAX_VIDEO_BYTES + 1));
+        $this->assertFalse(PresentationRules::isVideoSizeAllowed(0));
+        $this->assertFalse(PresentationRules::isVideoSizeAllowed('abc'));
+    }
+
+    public function testSanitizeGuardaVideoSoEmSecaoDeTexto(): void
+    {
+        $v = 'uploads/presentation/presvid_1_2.mp4';
+        $out = PresentationRules::sanitizeSections([
+            ['type' => 'list', 'title' => 'Quem somos', 'video' => $v],
+            ['type' => 'text', 'title' => 'T', 'video' => $v],
+            ['type' => 'cards', 'title' => 'Clientes', 'video' => $v],
+            ['type' => 'list', 'title' => 'Sem vídeo'],
+            ['type' => 'list', 'title' => 'Inválido', 'video' => 'https://evil.test/v.mp4'],
+        ]);
+        $this->assertSame($v, $out[0]['video']);
+        $this->assertSame($v, $out[1]['video']);
+        $this->assertSame('', $out[2]['video']);
+        $this->assertSame('', $out[3]['video']);
+        $this->assertSame('', $out[4]['video']);
+    }
+
     public function testSanitizeMantemDestaque(): void
     {
         $out = PresentationRules::sanitizeSections([['type' => 'table', 'title' => 'T', 'note' => '  Atenção  ']]);

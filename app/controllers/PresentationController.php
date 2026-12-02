@@ -135,6 +135,51 @@ class PresentationController extends Controller
         $this->json(['success' => true, 'path' => PresentationRules::UPLOAD_DIR . '/' . $name]);
     }
 
+    /**
+     * Upload do vídeo institucional de uma seção (POST multipart, campo "video").
+     * Valida pelo tipo REAL do conteúdo (finfo), aceita MP4/WEBM/MOV até 200 MB
+     * e devolve o caminho relativo para gravar na seção.
+     */
+    public function uploadVideo()
+    {
+        $this->requireModule('presentations');
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        // Arquivo maior que post_max_size chega sem $_POST/$_FILES: avisa em vez de "nenhum arquivo".
+        if (empty($_FILES) && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
+            $this->json(['error' => 'O vídeo passou do limite de upload do servidor.'], 413);
+        }
+        $file = $_FILES['video'] ?? null;
+        $err = $file['error'] ?? UPLOAD_ERR_NO_FILE;
+        if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
+            $this->json(['error' => 'O vídeo passou do limite de upload do servidor.'], 413);
+        }
+        if (!$file || $err !== UPLOAD_ERR_OK || empty($file['tmp_name']) || !is_uploaded_file($file['tmp_name'])) {
+            $this->json(['error' => 'Nenhum vídeo recebido.'], 400);
+        }
+        if (!PresentationRules::isVideoSizeAllowed($file['size'] ?? 0)) {
+            $this->json(['error' => 'O vídeo deve ter no máximo 200 MB.'], 400);
+        }
+        $mime = null;
+        if (function_exists('finfo_open')) {
+            $fi = finfo_open(FILEINFO_MIME_TYPE);
+            $mime = finfo_file($fi, $file['tmp_name']) ?: null;
+            finfo_close($fi);
+        }
+        $ext = PresentationRules::videoExtensionForMime($mime);
+        if ($ext === null) {
+            $this->json(['error' => 'Formato inválido. Use MP4 (recomendado), WEBM ou MOV.'], 400);
+        }
+        $dir = PUBLIC_PATH . '/' . PresentationRules::UPLOAD_DIR;
+        if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
+            $this->json(['error' => 'Não foi possível criar a pasta de vídeos.'], 500);
+        }
+        $name = ImageUploadRules::safeFileName('presvid', $ext);
+        if (!move_uploaded_file($file['tmp_name'], $dir . '/' . $name)) {
+            $this->json(['error' => 'Falha ao salvar o vídeo.'], 500);
+        }
+        $this->json(['success' => true, 'path' => PresentationRules::UPLOAD_DIR . '/' . $name]);
+    }
+
     /** Ativa o link público e devolve a URL compartilhável. */
     public function publish($id = null)
     {

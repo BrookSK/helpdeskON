@@ -100,6 +100,31 @@ class WhatsappNotifier
     }
 
     /**
+     * Trava central de envio individual. Barra (e registra no log) quando:
+     *  - estamos em teste (PHPUnit/E2E): teste nunca envia WhatsApp de verdade;
+     *  - o número é de um usuário INATIVO (ex.: funcionário desligado) e de
+     *    nenhum usuário ativo.
+     * Falha na consulta nunca bloqueia o envio legítimo.
+     */
+    private static function isSendBlocked($phone): bool
+    {
+        if (TicketNotificationService::externalAlertsDisabled()) {
+            self::log("BLOQUEADO (ambiente de teste) phone={$phone}");
+            return true;
+        }
+        try {
+            $users = Database::getInstance()->fetchAll("SELECT phone, is_active FROM users WHERE phone IS NOT NULL AND phone <> ''");
+            if (WhatsappRecipientRules::isBlocked($phone, $users)) {
+                self::log("BLOQUEADO (usuario inativo) phone={$phone}");
+                return true;
+            }
+        } catch (\Throwable $e) {
+            // sem a tabela/coluna: segue o fluxo normal
+        }
+        return false;
+    }
+
+    /**
      * Envia uma mensagem de texto para um número individual (contato) e registra
      * no histórico do chat (whatsapp_messages), para aparecer na janela do chat.
      * Cria/atualiza o contato se necessário.
@@ -109,6 +134,9 @@ class WhatsappNotifier
     public static function sendToPhone($phone, $message, $contactName = null)
     {
         if (empty($phone) || empty($message)) {
+            return false;
+        }
+        if (self::isSendBlocked($phone)) {
             return false;
         }
 
@@ -180,6 +208,9 @@ class WhatsappNotifier
     public static function sendDocumentToPhone($phone, string $base64, string $fileName, string $mimetype = 'application/pdf', string $caption = '', $contactName = null)
     {
         if (empty($phone) || $base64 === '') {
+            return false;
+        }
+        if (self::isSendBlocked($phone)) {
             return false;
         }
         $db = Database::getInstance();

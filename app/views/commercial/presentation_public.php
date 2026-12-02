@@ -179,7 +179,18 @@ foreach ($sections as $idx => $s) {
         .note > div { min-width:0; }
 
         /* Fechamento */
-        .sec.cta { text-align:center; background:radial-gradient(ellipse 70% 80% at 50% 120%, rgba(17,140,118,.55) 0%, rgba(17,140,118,0) 70%), linear-gradient(170deg, #0b1f27 0%, #0d3a37 100%); }
+        /* Texto + vídeo institucional lado a lado */
+        .split { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); gap:56px; align-items:center; }
+        .split ul.list.tight { grid-template-columns:minmax(0, 1fr); }
+        .split .body, .split .sub { max-width:none; }
+        .split-video { position:relative; }
+        .inst-video { display:block; width:100%; aspect-ratio:16 / 9; object-fit:cover; border-radius:18px; background:#0b1a24; border:1px solid var(--line); box-shadow:0 18px 40px rgba(10,143,125,.14); }
+        .sec.cta { text-align:center; background:#fff; }
+        .sec.light.cta .contacts div { background:#fff; color:#0b1a24; border:1px solid var(--line); box-shadow:0 6px 18px rgba(10,143,125,.06); }
+        .cta-action { margin-top:44px; text-align:center; }
+        .cta-btn { display:inline-block; padding:18px 44px; border-radius:999px; background:#0a8f7d; color:#fff; font-size:1.1rem; font-weight:700; text-decoration:none; letter-spacing:-.01em;
+            box-shadow:0 10px 26px rgba(10,143,125,.28); transition:transform .15s, box-shadow .15s, background .15s; }
+        .cta-btn:hover { background:#087a6a; color:#fff; transform:translateY(-2px); box-shadow:0 14px 32px rgba(10,143,125,.34); }
         .sec.cta .sec-head { justify-content:center; }
         .sec.cta .sub, .sec.cta .body { margin-left:auto; margin-right:auto; }
         .contacts { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:14px; text-align:left; }
@@ -187,11 +198,10 @@ foreach ($sections as $idx => $s) {
         .contacts span { display:block; font-family:var(--mono); font-size:.72rem; color:var(--mint); text-transform:uppercase; letter-spacing:.12em; margin-bottom:8px; }
 
         /* Rodapé */
-        .footer { padding:80px 0 56px; text-align:center; border-top:1px solid rgba(255,255,255,.08);
-            background:radial-gradient(ellipse 50% 80% at 50% 0%, rgba(0,191,166,.12) 0%, rgba(0,191,166,0) 70%), #07141b; }
-        .footer img { width:56px; height:auto; filter:drop-shadow(0 0 18px var(--glow)); }
-        .footer strong { display:block; margin:14px 0 6px; color:#f2f8f9; font-size:1.35rem; font-weight:800; letter-spacing:-.03em; }
-        .footer span { color:#7f979d; font-size:.85rem; }
+        .footer { padding:80px 0 56px; text-align:center; border-top:1px solid #e3eeec; background:#fff; }
+        .footer img { width:56px; height:auto; }
+        .footer strong { display:block; margin:14px 0 6px; color:#0b1a24; font-size:1.35rem; font-weight:800; letter-spacing:-.03em; }
+        .footer span { color:#6b7b83; font-size:.85rem; }
 
         /* Entrada suave das seções */
         .js .reveal { opacity:0; transform:translateY(28px); transition:opacity .7s ease, transform .7s ease; }
@@ -214,6 +224,7 @@ foreach ($sections as $idx => $s) {
             .stat + .stat { border-left:none; border-top:1px solid rgba(255,255,255,.18); }
             .steps-line::before { display:none; }
             .hero-brand { flex-direction:column; gap:20px; }
+            .split { grid-template-columns:minmax(0, 1fr); gap:36px; }
         }
         @media (max-width:560px) {
             body { font-size:16px; }
@@ -228,7 +239,11 @@ foreach ($sections as $idx => $s) {
             th, td { padding:14px 16px; }
             .note { padding:18px; }
         }
-        @media print { .preview-bar, .scroll-hint { display:none; } .js .reveal { opacity:1; transform:none; } .hero { min-height:auto; } }
+        @media print { .preview-bar, .scroll-hint { display:none; } .js .reveal { opacity:1; transform:none; } .hero { min-height:auto; }
+            /* PDF sem o vídeo: a seção volta ao layout de uma coluna, como antes. */
+            .split-video { display:none !important; }
+            .split { display:block; }
+            .split ul.list.tight { grid-template-columns:repeat(3, minmax(0, 1fr)); } }
     </style>
 </head>
 <body>
@@ -274,11 +289,11 @@ foreach ($sections as $idx => $s) {
             $title = $s['title'];
             if (preg_match('/^(\d+)\.\s+(.+)$/u', $title, $m)) { $num = str_pad($m[1], 2, '0', STR_PAD_LEFT); $title = $m[2]; }
             $isCta = $s['type'] === 'cta';
-            $dark = $isCta;
-            if ($dark) {
-                $body = '#0a1b23';
-                $bottom = '#0f4f48';
-                $top = $prevDark ? $prevBottom : '#0f4f48';
+            // A chamada final ("Vamos conversar") tem fundo branco, como o rodapé.
+            $dark = false;
+            if ($isCta) {
+                $body = $bottom = '#ffffff';
+                $top = $prevDark ? '#d9f1ec' : $prevBottom;
             } else {
                 $body = $bottom = $lightTones[$lightN++ % count($lightTones)];
                 $top = $prevDark ? '#d9f1ec' : $prevBottom;
@@ -290,6 +305,12 @@ foreach ($sections as $idx => $s) {
             ?>
             <section class="<?= $classes ?>" id="sec-<?= (int)$idx ?>" style="<?= $bg ?><?= $dark ? '' : '--sec-bg:' . $body . ';' ?>"<?= $hiddenAttr ?>>
                 <div class="wrap reveal">
+                    <?php
+                    // Vídeo institucional: texto à esquerda, vídeo (16:9) à direita.
+                    $video = in_array($s['type'], PresentationRules::VIDEO_TYPES, true) ? PresentationRules::safeVideo($s['video'] ?? '') : '';
+                    $videoSrc = $video !== '' ? preg_replace('#(?<!:)/{2,}#', '/', str_replace('\\', '/', baseUrl($video))) : '';
+                    ?>
+                    <?php if ($videoSrc !== ''): ?><div class="split"><div class="split-text"><?php endif; ?>
                     <?php if ($s['type'] !== 'stats' && ($num !== '' || $title !== '')): ?>
                     <div class="sec-head">
                         <?php if ($num !== ''): ?><span class="num"><?= $num ?></span><?php endif; ?>
@@ -330,6 +351,17 @@ foreach ($sections as $idx => $s) {
                     </div>
                     <?php endif; ?>
 
+                    <?php
+                    $btnUrl = PresentationRules::safeLink($s['button_url'] ?? '');
+                    $btnText = trim((string)($s['button_text'] ?? ''));
+                    if ($isCta && $btnUrl !== ''):
+                        $btnExternal = preg_match('#^https?://#i', $btnUrl);
+                    ?>
+                    <div class="cta-action"><a class="cta-btn" href="<?= htmlspecialchars($btnUrl, ENT_QUOTES) ?>"<?= $btnExternal ? ' target="_blank" rel="noopener noreferrer"' : '' ?>><?= $t($btnText !== '' ? $btnText : 'Vamos conversar') ?></a></div>
+                    <?php endif; ?>
+                    <?php if ($videoSrc !== ''): ?></div>
+                    <div class="split-video"><video class="inst-video" src="<?= htmlspecialchars($videoSrc, ENT_QUOTES) ?>" controls playsinline preload="metadata"></video></div>
+                    </div><?php endif; ?>
                     <?php if (($s['note'] ?? '') !== ''): ?><div class="note"><div><?= $p($s['note']) ?></div></div><?php endif; ?>
                 </div>
             </section>

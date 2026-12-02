@@ -38,7 +38,7 @@ class PresentationRules
     public const MAX_SECTIONS = 120;
     public const MAX_ITEMS = 30;
 
-    private const LIMITS = ['title' => 200, 'subtitle' => 300, 'body' => 5000, 'note' => 3000, 'item_title' => 300, 'item_text' => 1500];
+    private const LIMITS = ['title' => 200, 'subtitle' => 300, 'body' => 5000, 'note' => 3000, 'item_title' => 300, 'item_text' => 1500, 'button_text' => 80, 'button_url' => 1000];
 
     public static function normalizeStatus($value): string
     {
@@ -86,6 +86,12 @@ class PresentationRules
                 'visible'  => !isset($s['visible']) || filter_var($s['visible'], FILTER_VALIDATE_BOOLEAN),
                 'items'    => $items,
             ];
+            // Botão com link (usado na chamada final): texto + link configuráveis.
+            $last = count($out) - 1;
+            $out[$last]['button_text'] = self::cut($s['button_text'] ?? '', self::LIMITS['button_text']);
+            $out[$last]['button_url']  = self::safeLink($s['button_url'] ?? '');
+            // Vídeo institucional ao lado do texto (só no link online; fora do PDF).
+            $out[$last]['video'] = in_array($s['type'], self::VIDEO_TYPES, true) ? self::safeVideo($s['video'] ?? '') : '';
             if (count($out) >= self::MAX_SECTIONS) break;
         }
         return $out;
@@ -184,6 +190,24 @@ class PresentationRules
         return mb_strlen($v) > $max ? mb_substr($v, 0, $max) : $v;
     }
 
+    /**
+     * Link do botão (WhatsApp, agendamento, e-mail, telefone). Aceita http(s)://,
+     * mailto: e tel:. Endereço sem protocolo (ex.: wa.me/5517..., calendly.com/x)
+     * ganha https://. Qualquer outro esquema (javascript:, data:...) é recusado.
+     */
+    public static function safeLink($value): string
+    {
+        $v = trim((string)$value);
+        if ($v === '' || preg_match('/[\s\x00-\x1F<>"\']/', $v) || strlen($v) > self::LIMITS['button_url']) return '';
+        if (preg_match('#^(mailto|tel):[^\s]+$#i', $v)) return $v;
+        if (!preg_match('#^[a-z][a-z0-9+.-]*:#i', $v)) {
+            if (!preg_match('#^[a-z0-9-]+(\.[a-z0-9-]+)+(/|\?|\#|$)#i', $v)) return '';
+            $v = 'https://' . $v;
+        }
+        if (!preg_match('#^https?://#i', $v)) return '';
+        return filter_var($v, FILTER_VALIDATE_URL) ? $v : '';
+    }
+
     /** Caminho relativo de imagem de item (logo do cliente, etc.). Recusa URL externa. */
     public static function safeImage($value): string
     {
@@ -197,6 +221,41 @@ class PresentationRules
 
     /** Pasta (relativa a public/) das imagens enviadas pela tela de edição. */
     public const UPLOAD_DIR = 'uploads/presentation';
+
+    /** Tamanho máximo do vídeo institucional (200 MB). */
+    public const MAX_VIDEO_BYTES = 209715200;
+
+    /** Tipos de seção que aceitam o vídeo ao lado do texto (ex.: "Quem somos"). */
+    public const VIDEO_TYPES = ['list', 'text'];
+
+    /** MIME real detectado do arquivo → extensão canônica (formatos que o navegador toca). */
+    private const VIDEO_MIME_EXT = [
+        'video/mp4' => 'mp4',
+        'video/webm' => 'webm',
+        'video/quicktime' => 'mov',
+    ];
+
+    /** Extensão canônica para o MIME real detectado; null se não for vídeo aceito. */
+    public static function videoExtensionForMime(?string $mime): ?string
+    {
+        if (!is_string($mime)) return null;
+        return self::VIDEO_MIME_EXT[strtolower(trim($mime))] ?? null;
+    }
+
+    /** Tamanho do vídeo dentro do limite? */
+    public static function isVideoSizeAllowed($bytes): bool
+    {
+        if (!is_int($bytes) && !ctype_digit((string) $bytes)) return false;
+        return (int) $bytes > 0 && (int) $bytes <= self::MAX_VIDEO_BYTES;
+    }
+
+    /** Caminho do vídeo enviado pela tela (só a pasta de apresentações). Outro valor vira ''. */
+    public static function safeVideo($value): string
+    {
+        $v = str_replace('\\', '/', trim((string) $value));
+        if ($v === '' || strpos($v, '..') !== false) return '';
+        return preg_match('#^' . preg_quote(self::UPLOAD_DIR, '#') . '/[a-zA-Z0-9._-]+\.(?:mp4|webm|mov)$#', $v) ? $v : '';
+    }
 
     /**
      * Modelo padrão: apresentação curta ao cliente (capa, quem somos, o que

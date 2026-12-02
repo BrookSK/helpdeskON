@@ -23,6 +23,7 @@
     .items-box { background:#f8f9fc; border-radius:8px; padding:10px; }
     .item-row { display:flex; gap:6px; align-items:flex-start; margin-bottom:6px; }
     .item-row:last-of-type { margin-bottom:0; }
+    .video-thumb { display:block; width:100%; max-width:360px; aspect-ratio:16 / 9; object-fit:cover; margin-bottom:6px; border-radius:6px; background:#0b1a24; }
     .logo-thumb { display:block; max-height:40px; max-width:100%; object-fit:contain; margin-bottom:4px; border:1px solid #e3e6ee; border-radius:4px; background:#fff; padding:2px; }
     .item-n { width:22px; flex:0 0 22px; height:22px; margin-top:4px; border-radius:50%; background:#fff; border:1px solid #dfe3ee; font-size:.7rem; color:#6b7088; display:flex; align-items:center; justify-content:center; }
 </style>
@@ -155,7 +156,7 @@ const TYPE_HELP = {
     compare: 'Comparativo em duas colunas: mercado × nós.',
     list:    'Lista com ✓ verde. Cada item é uma linha.',
     dont:    'Lista do que evitar, com ✗ vermelho. Cada item é uma linha.',
-    cta:     'Fechamento com contatos. Em cada item: rótulo (ex.: E-mail) e valor.',
+    cta:     'Fechamento com fundo branco. Use o botão com link (WhatsApp ou agendamento) e, se quiser, contatos nos itens: rótulo (ex.: E-mail) e valor.',
 };
 const ITEM_LABELS = {
     stats:   ['Número (ex.: 100+)', 'Legenda'],
@@ -168,6 +169,7 @@ const ITEM_LABELS = {
     cta:     ['Rótulo', 'Valor'],
 };
 const TYPE_FIELDS = { hero: ['subtitle', 'body'] };
+const VIDEO_TYPES = <?= json_encode(PresentationRules::VIDEO_TYPES) ?>;
 const usesField = (type, f) => (TYPE_FIELDS[type] || ['subtitle', 'body', 'items', 'note']).includes(f);
 
 function esc(v) {
@@ -227,6 +229,25 @@ function fieldsHtml(i, s) {
             </div>`).join('');
         h += `<button class="btn btn-sm btn-link px-0 mt-1" onclick="addItem(${i})"><i class="bi bi-plus-circle"></i> Adicionar item</button></div>`;
     }
+    if (VIDEO_TYPES.includes(s.type)) h += `<div class="mt-2 p-2 border rounded" style="background:#f8fffd;">
+          <label class="form-label small fw-semibold mb-1"><i class="bi bi-camera-video"></i> Vídeo institucional <span class="field-hint">— opcional, horizontal (16:9). Fica à direita do texto, só no link online (não vai para o PDF).</span></label>
+          ${s.video ? `<video class="video-thumb" src="${esc(PRES_BASE + s.video)}" controls preload="metadata"></video>` : ''}
+          <div class="d-flex gap-2 align-items-center flex-wrap">
+            <label class="btn btn-sm btn-outline-secondary mb-0" id="video-btn-${i}"><i class="bi bi-upload"></i> ${s.video ? 'Trocar vídeo' : 'Enviar vídeo'}
+              <input type="file" accept="video/mp4,video/webm,video/quicktime" hidden onchange="uploadSectionVideo(${i},this)"></label>
+            ${s.video ? `<button class="btn btn-sm btn-outline-danger" onclick="removeSectionVideo(${i})"><i class="bi bi-x-lg"></i> Remover vídeo</button>` : ''}
+            <span class="field-hint" id="video-status-${i}">MP4 (recomendado), WEBM ou MOV até 200 MB.</span>
+          </div>
+          <div class="progress mt-1 d-none" id="video-progress-${i}" style="height:6px;"><div class="progress-bar bg-success" style="width:0%"></div></div>
+        </div>`;
+    if (s.type === 'cta') h += `<div class="mt-2 p-2 border rounded" style="background:#f8fffd;">
+          <label class="form-label small fw-semibold mb-1"><i class="bi bi-cursor"></i> Botão com link <span class="field-hint">— aparece no fim da seção</span></label>
+          <div class="row g-2">
+            <div class="col-md-5"><input class="form-control form-control-sm" maxlength="80" placeholder="Texto do botão (ex.: Vamos conversar)" value="${esc(s.button_text)}" oninput="setField(${i},'button_text',this.value)"></div>
+            <div class="col-md-7"><input class="form-control form-control-sm" maxlength="1000" placeholder="Link (ex.: https://wa.me/5517999999999 ou link de agendamento)" value="${esc(s.button_url)}" oninput="setField(${i},'button_url',this.value)"></div>
+          </div>
+          <div class="field-hint mt-1">Sem link preenchido, o botão não aparece. Pode ser WhatsApp (wa.me), agenda de reunião, e-mail (mailto:) ou telefone (tel:). Troque quando quiser e clique em Salvar.</div>
+        </div>`;
     if (usesField(s.type, 'note')) h += `<div class="mt-2"><label class="form-label small fw-semibold mb-1">Destaque <span class="field-hint">— caixa verde no fim da seção (opcional)</span></label>
           <textarea class="form-control form-control-sm" rows="2" oninput="setField(${i},'note',this.value)">${esc(s.note)}</textarea></div>`;
     return h;
@@ -253,6 +274,47 @@ function renderSections() {
     }).join('');
 }
 
+function uploadSectionVideo(i, input) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    if (file.size > 200 * 1024 * 1024) { alert('O vídeo deve ter no máximo 200 MB.'); input.value = ''; return; }
+    const btn = document.getElementById('video-btn-' + i);
+    const status = document.getElementById('video-status-' + i);
+    const bar = document.getElementById('video-progress-' + i);
+    btn.classList.add('disabled');
+    bar.classList.remove('d-none');
+    status.textContent = 'Enviando...';
+    const fd = new FormData();
+    fd.append('video', file);
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${PRES_BASE}presentation/uploadVideo`);
+    xhr.setRequestHeader('X-CSRF-Token', CSRF);
+    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+    xhr.upload.onprogress = (e) => {
+        if (!e.lengthComputable) return;
+        const pct = Math.round(e.loaded / e.total * 100);
+        bar.firstElementChild.style.width = pct + '%';
+        status.textContent = `Enviando... ${pct}%`;
+    };
+    const fail = (msg) => { alert(msg); btn.classList.remove('disabled'); bar.classList.add('d-none'); status.textContent = 'MP4 (recomendado), WEBM ou MOV até 200 MB.'; input.value = ''; };
+    xhr.onerror = () => fail('Falha de rede ao enviar o vídeo.');
+    xhr.onload = () => {
+        let r = null;
+        try { r = JSON.parse(xhr.responseText); } catch (e) { /* resposta não-JSON (ex.: limite do servidor) */ }
+        if (!r) return fail(xhr.status === 413 ? 'O vídeo passou do limite de upload do servidor.' : 'Falha ao enviar o vídeo.');
+        if (r.error) return fail(r.error);
+        SECTIONS[i].video = r.path;
+        renderSections();
+        const st = document.getElementById('video-status-' + i);
+        if (st) st.textContent = 'Vídeo enviado. Clique em Salvar para aplicar na apresentação.';
+    };
+    xhr.send(fd);
+}
+function removeSectionVideo(i) {
+    if (!confirm('Remover o vídeo desta seção?')) return;
+    SECTIONS[i].video = '';
+    renderSections();
+}
 async function uploadItemImage(i, j, input) {
     const file = input.files && input.files[0];
     if (!file) return;
@@ -307,7 +369,7 @@ function removeSection(i) {
 function addSection() {
     const type = document.getElementById('new-section-type').value;
     const at = OPEN !== null ? OPEN + 1 : SECTIONS.length;
-    SECTIONS.splice(at, 0, { type, title: SECTION_TYPES[type] || '', subtitle: '', body: '', note: '', visible: true, items: [] });
+    SECTIONS.splice(at, 0, { type, title: SECTION_TYPES[type] || '', subtitle: '', body: '', note: '', visible: true, items: [], button_text: '', button_url: '', video: '' });
     OPEN = at;
     renderSections();
     document.getElementById('row-' + at).scrollIntoView({ block: 'center', behavior: 'smooth' });
