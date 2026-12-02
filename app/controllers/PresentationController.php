@@ -103,6 +103,38 @@ class PresentationController extends Controller
         $this->json(['success' => true]);
     }
 
+    /**
+     * Upload da imagem/logo de um item (POST multipart, campo "image").
+     * Valida pelo CONTEÚDO real (não confia em MIME/extensão do navegador), recusa
+     * SVG e limita a 2 MB. Devolve o caminho relativo para gravar no item.
+     */
+    public function uploadImage()
+    {
+        $this->requireModule('presentations');
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $file = $_FILES['image'] ?? null;
+        if (!$file || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK || empty($file['tmp_name']) || !is_uploaded_file($file['tmp_name'])) {
+            $this->json(['error' => 'Nenhuma imagem recebida.'], 400);
+        }
+        if (!ImageUploadRules::isSizeAllowed($file['size'] ?? 0)) {
+            $this->json(['error' => 'A imagem deve ter no máximo 2 MB.'], 400);
+        }
+        $info = @getimagesize($file['tmp_name']);
+        $ext = $info !== false ? ImageUploadRules::extensionForImageType($info[2] ?? null) : null;
+        if ($ext === null || $ext === 'ico') {
+            $this->json(['error' => 'Formato inválido. Use PNG, JPG, WEBP ou GIF.'], 400);
+        }
+        $dir = PUBLIC_PATH . '/' . PresentationRules::UPLOAD_DIR;
+        if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
+            $this->json(['error' => 'Não foi possível criar a pasta de imagens.'], 500);
+        }
+        $name = ImageUploadRules::safeFileName('pres', $ext);
+        if (!move_uploaded_file($file['tmp_name'], $dir . '/' . $name)) {
+            $this->json(['error' => 'Falha ao salvar a imagem.'], 500);
+        }
+        $this->json(['success' => true, 'path' => PresentationRules::UPLOAD_DIR . '/' . $name]);
+    }
+
     /** Ativa o link público e devolve a URL compartilhável. */
     public function publish($id = null)
     {

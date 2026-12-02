@@ -188,8 +188,15 @@ class PresentationRules
     public static function safeImage($value): string
     {
         $v = str_replace('\\', '/', trim((string)$value));
-        return preg_match('#^assets/[a-zA-Z0-9._/-]+\.(?:png|jpe?g|webp|svg)$#', $v) ? $v : '';
+        if (strpos($v, '..') !== false) return '';
+        // assets/... (arquivos do sistema) ou uploads/presentation/... (logos enviadas pela tela).
+        if (preg_match('#^assets/[a-zA-Z0-9._/-]+\.(?:png|jpe?g|webp|svg)$#', $v)) return $v;
+        if (preg_match('#^' . preg_quote(self::UPLOAD_DIR, '#') . '/[a-zA-Z0-9._-]+\.(?:png|jpe?g|webp|gif)$#', $v)) return $v;
+        return '';
     }
+
+    /** Pasta (relativa a public/) das imagens enviadas pela tela de edição. */
+    public const UPLOAD_DIR = 'uploads/presentation';
 
     /**
      * Modelo padrão: apresentação curta ao cliente (capa, quem somos, o que

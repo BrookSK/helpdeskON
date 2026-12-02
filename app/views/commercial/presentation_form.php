@@ -23,6 +23,7 @@
     .items-box { background:#f8f9fc; border-radius:8px; padding:10px; }
     .item-row { display:flex; gap:6px; align-items:flex-start; margin-bottom:6px; }
     .item-row:last-of-type { margin-bottom:0; }
+    .logo-thumb { display:block; max-height:40px; max-width:100%; object-fit:contain; margin-bottom:4px; border:1px solid #e3e6ee; border-radius:4px; background:#fff; padding:2px; }
     .item-n { width:22px; flex:0 0 22px; height:22px; margin-top:4px; border-radius:50%; background:#fff; border:1px solid #dfe3ee; font-size:.7rem; color:#6b7088; display:flex; align-items:center; justify-content:center; }
 </style>
 <div class="main-content">
@@ -149,7 +150,7 @@ const TYPE_HELP = {
     text:    'Texto corrido. Deixe uma linha em branco para separar parágrafos.',
     stats:   'Números em destaque. Em cada item: o número (ex.: 100+) e a legenda.',
     steps:   'Etapas numeradas automaticamente (01, 02, 03…), na ordem dos itens.',
-    cards:   'Blocos lado a lado. Em clientes, o 3º campo é o caminho do logo (ex.: assets/proposal/clients/inpasa.jpg).',
+    cards:   'Blocos lado a lado. Em clientes, use “Enviar logo” para subir a imagem (PNG, JPG, WEBP ou GIF até 2 MB) ou informe o caminho no 3º campo (ex.: assets/proposal/clients/inpasa.jpg).',
     table:   'Tabela. O 1º item é o cabeçalho. Para 3 ou mais colunas, separe as colunas do 2º campo com |',
     compare: 'Comparativo em duas colunas: mercado × nós.',
     list:    'Lista com ✓ verde. Cada item é uma linha.',
@@ -212,7 +213,12 @@ function fieldsHtml(i, s) {
                 <span class="item-n">${j + 1}</span>
                 <input class="form-control form-control-sm" style="max-width:36%;" placeholder="${esc(labels[0])}" value="${esc(it.title)}" oninput="setItem(${i},${j},'title',this.value)">
                 <textarea class="form-control form-control-sm" rows="${Math.min(5, Math.max(1, Math.ceil((it.text || '').length / 60)))}" placeholder="${esc(labels[1])}" oninput="setItem(${i},${j},'text',this.value)">${esc(it.text)}</textarea>
-                ${s.type === 'cards' ? `<input class="form-control form-control-sm" style="max-width:28%;" placeholder="${esc(labels[2] || 'Logo (opcional)')}" value="${esc(it.image)}" oninput="setItem(${i},${j},'image',this.value)">` : ''}
+                ${s.type === 'cards' ? `<div class="logo-field" style="max-width:28%;min-width:150px;">
+                    ${it.image ? `<img class="logo-thumb" src="${esc(PRES_BASE + it.image)}" alt="" onerror="this.style.display='none'">` : ''}
+                    <input class="form-control form-control-sm mb-1" placeholder="${esc(labels[2] || 'Logo (opcional)')}" value="${esc(it.image)}" oninput="setItem(${i},${j},'image',this.value)">
+                    <label class="btn btn-sm btn-outline-secondary w-100 mb-0" title="Enviar imagem do computador (PNG, JPG, WEBP ou GIF até 2 MB)"><i class="bi bi-upload"></i> Enviar logo
+                        <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onchange="uploadItemImage(${i},${j},this)"></label>
+                </div>` : ''}
                 <div class="btn-group-vertical btn-group-sm">
                     <button class="btn btn-outline-secondary py-0" onclick="moveItem(${i},${j},-1)" ${j === 0 ? 'disabled' : ''} title="Subir"><i class="bi bi-chevron-up"></i></button>
                     <button class="btn btn-outline-secondary py-0" onclick="moveItem(${i},${j},1)" ${j === s.items.length - 1 ? 'disabled' : ''} title="Descer"><i class="bi bi-chevron-down"></i></button>
@@ -247,6 +253,28 @@ function renderSections() {
     }).join('');
 }
 
+async function uploadItemImage(i, j, input) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) { alert('A imagem deve ter no máximo 2 MB.'); input.value = ''; return; }
+    const fd = new FormData();
+    fd.append('image', file);
+    const label = input.parentElement;
+    label.classList.add('disabled');
+    try {
+        const r = await fetch(`${PRES_BASE}presentation/uploadImage`, {
+            method: 'POST', headers: {'X-CSRF-Token': CSRF, 'X-Requested-With': 'XMLHttpRequest'}, body: fd
+        }).then(x => x.json());
+        if (r.error) { alert(r.error); return; }
+        SECTIONS[i].items[j].image = r.path;
+        renderSections();
+    } catch (e) {
+        alert('Falha de rede ao enviar a imagem.');
+    } finally {
+        label.classList.remove('disabled');
+        input.value = '';
+    }
+}
 function setField(i, key, value) { SECTIONS[i][key] = value; }
 function setItem(i, j, key, value) { SECTIONS[i].items[j][key] = value; }
 function addItem(i) { (SECTIONS[i].items = SECTIONS[i].items || []).push({ title: '', text: '', image: '' }); renderSections(); }

@@ -81,6 +81,19 @@ final class PresentationRulesTest extends TestCase
         $this->assertSame('assets/proposal/clients/inpasa.jpg', PresentationRules::safeImage('assets/proposal/clients/inpasa.jpg'));
         $this->assertSame('', PresentationRules::safeImage('https://evil.test/x.png'));
         $this->assertSame('', PresentationRules::safeImage('../secret.png'));
+        $this->assertSame('', PresentationRules::safeImage('assets/../config/x.png'));
+    }
+
+    public function testSafeImageAceitaLogoEnviadaPelaTela(): void
+    {
+        $this->assertSame('uploads/presentation/pres_1_2.png', PresentationRules::safeImage('uploads/presentation/pres_1_2.png'));
+        $this->assertSame('uploads/presentation/pres_1_2.webp', PresentationRules::safeImage('uploads\\presentation\\pres_1_2.webp'));
+        // Só a pasta de apresentações; sem SVG, sem subpasta, sem outras pastas de upload.
+        $this->assertSame('', PresentationRules::safeImage('uploads/presentation/x.svg'));
+        $this->assertSame('', PresentationRules::safeImage('uploads/presentation/../brand/x.png'));
+        $this->assertSame('', PresentationRules::safeImage('uploads/brand/x.png'));
+        $this->assertSame('', PresentationRules::safeImage('uploads/presentation/a/b.png'));
+        $this->assertSame('', PresentationRules::safeImage('uploads/presentation/x.php'));
     }
 
     public function testSanitizeMantemDestaque(): void
