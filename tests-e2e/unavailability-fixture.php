@@ -5,10 +5,10 @@
  * Uso:
  *   php tests-e2e/unavailability-fixture.php setup
  *       Cria no banco local um super_admin e um analyst (senhas aleatórias). Imprime JSON.
- *   php tests-e2e/unavailability-fixture.php seed '<json>' <userId> '<start_at>' '<end_at>' '<motivo>'
- *       Grava uma indisponibilidade (ex.: de outra pessoa). Imprime o id.
+ *   php tests-e2e/unavailability-fixture.php seed '<json>' <userId> '<start_at>' '<end_at>' '<motivo>' ['<dias 1,2,3>' ['<ate Y-m-d>']]
+ *       Grava uma indisponibilidade (ex.: de outra pessoa), opcionalmente repetindo. Imprime o id.
  *   php tests-e2e/unavailability-fixture.php rows '<json>'
- *       Imprime JSON com as indisponibilidades dos dois usuários (id, user_id, all_day, start_at, end_at, reason).
+ *       Imprime JSON com as indisponibilidades dos dois usuários (id, user_id, all_day, start_at, end_at, reason, repeat_days, repeat_until).
  *   php tests-e2e/unavailability-fixture.php clear '<json>'
  *       Apaga as indisponibilidades dos dois usuários.
  *   php tests-e2e/unavailability-fixture.php teardown '<json>'
@@ -69,6 +69,9 @@ try {
             'all_day' => 0,
             'reason' => $argv[6] ?? null,
             'created_by' => (int) ($argv[3] ?? 0),
+            // Opcionais: dias da semana ("1,2,3,4,5") e data final da repetição.
+            'repeat_days' => (($argv[7] ?? '') !== '') ? $argv[7] : null,
+            'repeat_until' => (($argv[8] ?? '') !== '') ? $argv[8] : null,
         ]);
         echo $id;
         exit(0);
@@ -77,7 +80,7 @@ try {
     if ($cmd === 'rows') {
         $in = implode(',', array_fill(0, count($ids), '?'));
         echo json_encode($db->fetchAll(
-            "SELECT id, user_id, all_day, start_at, end_at, reason FROM user_unavailabilities WHERE user_id IN ($in) ORDER BY id", $ids
+            "SELECT id, user_id, all_day, start_at, end_at, reason, repeat_days, repeat_until FROM user_unavailabilities WHERE user_id IN ($in) ORDER BY id", $ids
         ));
         exit(0);
     }

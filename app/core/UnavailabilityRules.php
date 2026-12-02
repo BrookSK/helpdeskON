@@ -22,15 +22,23 @@ final class UnavailabilityRules
     /** Papéis que usam o Planejamento (mesma lista do controller). */
     public const ROLES = ['super_admin', 'attendant', 'whatsapp_agent', 'developer', 'analyst', 'comercial'];
 
+    /** Teto de dias percorridos ao expandir uma repetição (o calendário pede no máximo ~42). */
+    public const EXPAND_MAX_DAYS = 400;
+
     private const WEEKDAYS = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
+    /** Dias da semana na numeração ISO (1 = segunda ... 7 = domingo). */
+    private const ISO_NAMES = [1 => 'seg', 2 => 'ter', 3 => 'qua', 4 => 'qui', 5 => 'sex', 6 => 'sáb', 7 => 'dom'];
 
     /**
      * Lê o formulário.
      *
      * Campos: start_date (Y-m-d), start_time (H:i), end_date (Y-m-d, opcional =
      * start_date), end_time (H:i), all_day (1/on), reason.
+     * Repetição (opcional): repeat (weekdays|daily|custom), repeat_days[] (1 a 7,
+     * só no custom), repeat_until (Y-m-d, vazio = sem fim). Com repetição, cada dia
+     * é de um único período: start_date é o primeiro dia e a data de fim fica em branco.
      *
-     * @return array{data:?array{start_at:string,end_at:string,all_day:int,reason:?string},error:?string}
+     * @return array{data:?array{start_at:string,end_at:string,all_day:int,reason:?string,repeat_days:?string,repeat_until:?string},error:?string}
      */
     public static function parse(array $in): array
     {
@@ -42,6 +50,26 @@ final class UnavailabilityRules
         if ($endDate === '') $endDate = $startDate;
         if (!self::isDate($endDate)) {
             return self::fail('Data de fim inválida.');
+        }
+
+        // Repetição: dias da semana e data final.
+        $repeatDays = null;
+        $repeatUntil = null;
+        $repeat = trim((string) ($in['repeat'] ?? ''));
+        if ($repeat !== '' && $repeat !== 'none') {
+            $repeatDays = self::repeatDaysFromForm($repeat, $in['repeat_days'] ?? []);
+            if ($repeatDays === null) {
+                return self::fail($repeat === 'custom' ? 'Escolha ao menos um dia da semana.' : 'Tipo de repetição inválido.');
+            }
+            if ($endDate !== $startDate) {
+                return self::fail('Quando repete, cada dia é de um único período: deixe a data de fim em branco.');
+            }
+            $until = trim((string) ($in['repeat_until'] ?? ''));
+            if ($until !== '') {
+                if (!self::isDate($until)) return self::fail('Data final da repetição inválida.');
+                if ($until < $startDate) return self::fail('A repetição não pode terminar antes da data de início.');
+                $repeatUntil = $until;
+            }
         }
 
         $allDay = self::truthy($in['all_day'] ?? null);
@@ -79,9 +107,89 @@ final class UnavailabilityRules
                 'end_at'   => $endAt,
                 'all_day'  => $allDay ? 1 : 0,
                 'reason'   => $reason === '' ? null : $reason,
+                'repeat_days'  => $repeatDays,
+                'repeat_until' => $repeatUntil,
             ],
             'error' => null,
         ];
+    }
+
+    /** O registro repete? */
+    public static function isRecurring(array $row): bool
+    {
+        return trim((string) ($row['repeat_days'] ?? '')) !== '';
+    }
+
+    /** "1,2,3" -> [1, 2, 3] (só 1 a 7, sem repetidos, em ordem). */
+    public static function repeatDaysList($days): array
+    {
+        $out = [];
+        foreach (explode(',', (string) $days) as $d) {
+            $n = (int) trim($d);
+            if ($n >= 1 && $n <= 7) $out[$n] = $n;
+        }
+        ksort($out);
+        return array_values($out);
+    }
+
+    /** Texto da repetição: "todo dia", "seg a sex", "sáb e dom", "seg, qua e sex", "toda sex". */
+    public static function repeatLabel($days): string
+    {
+        $list = self::repeatDaysList($days);
+        if (!$list) return '';
+        if ($list === [1, 2, 3, 4, 5, 6, 7]) return 'todo dia';
+        if ($list === [1, 2, 3, 4, 5]) return 'seg a sex';
+        if ($list === [6, 7]) return 'sáb e dom';
+        $names = array_map(fn($n) => self::ISO_NAMES[$n], $list);
+        if (count($names) === 1) return (in_array($list[0], [6, 7], true) ? 'todo ' : 'toda ') . $names[0];
+        $last = array_pop($names);
+        return implode(', ', $names) . ' e ' . $last;
+    }
+
+    /**
+     * Ocorrências do registro que tocam a faixa [$from, $to] ("Y-m-d H:i:s").
+     * Sem repetição: o próprio registro, se tocar a faixa. Com repetição: uma por
+     * dia válido (dia da semana escolhido, entre a data de início e a data final),
+     * sempre com o mesmo horário.
+     *
+     * @return array<int,array{start_at:string,end_at:string}>
+     */
+    public static function occurrences(array $row, string $from, string $to): array
+    {
+        if (!self::isRecurring($row)) {
+            return ($row['end_at'] >= $from && $row['start_at'] <= $to)
+                ? [['start_at' => (string) $row['start_at'], 'end_at' => (string) $row['end_at']]]
+                : [];
+        }
+
+        $days = self::repeatDaysList($row['repeat_days']);
+        $firstDay = substr((string) $row['start_at'], 0, 10);
+        $day = max($firstDay, substr($from, 0, 10));
+        $lastDay = substr($to, 0, 10);
+        if (!empty($row['repeat_until'])) $lastDay = min($lastDay, substr((string) $row['repeat_until'], 0, 10));
+
+        $allDay = !empty($row['all_day']);
+        $startTime = $allDay ? '00:00:00' : substr((string) $row['start_at'], 11, 8);
+        $endTime = $allDay ? '23:59:59' : substr((string) $row['end_at'], 11, 8);
+
+        $out = [];
+        for ($i = 0; $i < self::EXPAND_MAX_DAYS && $day <= $lastDay; $i++, $day = date('Y-m-d', strtotime($day . ' +1 day'))) {
+            if (!in_array((int) date('N', strtotime($day)), $days, true)) continue;
+            $s = $day . ' ' . $startTime;
+            $e = $day . ' ' . $endTime;
+            if ($e >= $from && $s <= $to) $out[] = ['start_at' => $s, 'end_at' => $e];
+        }
+        return $out;
+    }
+
+    // Converte a escolha do formulário em "1,2,3" (null = inválido).
+    private static function repeatDaysFromForm(string $repeat, $posted): ?string
+    {
+        if ($repeat === 'daily') return '1,2,3,4,5,6,7';
+        if ($repeat === 'weekdays') return '1,2,3,4,5';
+        if ($repeat !== 'custom') return null;
+        $list = self::repeatDaysList(implode(',', array_map('strval', (array) $posted)));
+        return $list ? implode(',', $list) : null;
     }
 
     /** Quem pode ver a indisponibilidade dos outros (mural e calendário). */
@@ -154,25 +262,33 @@ final class UnavailabilityRules
         $nowTs = strtotime($now);
         $today = date('Y-m-d', $nowTs);
         $limit = strtotime($today . ' 00:00:00') + max(1, $days) * 86400;
+        $windowStart = $today . ' 00:00:00';
+        $windowEnd = date('Y-m-d H:i:s', $limit - 1);
 
         $items = [];
         foreach ($rows as $r) {
-            $s = strtotime($r['start_at']);
-            $e = strtotime($r['end_at']);
-            if ($e <= $nowTs || $s >= $limit) continue;
+            // Quem repete aparece uma vez só, pela próxima ocorrência que ainda não acabou.
+            $occ = null;
+            foreach (self::occurrences($r, $windowStart, $windowEnd) as $o) {
+                if (strtotime($o['end_at']) > $nowTs) { $occ = $o; break; }
+            }
+            if ($occ === null) continue;
 
-            $isNow = self::isActiveAt($r, $now);
+            $shown = array_merge($r, $occ);
+            $s = strtotime($occ['start_at']);
+            $isNow = self::isActiveAt($shown, $now);
             $firstDay = $isNow ? $today : date('Y-m-d', $s);
             $items[] = [
-                'id'          => (int) $r['id'],
-                'user_id'     => (int) $r['user_id'],
-                'user_name'   => (string) ($r['user_name'] ?? ''),
-                'reason'      => (string) ($r['reason'] ?? ''),
-                'all_day'     => !empty($r['all_day']),
-                'is_now'      => $isNow,
-                'day_label'   => self::dayLabel($firstDay, $today),
-                'range_label' => self::rangeLabel($r),
-                '_start'      => $s,
+                'id'           => (int) $r['id'],
+                'user_id'      => (int) $r['user_id'],
+                'user_name'    => (string) ($r['user_name'] ?? ''),
+                'reason'       => (string) ($r['reason'] ?? ''),
+                'all_day'      => !empty($r['all_day']),
+                'is_now'       => $isNow,
+                'day_label'    => self::dayLabel($firstDay, $today),
+                'range_label'  => self::rangeLabel($shown),
+                'repeat_label' => self::repeatLabel($r['repeat_days'] ?? ''),
+                '_start'       => $s,
             ];
         }
 
@@ -184,19 +300,30 @@ final class UnavailabilityRules
         return $items;
     }
 
-    /** Registro do banco -> evento do calendário. */
-    public static function toEvent(array $row, bool $canManage): array
+    /**
+     * Registro do banco -> evento do calendário. Para quem repete, passe a ocorrência
+     * ($occurrence: start_at/end_at do dia): o evento sai com o horário daquele dia, mas
+     * com o mesmo id e com os dados da série (raw_*), usados para editar.
+     */
+    public static function toEvent(array $row, bool $canManage, ?array $occurrence = null): array
     {
+        $shown = $occurrence ? array_merge($row, $occurrence) : $row;
         return [
-            'id'          => (int) $row['id'],
-            'user_id'     => (int) $row['user_id'],
-            'user_name'   => (string) ($row['user_name'] ?? ''),
-            'start_at'    => (string) $row['start_at'],
-            'end_at'      => (string) $row['end_at'],
-            'all_day'     => !empty($row['all_day']),
-            'reason'      => (string) ($row['reason'] ?? ''),
-            'range_label' => self::rangeLabel($row),
-            'can_manage'  => $canManage,
+            'id'           => (int) $row['id'],
+            'user_id'      => (int) $row['user_id'],
+            'user_name'    => (string) ($row['user_name'] ?? ''),
+            'start_at'     => (string) $shown['start_at'],
+            'end_at'       => (string) $shown['end_at'],
+            'raw_start_at' => (string) $row['start_at'],
+            'raw_end_at'   => (string) $row['end_at'],
+            'all_day'      => !empty($row['all_day']),
+            'reason'       => (string) ($row['reason'] ?? ''),
+            'range_label'  => self::rangeLabel($shown),
+            'is_recurring' => self::isRecurring($row),
+            'repeat_days'  => (string) ($row['repeat_days'] ?? ''),
+            'repeat_until' => (string) ($row['repeat_until'] ?? ''),
+            'repeat_label' => self::repeatLabel($row['repeat_days'] ?? ''),
+            'can_manage'   => $canManage,
         ];
     }
 

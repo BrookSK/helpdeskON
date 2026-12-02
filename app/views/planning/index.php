@@ -522,6 +522,7 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                     <p class="text-muted small mb-3">Registre os horários em que você não está disponível. Eles aparecem no calendário e no mural "Quem está indisponível", visíveis para a equipe.</p>
 
                     <form id="unavailForm" class="border rounded p-2 mb-3" autocomplete="off">
+                        <div class="small fw-semibold mb-2" id="unavail-form-title">Nova indisponibilidade</div>
                         <div class="row g-2 align-items-end">
                             <?php if (($user['role'] ?? '') === 'super_admin'): ?>
                             <div class="col-12">
@@ -540,27 +541,49 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                                 </div>
                             </div>
                             <div class="col-7">
-                                <label class="form-label small mb-1">Data de início</label>
+                                <label class="form-label small mb-1" id="unavail-start-label">Data de início</label>
                                 <input type="date" class="form-control form-control-sm" name="start_date" id="unavail-start-date" required>
                             </div>
                             <div class="col-5 unavail-time">
                                 <label class="form-label small mb-1">Hora</label>
                                 <input type="time" class="form-control form-control-sm" name="start_time" id="unavail-start-time" required>
                             </div>
-                            <div class="col-7">
+                            <div class="col-7" id="unavail-enddate-col">
                                 <label class="form-label small mb-1">Data de fim <span class="text-muted">(vazio = mesmo dia)</span></label>
                                 <input type="date" class="form-control form-control-sm" name="end_date" id="unavail-end-date">
                             </div>
-                            <div class="col-5 unavail-time">
-                                <label class="form-label small mb-1">Hora</label>
+                            <div class="col-5 unavail-time" id="unavail-endtime-col">
+                                <label class="form-label small mb-1" id="unavail-endtime-label">Hora</label>
                                 <input type="time" class="form-control form-control-sm" name="end_time" id="unavail-end-time" required>
+                            </div>
+                            <div class="col-12">
+                                <label class="form-label small mb-1" for="unavail-repeat">Repetir</label>
+                                <select class="form-select form-select-sm" name="repeat" id="unavail-repeat">
+                                    <option value="">Não repete</option>
+                                    <option value="weekdays">De segunda a sexta</option>
+                                    <option value="daily">Todos os dias</option>
+                                    <option value="custom">Escolher os dias da semana</option>
+                                </select>
+                            </div>
+                            <div class="col-12" id="unavail-repeat-days" style="display:none;">
+                                <?php foreach ([1 => 'Seg', 2 => 'Ter', 3 => 'Qua', 4 => 'Qui', 5 => 'Sex', 6 => 'Sáb', 7 => 'Dom'] as $iso => $dn): ?>
+                                <div class="form-check form-check-inline me-2">
+                                    <input class="form-check-input" type="checkbox" name="repeat_days[]" value="<?= $iso ?>" id="unavail-day-<?= $iso ?>">
+                                    <label class="form-check-label small" for="unavail-day-<?= $iso ?>"><?= $dn ?></label>
+                                </div>
+                                <?php endforeach; ?>
+                            </div>
+                            <div class="col-12" id="unavail-repeat-until-col" style="display:none;">
+                                <label class="form-label small mb-1">Repetir até <span class="text-muted">(vazio = sem fim)</span></label>
+                                <input type="date" class="form-control form-control-sm" name="repeat_until" id="unavail-repeat-until">
                             </div>
                             <div class="col-12">
                                 <label class="form-label small mb-1">Motivo <span class="text-muted">(a equipe vê)</span></label>
                                 <input type="text" class="form-control form-control-sm" name="reason" id="unavail-reason" maxlength="255" placeholder="Ex.: Consulta médica">
                             </div>
-                            <div class="col-12 d-grid">
+                            <div class="col-12 d-grid gap-2">
                                 <button type="submit" class="btn btn-sm btn-primary" id="unavail-submit"><i class="bi bi-plus-lg"></i> Registrar indisponibilidade</button>
+                                <button type="button" class="btn btn-sm btn-outline-secondary" id="unavail-cancel-edit" style="display:none;">Cancelar edição</button>
                             </div>
                         </div>
                         <div id="unavail-form-error" class="text-danger small mt-2" style="display:none;"></div>
@@ -3104,6 +3127,11 @@ function dmyFromDt(s) { return String(s).slice(0, 10).split('-').reverse().join(
 
 // "08/12/2026 · 16:30–20:00", "08/12/2026 · dia todo" ou "08/12 a 11/12" (vários dias).
 function unavailWhenLabel(u) {
+    if (u.is_recurring) {
+        // "seg a sex · 16:30–17:30 · desde 02/12/2026 · até 31/12/2026"
+        return u.repeat_label + ' · ' + u.range_label + ' · desde ' + dmyFromDt(u.raw_start_at)
+            + (u.repeat_until ? ' · até ' + dmyFromDt(u.repeat_until) : '');
+    }
     return /\sa\s/.test(u.range_label) ? u.range_label : dmyFromDt(u.start_at) + ' · ' + u.range_label;
 }
 
@@ -3113,17 +3141,112 @@ function syncUnavailAllDay() {
     ['unavail-start-time', 'unavail-end-time'].forEach(id => { document.getElementById(id).disabled = allDay; });
 }
 
+// Repetição: mostra os dias da semana (modo "escolher"), a data final e esconde a data de fim
+// (quando repete, cada dia é de um único período).
+function syncUnavailRepeat() {
+    const mode = document.getElementById('unavail-repeat').value;
+    const rep = mode !== '';
+    document.getElementById('unavail-repeat-days').style.display = mode === 'custom' ? '' : 'none';
+    document.getElementById('unavail-repeat-until-col').style.display = rep ? '' : 'none';
+    document.getElementById('unavail-enddate-col').style.display = rep ? 'none' : '';
+    const endDate = document.getElementById('unavail-end-date');
+    endDate.disabled = rep;
+    if (rep) endDate.value = '';
+    document.getElementById('unavail-start-label').textContent = rep ? 'A partir de' : 'Data de início';
+    const col = document.getElementById('unavail-endtime-col');
+    col.classList.toggle('col-5', !rep);
+    col.classList.toggle('col-12', rep);
+    document.getElementById('unavail-endtime-label').textContent = rep ? 'Hora do fim' : 'Hora';
+}
+
+// Dias salvos ("1,2,3,4,5") -> opção do select e caixas marcadas.
+function fillUnavailRepeat(daysCsv, until) {
+    const days = String(daysCsv || '').split(',').filter(Boolean);
+    const sel = document.getElementById('unavail-repeat');
+    document.querySelectorAll('#unavailForm input[name="repeat_days[]"]').forEach(c => { c.checked = days.includes(c.value); });
+    if (!days.length) sel.value = '';
+    else if (days.length === 7) sel.value = 'daily';
+    else if (days.join(',') === '1,2,3,4,5') sel.value = 'weekdays';
+    else sel.value = 'custom';
+    document.getElementById('unavail-repeat-until').value = until || '';
+    syncUnavailRepeat();
+}
+
+// Id da indisponibilidade em edição (null = criando uma nova) e os itens da lista carregada.
+let unavailEditingId = null;
+let unavailListItems = [];
+
+function setUnavailFormMode(editing) {
+    document.getElementById('unavail-form-title').textContent = editing ? 'Editando indisponibilidade' : 'Nova indisponibilidade';
+    document.getElementById('unavail-submit').innerHTML = editing
+        ? '<i class="bi bi-check-lg"></i> Salvar alterações'
+        : '<i class="bi bi-plus-lg"></i> Registrar indisponibilidade';
+    document.getElementById('unavail-cancel-edit').style.display = editing ? '' : 'none';
+    document.getElementById('unavailForm').classList.toggle('border-primary', !!editing);
+}
+
 function resetUnavailForm() {
     const form = document.getElementById('unavailForm');
     form.reset();
+    unavailEditingId = null;
     document.getElementById('unavail-start-date').value = calYmd(new Date());
     document.getElementById('unavail-form-error').style.display = 'none';
+    setUnavailFormMode(false);
     syncUnavailAllDay();
+    syncUnavailRepeat();
 }
 
 function openUnavailModal() {
     resetUnavailForm();
     bootstrap.Modal.getOrCreateInstance(document.getElementById('unavailModal')).show();
+    loadUnavailList();
+}
+
+// Abre o modal já preenchido com uma indisponibilidade existente, para editar.
+function editUnavail(id) {
+    const find = () => unavailListItems.find(x => String(x.id) === String(id)) || calendarUnavail.find(x => String(x.id) === String(id));
+    if (find()) { openUnavailEdit(find()); return; }
+    // Veio do mural do topo: ainda não temos os dados completos, busca a lista.
+    fetch(BASE + 'planning/unavailabilities')
+        .then(r => r.json())
+        .then(data => {
+            unavailListItems = (data && data.unavailabilities) ? data.unavailabilities : [];
+            if (find()) openUnavailEdit(find());
+        });
+}
+
+function openUnavailEdit(u) {
+    if (!u || !u.can_manage) return;
+    const infoEl = document.getElementById('calInfoModal');
+    if (infoEl && infoEl.classList.contains('show')) bootstrap.Modal.getOrCreateInstance(infoEl).hide();
+
+    const form = document.getElementById('unavailForm');
+    form.reset();
+    document.getElementById('unavail-form-error').style.display = 'none';
+    unavailEditingId = Number(u.id);
+    const userSel = document.getElementById('unavail-user');
+    if (userSel) {
+        // A pessoa pode não estar na lista (ex.: perfil comercial): inclui para não trocar o dono sem querer.
+        if (!Array.from(userSel.options).some(o => o.value === String(u.user_id))) {
+            userSel.appendChild(new Option(u.user_name, String(u.user_id)));
+        }
+        userSel.value = String(u.user_id);
+    }
+    // Para quem repete, o formulário usa a PRIMEIRA ocorrência (raw_*), não a do dia clicado.
+    const rawStart = String(u.raw_start_at || u.start_at);
+    const rawEnd = String(u.raw_end_at || u.end_at);
+    document.getElementById('unavail-allday').checked = !!u.all_day;
+    document.getElementById('unavail-start-date').value = rawStart.slice(0, 10);
+    document.getElementById('unavail-end-date').value = rawEnd.slice(0, 10);
+    document.getElementById('unavail-start-time').value = u.all_day ? '' : rawStart.slice(11, 16);
+    document.getElementById('unavail-end-time').value = u.all_day ? '' : rawEnd.slice(11, 16);
+    document.getElementById('unavail-reason').value = u.reason || '';
+    setUnavailFormMode(true);
+    syncUnavailAllDay();
+    fillUnavailRepeat(u.repeat_days, u.repeat_until);
+
+    const modalEl = document.getElementById('unavailModal');
+    bootstrap.Modal.getOrCreateInstance(modalEl).show();
     loadUnavailList();
 }
 
@@ -3134,6 +3257,7 @@ function loadUnavailList() {
         .then(r => r.json())
         .then(data => {
             const items = (data && data.unavailabilities) ? data.unavailabilities : [];
+            unavailListItems = items;
             if (!items.length) {
                 list.innerHTML = '<div class="text-center py-3 text-muted small">Nenhuma indisponibilidade registrada.</div>';
                 return;
@@ -3144,7 +3268,8 @@ function loadUnavailList() {
                         '<div class="small fw-semibold text-truncate">' + escHtml(u.user_name) + '</div>' +
                         '<div class="text-muted" style="font-size:0.72rem;">' + escHtml(unavailWhenLabel(u)) + (u.reason ? ' · ' + escHtml(u.reason) : '') + '</div>' +
                     '</div>' +
-                    (u.can_manage ? '<button type="button" class="btn btn-sm btn-outline-danger" title="Excluir" onclick="deleteUnavail(' + Number(u.id) + ')"><i class="bi bi-trash"></i></button>' : '') +
+                    (u.can_manage ? '<button type="button" class="btn btn-sm btn-outline-primary unavail-edit" title="Editar" onclick="editUnavail(' + Number(u.id) + ')"><i class="bi bi-pencil"></i></button>' : '') +
+                    (u.can_manage ? '<button type="button" class="btn btn-sm btn-outline-danger unavail-del" title="Excluir" onclick="deleteUnavail(' + Number(u.id) + ')"><i class="bi bi-trash"></i></button>' : '') +
                 '</div>'
             ).join('');
         })
@@ -3158,7 +3283,10 @@ function submitUnavailForm(ev) {
     const btn = document.getElementById('unavail-submit');
     err.style.display = 'none';
     btn.disabled = true;
-    fetch(BASE + 'planning/unavailabilities', { method: 'POST', body: new FormData(form) })
+    const url = unavailEditingId
+        ? BASE + 'planning/updateUnavailability/' + unavailEditingId
+        : BASE + 'planning/unavailabilities';
+    fetch(url, { method: 'POST', body: new FormData(form) })
         .then(r => r.json())
         .then(data => {
             btn.disabled = false;
@@ -3180,11 +3308,16 @@ function submitUnavailForm(ev) {
 }
 
 function deleteUnavail(id) {
-    if (!confirm('Excluir esta indisponibilidade?')) return;
+    const item = unavailListItems.find(x => String(x.id) === String(id)) || calendarUnavail.find(x => String(x.id) === String(id));
+    const msg = item && item.is_recurring
+        ? 'Excluir esta indisponibilidade que se repete? Todas as ocorrências (' + item.repeat_label + ') serão removidas.'
+        : 'Excluir esta indisponibilidade?';
+    if (!confirm(msg)) return;
     fetch(BASE + 'planning/deleteUnavailability/' + id, { method: 'POST' })
         .then(r => r.json())
         .then(data => {
             if (data && data.error) { alert(data.error); return; }
+            if (unavailEditingId === Number(id)) resetUnavailForm();
             // Mural do topo: tira o item (e o próprio mural quando esvazia).
             document.querySelectorAll('#unavail-board [data-unavail-id="' + id + '"]').forEach(el => el.remove());
             const board = document.getElementById('unavail-board');
@@ -3202,6 +3335,10 @@ document.addEventListener('DOMContentLoaded', function () {
     if (form) form.addEventListener('submit', submitUnavailForm);
     const allDay = document.getElementById('unavail-allday');
     if (allDay) allDay.addEventListener('change', syncUnavailAllDay);
+    const repeatSel = document.getElementById('unavail-repeat');
+    if (repeatSel) repeatSel.addEventListener('change', syncUnavailRepeat);
+    const cancelEdit = document.getElementById('unavail-cancel-edit');
+    if (cancelEdit) cancelEdit.addEventListener('click', resetUnavailForm);
     const modalEl = document.getElementById('unavailModal');
     if (modalEl) modalEl.addEventListener('hidden.bs.modal', function () {
         if (!unavailChanged) return;
@@ -3897,8 +4034,10 @@ function showCalEventInfo(kind, id) {
         titleEl.innerHTML = '<i class="bi bi-slash-circle text-secondary"></i> ' + escHtml(u.user_name) + ' · indisponível';
         bodyEl.innerHTML =
             row('bi-clock', escHtml(unavailWhenLabel(u))) +
+            (u.is_recurring ? row('bi-arrow-repeat', 'Ocorrência de ' + escHtml(dmyFromDt(u.start_at)) + ' (editar ou excluir vale para a série toda)') : '') +
             row('bi-chat-left-text', escHtml(u.reason));
-        if (u.can_manage) btns += `<button type="button" class="btn btn-sm btn-outline-danger" onclick="deleteUnavail(${Number(u.id)})"><i class="bi bi-trash"></i> Excluir</button>`;
+        if (u.can_manage) btns += `<button type="button" class="btn btn-sm btn-outline-primary" onclick="editUnavail(${Number(u.id)})"><i class="bi bi-pencil"></i> Editar</button>`
+            + `<button type="button" class="btn btn-sm btn-outline-danger" onclick="deleteUnavail(${Number(u.id)})"><i class="bi bi-trash"></i> Excluir</button>`;
     } else {
         const g = googleEvents.find(x => String(x.id) === String(id));
         if (!g) return;

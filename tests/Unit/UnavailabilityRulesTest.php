@@ -25,8 +25,10 @@ class UnavailabilityRulesTest extends TestCase
             'start_date' => '2026-12-02', 'start_time' => '16:30', 'end_time' => '20:00', 'reason' => '  Compromisso pessoal ',
         ]);
         $this->assertNull($r['error']);
+        // Sem repetição, os campos de repetição saem nulos (é o que limpa uma série ao editar).
         $this->assertSame([
             'start_at' => '2026-12-02 16:30:00', 'end_at' => '2026-12-02 20:00:00', 'all_day' => 0, 'reason' => 'Compromisso pessoal',
+            'repeat_days' => null, 'repeat_until' => null,
         ], $r['data']);
     }
 
@@ -94,6 +96,233 @@ class UnavailabilityRulesTest extends TestCase
         $r2 = UnavailabilityRules::parse(['start_date' => '2026-12-02', 'start_time' => '10:00:00', 'end_time' => '10:30:00']);
         $this->assertNull($r2['error']);
         $this->assertSame('2026-12-02 10:30:00', $r2['data']['end_at']);
+    }
+
+    // ---- repetição: leitura do formulário ----
+
+    public function testRepeteDeSegundaASexta(): void
+    {
+        $r = UnavailabilityRules::parse([
+            'start_date' => '2026-12-02', 'start_time' => '16:30', 'end_time' => '17:30',
+            'repeat' => 'weekdays', 'reason' => 'Fisioterapia',
+        ]);
+        $this->assertNull($r['error']);
+        $this->assertSame('1,2,3,4,5', $r['data']['repeat_days']);
+        $this->assertNull($r['data']['repeat_until']);
+        $this->assertSame('2026-12-02 16:30:00', $r['data']['start_at']);
+        $this->assertSame('2026-12-02 17:30:00', $r['data']['end_at']);
+    }
+
+    public function testRepeteTodoDiaEAteUmaData(): void
+    {
+        $r = UnavailabilityRules::parse([
+            'start_date' => '2026-12-02', 'start_time' => '16:30', 'end_time' => '17:30',
+            'repeat' => 'daily', 'repeat_until' => '2026-12-31',
+        ]);
+        $this->assertNull($r['error']);
+        $this->assertSame('1,2,3,4,5,6,7', $r['data']['repeat_days']);
+        $this->assertSame('2026-12-31', $r['data']['repeat_until']);
+    }
+
+    public function testRepeteEmDiasEscolhidosSemRepetidosEmOrdem(): void
+    {
+        $r = UnavailabilityRules::parse([
+            'start_date' => '2026-12-02', 'start_time' => '09:00', 'end_time' => '10:00',
+            'repeat' => 'custom', 'repeat_days' => ['5', '1', '3', '3', '9', 'x', '0'],
+        ]);
+        $this->assertNull($r['error']);
+        $this->assertSame('1,3,5', $r['data']['repeat_days'], 'valores fora de 1 a 7 são ignorados');
+    }
+
+    public function testRepeteDiaInteiro(): void
+    {
+        $r = UnavailabilityRules::parse(['start_date' => '2026-12-02', 'all_day' => '1', 'repeat' => 'custom', 'repeat_days' => ['5']]);
+        $this->assertNull($r['error']);
+        $this->assertSame('2026-12-02 00:00:00', $r['data']['start_at']);
+        $this->assertSame('2026-12-02 23:59:59', $r['data']['end_at']);
+        $this->assertSame('5', $r['data']['repeat_days']);
+    }
+
+    public function testRepeticaoVaziaOuNoneNaoRepete(): void
+    {
+        foreach (['', 'none'] as $v) {
+            $r = UnavailabilityRules::parse(['start_date' => '2026-12-02', 'start_time' => '09:00', 'end_time' => '10:00', 'repeat' => $v, 'repeat_days' => ['1'], 'repeat_until' => '2026-12-31']);
+            $this->assertNull($r['error']);
+            $this->assertNull($r['data']['repeat_days'], "repeat='{$v}'");
+            $this->assertNull($r['data']['repeat_until'], 'a data final só vale quando repete');
+        }
+    }
+
+    #[DataProvider('repeticoesInvalidas')]
+    public function testRepeticaoInvalida(array $extra, string $trecho): void
+    {
+        $r = UnavailabilityRules::parse($extra + ['start_date' => '2026-12-02', 'start_time' => '16:30', 'end_time' => '17:30']);
+        $this->assertNull($r['data']);
+        $this->assertStringContainsString($trecho, $r['error']);
+    }
+
+    public static function repeticoesInvalidas(): array
+    {
+        return [
+            'escolher sem marcar dia'      => [['repeat' => 'custom'], 'ao menos um dia'],
+            'escolher só com dias inválidos' => [['repeat' => 'custom', 'repeat_days' => ['8', '0']], 'ao menos um dia'],
+            'tipo desconhecido'            => [['repeat' => 'mensal'], 'Tipo de repetição'],
+            'com data de fim diferente'    => [['repeat' => 'weekdays', 'end_date' => '2026-12-03'], 'único período'],
+            'data final inválida'          => [['repeat' => 'weekdays', 'repeat_until' => 'amanhã'], 'Data final da repetição'],
+            'termina antes de começar'     => [['repeat' => 'weekdays', 'repeat_until' => '2026-12-01'], 'não pode terminar antes'],
+        ];
+    }
+
+    public function testDataFimIgualAoInicioEhAceitaNaRepeticao(): void
+    {
+        $r = UnavailabilityRules::parse(['start_date' => '2026-12-02', 'end_date' => '2026-12-02', 'start_time' => '16:30', 'end_time' => '17:30', 'repeat' => 'weekdays']);
+        $this->assertNull($r['error']);
+    }
+
+    // ---- repetição: rótulos e ocorrências ----
+
+    public function testRotuloDaRepeticao(): void
+    {
+        $this->assertSame('', UnavailabilityRules::repeatLabel(null));
+        $this->assertSame('', UnavailabilityRules::repeatLabel(''));
+        $this->assertSame('todo dia', UnavailabilityRules::repeatLabel('1,2,3,4,5,6,7'));
+        $this->assertSame('seg a sex', UnavailabilityRules::repeatLabel('1,2,3,4,5'));
+        $this->assertSame('sáb e dom', UnavailabilityRules::repeatLabel('6,7'));
+        $this->assertSame('seg, qua e sex', UnavailabilityRules::repeatLabel('5,1,3'));
+        $this->assertSame('seg e qua', UnavailabilityRules::repeatLabel('1,3'));
+        $this->assertSame('toda sex', UnavailabilityRules::repeatLabel('5'));
+        $this->assertSame('todo sáb', UnavailabilityRules::repeatLabel('6'));
+        $this->assertSame([1, 3, 5], UnavailabilityRules::repeatDaysList('5, 1,3,3,9'));
+    }
+
+    private function fisio(array $over = []): array
+    {
+        // Quarta 02/12/2026, 16:30–17:30, de segunda a sexta.
+        return $this->row(array_merge([
+            'id' => 7, 'reason' => 'Fisioterapia',
+            'start_at' => '2026-12-02 16:30:00', 'end_at' => '2026-12-02 17:30:00',
+            'repeat_days' => '1,2,3,4,5', 'repeat_until' => null,
+        ], $over));
+    }
+
+    private function days(array $occ): array
+    {
+        return array_map(fn($o) => substr($o['start_at'], 0, 10), $occ);
+    }
+
+    public function testOcorrenciasSoNosDiasUteisEComecamNaDataDeInicio(): void
+    {
+        $occ = UnavailabilityRules::occurrences($this->fisio(), '2026-11-30 00:00:00', '2026-12-13 23:59:59');
+        // Seg 30/11 e ter 01/12 vêm antes do início (02/12); sáb 05 e dom 06, sáb 12 e dom 13 não são dias úteis.
+        $this->assertSame(['2026-12-02', '2026-12-03', '2026-12-04', '2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11'], $this->days($occ));
+        $this->assertSame('2026-12-07 16:30:00', $occ[3]['start_at']);
+        $this->assertSame('2026-12-07 17:30:00', $occ[3]['end_at']);
+    }
+
+    public function testOcorrenciasParamNaDataFinal(): void
+    {
+        $occ = UnavailabilityRules::occurrences($this->fisio(['repeat_until' => '2026-12-08']), '2026-12-01 00:00:00', '2026-12-31 23:59:59');
+        $this->assertSame(['2026-12-02', '2026-12-03', '2026-12-04', '2026-12-07', '2026-12-08'], $this->days($occ), 'inclui o último dia');
+    }
+
+    public function testOcorrenciasEmDiasEscolhidosETodoDia(): void
+    {
+        $seg_qua_sex = UnavailabilityRules::occurrences($this->fisio(['repeat_days' => '1,3,5']), '2026-12-07 00:00:00', '2026-12-13 23:59:59');
+        $this->assertSame(['2026-12-07', '2026-12-09', '2026-12-11'], $this->days($seg_qua_sex));
+        $todoDia = UnavailabilityRules::occurrences($this->fisio(['repeat_days' => '1,2,3,4,5,6,7']), '2026-12-07 00:00:00', '2026-12-13 23:59:59');
+        $this->assertCount(7, $todoDia);
+    }
+
+    public function testOcorrenciaDeDiaInteiroOcupaODiaTodo(): void
+    {
+        $row = $this->fisio(['all_day' => 1, 'start_at' => '2026-12-04 00:00:00', 'end_at' => '2026-12-04 23:59:59', 'repeat_days' => '5']);
+        $occ = UnavailabilityRules::occurrences($row, '2026-12-01 00:00:00', '2026-12-31 23:59:59');
+        $this->assertSame(['2026-12-04', '2026-12-11', '2026-12-18', '2026-12-25'], $this->days($occ));
+        $this->assertSame('2026-12-11 00:00:00', $occ[1]['start_at']);
+        $this->assertSame('2026-12-11 23:59:59', $occ[1]['end_at']);
+    }
+
+    public function testOcorrenciaSoContaSeTocarAFaixaDeHorario(): void
+    {
+        // Faixa que começa depois do fim da ocorrência do dia (17:30) não pega esse dia.
+        $occ = UnavailabilityRules::occurrences($this->fisio(), '2026-12-07 17:31:00', '2026-12-08 08:00:00');
+        $this->assertSame([], $occ);
+        // Faixa no meio da ocorrência pega.
+        $occ = UnavailabilityRules::occurrences($this->fisio(), '2026-12-07 17:00:00', '2026-12-07 18:00:00');
+        $this->assertSame(['2026-12-07'], $this->days($occ));
+    }
+
+    public function testSemRepeticaoAsOcorrenciasSaoOProprioRegistro(): void
+    {
+        $row = $this->row();
+        $this->assertSame([['start_at' => '2026-12-02 16:30:00', 'end_at' => '2026-12-02 20:00:00']],
+            UnavailabilityRules::occurrences($row, '2026-12-02 00:00:00', '2026-12-02 23:59:59'));
+        $this->assertSame([], UnavailabilityRules::occurrences($row, '2026-12-03 00:00:00', '2026-12-03 23:59:59'));
+    }
+
+    public function testRepeticaoSemFimNaoTravaComFaixaGrande(): void
+    {
+        // Uma faixa de 10 anos não pode percorrer tudo: o teto de dias protege a tela.
+        $occ = UnavailabilityRules::occurrences($this->fisio(['repeat_days' => '1,2,3,4,5,6,7']), '2026-12-01 00:00:00', '2036-12-01 00:00:00');
+        $this->assertLessThanOrEqual(UnavailabilityRules::EXPAND_MAX_DAYS, count($occ));
+        $this->assertGreaterThan(300, count($occ));
+    }
+
+    // ---- repetição: mural e evento ----
+
+    public function testMuralMostraQuemRepeteUmaVezSoPelaOcorrenciaDeAgora(): void
+    {
+        // Quarta 17:00 está dentro de 16:30–17:30.
+        $items = UnavailabilityRules::boardItems([$this->fisio()], '2026-12-02 17:00:00');
+        $this->assertCount(1, $items, 'uma linha só, não uma por dia');
+        $this->assertSame(7, $items[0]['id']);
+        $this->assertTrue($items[0]['is_now']);
+        $this->assertSame('Hoje', $items[0]['day_label']);
+        $this->assertSame('16:30–17:30', $items[0]['range_label']);
+        $this->assertSame('seg a sex', $items[0]['repeat_label']);
+    }
+
+    public function testMuralDepoisDoHorarioMostraAProximaOcorrencia(): void
+    {
+        // Quarta 18:00: a de hoje acabou; a próxima é quinta.
+        $items = UnavailabilityRules::boardItems([$this->fisio()], '2026-12-02 18:00:00');
+        $this->assertFalse($items[0]['is_now']);
+        $this->assertSame('Amanhã', $items[0]['day_label']);
+        // Sexta 18:00: pula o fim de semana e cai na segunda.
+        $items = UnavailabilityRules::boardItems([$this->fisio()], '2026-12-04 18:00:00');
+        $this->assertSame('seg 07/12', $items[0]['day_label']);
+        // Sábado: segunda.
+        $items = UnavailabilityRules::boardItems([$this->fisio()], '2026-12-05 10:00:00');
+        $this->assertSame('seg 07/12', $items[0]['day_label']);
+    }
+
+    public function testMuralEscondeRepeticaoQueJaAcabouOuQueAindaNaoComecou(): void
+    {
+        $this->assertSame([], UnavailabilityRules::boardItems([$this->fisio(['repeat_until' => '2026-12-01'])], '2026-12-02 10:00:00'));
+        $this->assertSame([], UnavailabilityRules::boardItems([$this->fisio(['start_at' => '2026-12-20 16:30:00', 'end_at' => '2026-12-20 17:30:00'])], '2026-12-02 10:00:00'),
+            'começa depois da janela de 7 dias');
+        // Só aos sábados e domingos: na quarta 10:00 a janela de 7 dias ainda pega o sábado.
+        $items = UnavailabilityRules::boardItems([$this->fisio(['repeat_days' => '6,7', 'start_at' => '2026-11-01 16:30:00', 'end_at' => '2026-11-01 17:30:00'])], '2026-12-02 10:00:00');
+        $this->assertSame('sáb 05/12', $items[0]['day_label']);
+    }
+
+    public function testEventoDeUmaOcorrenciaTemOHorarioDoDiaEOsDadosDaSerie(): void
+    {
+        $occ = ['start_at' => '2026-12-09 16:30:00', 'end_at' => '2026-12-09 17:30:00'];
+        $ev = UnavailabilityRules::toEvent($this->fisio(['repeat_until' => '2026-12-31']), true, $occ);
+        $this->assertSame(7, $ev['id']);
+        $this->assertSame('2026-12-09 16:30:00', $ev['start_at']);
+        $this->assertSame('2026-12-02 16:30:00', $ev['raw_start_at']);
+        $this->assertTrue($ev['is_recurring']);
+        $this->assertSame('1,2,3,4,5', $ev['repeat_days']);
+        $this->assertSame('2026-12-31', $ev['repeat_until']);
+        $this->assertSame('seg a sex', $ev['repeat_label']);
+        $this->assertSame('16:30–17:30', $ev['range_label']);
+
+        $simple = UnavailabilityRules::toEvent($this->row(), true);
+        $this->assertFalse($simple['is_recurring']);
+        $this->assertSame('', $simple['repeat_label']);
+        $this->assertSame($simple['start_at'], $simple['raw_start_at']);
     }
 
     // ---- permissões ----

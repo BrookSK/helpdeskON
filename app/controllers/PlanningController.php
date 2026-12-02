@@ -120,6 +120,11 @@ class PlanningController extends Controller
                 ),
                 $nowStr
             );
+            // Quem pode editar/excluir cada item (botão de lápis no mural).
+            foreach ($unavailBoard as &$ubItem) {
+                $ubItem['can_manage'] = UnavailabilityRules::canManage((string) $user['role'], (int) $user['id'], (int) $ubItem['user_id']);
+            }
+            unset($ubItem);
         } catch (\Throwable $e) { /* o mural nunca derruba a tela (tabela ausente, etc.) */ }
 
         $this->view('planning/index', [
@@ -527,9 +532,11 @@ class PlanningController extends Controller
         $unavailabilities = [];
         try {
             foreach ((new Unavailability())->getForRange($start, $end) as $row) {
-                $unavailabilities[] = UnavailabilityRules::toEvent(
-                    $row, UnavailabilityRules::canManage((string) $user['role'], (int) $user['id'], (int) $row['user_id'])
-                );
+                $canManage = UnavailabilityRules::canManage((string) $user['role'], (int) $user['id'], (int) $row['user_id']);
+                // Quem repete vira uma ocorrência por dia dentro da faixa (mesmo id da série).
+                foreach (UnavailabilityRules::occurrences($row, (string) $start, (string) $end) as $occ) {
+                    $unavailabilities[] = UnavailabilityRules::toEvent($row, $canManage, $occ);
+                }
             }
         } catch (\Throwable $e) {
             $unavailabilities = [];
@@ -686,6 +693,9 @@ class PlanningController extends Controller
             if ($parsed['error']) {
                 $this->json(['error' => $parsed['error']], 400);
             }
+            if ($parsed['data']['repeat_days'] !== null && !$model->supportsRepeat()) {
+                $this->json(['error' => 'Para repetir, aplique a migration 179_user_unavailabilities_repeat.sql no banco.'], 500);
+            }
 
             $ownerId = UnavailabilityRules::resolveOwner($role, (int) $user['id'], $_POST['user_id'] ?? 0);
             if ($ownerId !== (int) $user['id'] && !(new User())->findById($ownerId)) {
@@ -718,6 +728,50 @@ class PlanningController extends Controller
         $this->json(['unavailabilities' => array_map(
             fn($r) => UnavailabilityRules::toEvent($r, UnavailabilityRules::canManage($role, (int) $user['id'], (int) $r['user_id'])),
             $rows
+        )]);
+    }
+
+    /**
+     * Edita uma indisponibilidade. POST planning/updateUnavailability/{id} com os
+     * mesmos campos do cadastro. Cada pessoa edita as próprias; super_admin, as de
+     * qualquer um (e só ele pode trocar a pessoa).
+     */
+    public function updateUnavailability($id = null)
+    {
+        $this->requireRole(UnavailabilityRules::ROLES);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$id) {
+            $this->json(['error' => 'Requisição inválida'], 400);
+        }
+        $user = $this->currentUser();
+        $role = (string) $user['role'];
+        $model = new Unavailability();
+        $row = $model->findById((int) $id);
+        if (!$row) {
+            $this->json(['error' => 'Indisponibilidade não encontrada.'], 404);
+        }
+        if (!UnavailabilityRules::canManage($role, (int) $user['id'], (int) $row['user_id'])) {
+            $this->json(['error' => 'Você só pode editar as suas próprias indisponibilidades.'], 403);
+        }
+
+        $parsed = UnavailabilityRules::parse($_POST);
+        if ($parsed['error']) {
+            $this->json(['error' => $parsed['error']], 400);
+        }
+        if ($parsed['data']['repeat_days'] !== null && !$model->supportsRepeat()) {
+            $this->json(['error' => 'Para repetir, aplique a migration 179_user_unavailabilities_repeat.sql no banco.'], 500);
+        }
+
+        // O dono só muda se for super_admin escolhendo outra pessoa; senão continua o mesmo.
+        $ownerId = UnavailabilityRules::resolveOwner($role, (int) $row['user_id'], $_POST['user_id'] ?? 0);
+        if ($ownerId !== (int) $row['user_id'] && !(new User())->findById($ownerId)) {
+            $this->json(['error' => 'Pessoa não encontrada.'], 404);
+        }
+
+        $model->update((int) $id, $parsed['data'] + ['user_id' => $ownerId]);
+
+        $fresh = $model->findById((int) $id);
+        $this->json(['success' => true, 'unavailability' => UnavailabilityRules::toEvent(
+            $fresh, UnavailabilityRules::canManage($role, (int) $user['id'], (int) $fresh['user_id'])
         )]);
     }
 
