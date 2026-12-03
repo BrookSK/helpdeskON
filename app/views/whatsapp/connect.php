@@ -15,6 +15,9 @@ $defaultApiKey = $defaultInstance['api_key'] ?? '';
         </div>
         <div class="d-flex gap-2">
             <?php if (($user['role'] ?? '') === 'super_admin'): ?>
+            <a href="<?= baseUrl('whatsapp/sendTests') ?>" class="btn btn-sm btn-outline-info" id="btn-send-tests-conn">
+                <i class="bi bi-send-check"></i> Teste de envio
+            </a>
             <button class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#newInstanceModal">
                 <i class="bi bi-plus-lg"></i> Nova Instância
             </button>

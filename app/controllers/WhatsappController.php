@@ -4296,6 +4296,178 @@ class WhatsappController extends Controller
         return true;
     }
 
+    // =====================================================================
+    // TESTE DE ENVIO: mensagem repetida a cada N minutos por uma ou mais conexões
+    // (migration 181; regras em WhatsappSendTestRules; execução em WhatsappSendTestRunner).
+    // =====================================================================
+
+    private const SEND_TEST_ROLES = ['super_admin'];
+
+    /** Tela de configuração dos testes de envio. */
+    public function sendTests()
+    {
+        $this->requireRole(self::SEND_TEST_ROLES);
+        $this->view('whatsapp/send_tests', ['user' => $this->currentUser()]);
+    }
+
+    /** JSON: testes, conexões disponíveis e se a migration 181 já foi aplicada. */
+    public function sendTestsData()
+    {
+        $this->requireRole(self::SEND_TEST_ROLES);
+        $model = new WhatsappSendTest();
+        if (!$model->isInstalled()) {
+            $this->json(['installed' => false, 'tests' => [], 'instances' => []]);
+        }
+
+        $instances = $model->instances();
+        $labels = [];
+        foreach ($instances as $i) {
+            $labels[(int)$i['id']] = (string)($i['display_name'] ?: $i['instance_name']);
+        }
+
+        $tests = [];
+        foreach ($model->all() as $t) {
+            $tests[] = $this->sendTestRow($t, $labels);
+        }
+        $this->json([
+            'installed' => true,
+            'tests' => $tests,
+            'instances' => array_map(fn($i) => [
+                'id' => (int)$i['id'],
+                'label' => $labels[(int)$i['id']],
+                'phone' => $i['owner_phone'],
+                'status' => $i['connection_status'],
+            ], $instances),
+            'defaults' => [
+                'interval' => WhatsappSendTestRules::DEFAULT_INTERVAL,
+                'message' => WhatsappSendTestRules::defaultMessage(),
+            ],
+        ]);
+    }
+
+    /** Linha do teste no formato que a tela consome. */
+    private function sendTestRow(array $t, array $instanceLabels): array
+    {
+        $ids = WhatsappSendTestRules::parseInstanceIds($t['instance_ids']);
+        return [
+            'id' => (int)$t['id'],
+            'name' => $t['name'],
+            'phone' => $t['phone'],
+            'message' => $t['message'],
+            'instance_ids' => $ids,
+            'instance_labels' => array_map(fn($id) => $instanceLabels[$id] ?? ('conexão #' . $id . ' (removida)'), $ids),
+            'mode' => $t['mode'],
+            'interval_minutes' => (int)$t['interval_minutes'],
+            'interval_label' => WhatsappSendTestRules::intervalLabel((int)$t['interval_minutes']),
+            'is_active' => (int)$t['is_active'],
+            'next_run_at' => $t['next_run_at'],
+            'last_run_at' => $t['last_run_at'],
+            'sent_count' => (int)$t['sent_count'],
+            'fail_count' => (int)$t['fail_count'],
+        ];
+    }
+
+    /** Cria (sem id) ou edita (com id) um teste. Novo teste nasce desligado. */
+    public function saveSendTest()
+    {
+        $this->requireRole(self::SEND_TEST_ROLES);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+            $this->json(['error' => 'Método inválido'], 405);
+        }
+        $model = new WhatsappSendTest();
+        if (!$model->isInstalled()) {
+            $this->json(['error' => 'Aplique a migration 181 (tabelas do teste de envio) antes de usar.'], 409);
+        }
+
+        $validIds = array_map(fn($i) => (int)$i['id'], $model->instances());
+        $v = WhatsappSendTestRules::validate($_POST, $validIds);
+        if (!$v['ok']) {
+            $this->json(['error' => $v['error']], 422);
+        }
+
+        $id = (int)($_POST['id'] ?? 0);
+        $now = new \DateTimeImmutable();
+        if ($id > 0) {
+            $current = $model->findById($id);
+            if (!$current) {
+                $this->json(['error' => 'Teste não encontrado.'], 404);
+            }
+            $data = $v['data'];
+            // Teste ligado: o próximo envio nunca fica além de "agora + novo intervalo".
+            if ((int)$current['is_active'] === 1) {
+                $cap = WhatsappSendTestRules::nextRunAt($now, (int)$data['interval_minutes']);
+                $cur = $current['next_run_at'];
+                $data['next_run_at'] = ($cur === null || $cur > $cap) ? $cap : $cur;
+            }
+            $model->update($id, $data);
+        } else {
+            $id = $model->create($v['data'], (int)($this->currentUser()['id'] ?? 0) ?: null);
+        }
+        $this->json(['success' => true, 'id' => $id]);
+    }
+
+    /** Liga ou desliga o teste. Ao ligar, o primeiro envio sai no próximo ciclo do cron. */
+    public function toggleSendTest($id = null)
+    {
+        $this->requireRole(self::SEND_TEST_ROLES);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$id) {
+            $this->json(['error' => 'Requisição inválida'], 400);
+        }
+        $model = new WhatsappSendTest();
+        $test = $model->findById($id);
+        if (!$test) {
+            $this->json(['error' => 'Teste não encontrado.'], 404);
+        }
+        $active = !((int)$test['is_active'] === 1);
+        $model->setActive($id, $active, new \DateTimeImmutable());
+        $this->json(['success' => true, 'is_active' => $active ? 1 : 0]);
+    }
+
+    public function deleteSendTest($id = null)
+    {
+        $this->requireRole(self::SEND_TEST_ROLES);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$id) {
+            $this->json(['error' => 'Requisição inválida'], 400);
+        }
+        (new WhatsappSendTest())->delete($id);
+        $this->json(['success' => true]);
+    }
+
+    /** "Enviar agora": faz um disparo na hora (segue o rodízio) sem mudar o horário do próximo. */
+    public function runSendTestNow($id = null)
+    {
+        $this->requireRole(self::SEND_TEST_ROLES);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$id) {
+            $this->json(['error' => 'Requisição inválida'], 400);
+        }
+        $model = new WhatsappSendTest();
+        if (!$model->findById($id)) {
+            $this->json(['error' => 'Teste não encontrado.'], 404);
+        }
+        $r = (new WhatsappSendTestRunner(null, $model))->runNow((int)$id);
+        $this->json(['success' => true, 'sent' => $r['sent'], 'failed' => $r['failed'], 'results' => $r['results']]);
+    }
+
+    /** Últimos envios do teste (sucesso ou falha, com o motivo). */
+    public function sendTestLogs($id = null)
+    {
+        $this->requireRole(self::SEND_TEST_ROLES);
+        if (!$id) {
+            $this->json(['error' => 'Requisição inválida'], 400);
+        }
+        $rows = (new WhatsappSendTest())->logs((int)$id, 50);
+        $this->json(['logs' => array_map(fn($l) => [
+            'id' => (int)$l['id'],
+            'at' => $l['created_at'],
+            'instance' => $l['instance_label'],
+            'phone' => $l['phone'],
+            'message' => $l['message'],
+            'ok' => (int)$l['ok'],
+            'error' => $l['error'],
+            'source' => $l['source'],
+        ], $rows)]);
+    }
+
     /** IP de origem da requisição (considera proxies comuns, de forma defensiva). */
     private function clientIp(): string
     {

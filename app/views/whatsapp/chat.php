@@ -29,6 +29,9 @@
                         </div>
                         <button type="button" class="btn btn-sm btn-outline-warning py-0 px-1" title="Respostas rápidas" onclick="openQuickRepliesModal()"><i class="bi bi-lightning-charge-fill" style="font-size:0.75rem;"></i></button>
                         <a href="<?= baseUrl('whatsapp/webhooks') ?>" class="btn btn-sm btn-outline-success py-0 px-1" title="Webhooks de entrada"><i class="bi bi-hdd-network" style="font-size:0.75rem;"></i></a>
+                        <?php if ($user['role'] === 'super_admin'): ?>
+                        <a href="<?= baseUrl('whatsapp/sendTests') ?>" id="btn-send-tests" class="btn btn-sm btn-outline-info py-0 px-1" title="Teste de envio (mensagem a cada X minutos)"><i class="bi bi-send-check" style="font-size:0.75rem;"></i></a>
+                        <?php endif; ?>
                         <a href="<?= baseUrl('whatsapp') ?>" class="btn btn-sm btn-outline-secondary py-0 px-1" title="Conexões"><i class="bi bi-gear" style="font-size:0.75rem;"></i></a>
                         <a href="<?= baseUrl('crm') ?>" class="btn btn-sm btn-outline-primary py-0 px-1" title="CRM"><i class="bi bi-kanban" style="font-size:0.75rem;"></i></a>
                     </div>
