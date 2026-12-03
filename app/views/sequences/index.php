@@ -87,11 +87,21 @@
                     <?php if ($s['description']): ?>
                     <p class="text-muted small mb-2"><?= escape($s['description']) ?></p>
                     <?php endif; ?>
-                    <div class="d-flex gap-3 small text-muted mb-3">
+                    <div class="d-flex gap-3 small text-muted mb-2">
                         <span><i class="bi bi-people"></i> <?= (int)$s['total_participants'] ?> leads</span>
                         <span><i class="bi bi-play-circle"></i> <?= (int)$s['active_participants'] ?> ativos</span>
                     </div>
+                    <?php $st = $seqStats[(int)$s['id']] ?? null; if ($st): ?>
+                    <div class="small mb-3 seq-card-stats" data-seq-id="<?= (int)$s['id'] ?>">
+                        <div class="seq-headline"><i class="bi bi-whatsapp text-success"></i> <?= escape($st['headline']) ?></div>
+                        <div class="text-muted seq-chat-line"><?= (int)$st['in_chat'] ?> de <?= (int)$st['total'] ?> já aparecem como conversa no WhatsApp<?= $st['replied'] ? ' · ' . (int)$st['replied'] . ' responderam' : '' ?></div>
+                        <div class="text-muted seq-window-line">Envia: <?= escape($st['window']) ?><?= ($st['config']['gap_max'] ?? 0) > 0 ? ' · ' . (int)$st['config']['gap_min'] . ' a ' . (int)$st['config']['gap_max'] . ' min entre envios' : '' ?><?= !empty($st['config']['daily_limit']) ? ' · máx. ' . (int)$st['config']['daily_limit'] . '/dia' : '' ?></div>
+                        <?php if (!empty($st['last_sent_at'])): ?><div class="text-muted">Último WhatsApp: <?= escape(date('d/m H:i', strtotime($st['last_sent_at']))) ?></div><?php endif; ?>
+                    </div>
+                    <?php endif; ?>
                     <div class="d-flex gap-2 flex-wrap">
+                        <a href="<?= baseUrl('crm/leads?sequence=' . (int)$s['id']) ?>" class="btn btn-sm btn-outline-secondary seq-leads-link" title="Ver estes leads em Meus Leads (com filtros e ações em massa)"><i class="bi bi-person-lines-fill"></i> Ver leads</a>
+                        <a href="<?= baseUrl('whatsapp/chat?sequence=' . (int)$s['id']) ?>" class="btn btn-sm btn-outline-secondary seq-chat-link" title="Ver no chat do WhatsApp os leads desta sequência"><i class="bi bi-whatsapp"></i> No WhatsApp</a>
                         <button class="btn btn-sm btn-outline-success" onclick="openProgress(<?= (int)$s['id'] ?>, <?= htmlspecialchars(json_encode($s['name']), ENT_QUOTES) ?>)" title="Acompanhar o estado de cada lead nesta sequência"><i class="bi bi-activity"></i> Acompanhar estado</button>
                         <a href="<?= baseUrl('sequences/edit/' . $s['id']) ?>" class="btn btn-sm btn-outline-primary"><i class="bi bi-pencil"></i> Editar</a>
                         <button class="btn btn-sm btn-outline-secondary seq-dup-btn" onclick="dupSeq(<?= (int)$s['id'] ?>, this)" title="Criar uma cópia com o mesmo fluxo e as mesmas configurações (sem os leads)"><i class="bi bi-files"></i> Duplicar</button>
@@ -169,6 +179,7 @@
                 </div>
             </div>
             <div class="modal-body">
+                <div id="prog-health" class="mb-2" style="display:none;"></div>
                 <div id="prog-banner" style="display:none;"></div>
                 <div id="prog-summary" class="d-flex gap-2 flex-wrap mb-2 small"></div>
                 <!-- VISÃO ESTADO (tabela) -->
@@ -418,11 +429,46 @@ function fetchProgress(advance) {
 // esperar o próximo tique automático).
 function refreshProgress() { fetchProgress(true); }
 
+// Resumo "está rodando?": números reais de WhatsApp, o que limita o ritmo e dicas em português.
+function renderHealth(sum) {
+    const box = document.getElementById('prog-health');
+    if (!box) return;
+    if (!sum || !sum.stats) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    const s = sum.stats, c = s.config || {};
+    const card = (n, label, cls) => '<div class="border rounded px-2 py-1 text-center ' + (cls || '') + '" style="min-width:92px;"><div class="fw-bold fs-6">' + n + '</div><div style="font-size:0.7rem;" class="text-muted">' + label + '</div></div>';
+    let h = '<div class="d-flex gap-2 flex-wrap mb-2" id="prog-health-cards">'
+        + card(s.total, 'leads na sequência')
+        + card(s.wa_sent, 'WhatsApps enviados', 'border-success')
+        + card(s.in_chat, 'já são conversa no chat')
+        + card(s.wa_waiting + s.wa_ready_now, 'esperando enviar', s.wa_ready_now > 0 ? 'border-warning' : '')
+        + card(s.replied, 'responderam', s.replied > 0 ? 'border-success' : '')
+        + card(s.wa_failed, 'com falha', s.wa_failed > 0 ? 'border-danger' : '')
+        + card(s.no_phone, 'sem telefone', s.no_phone > 0 ? 'border-warning' : '')
+        + card(s.sent_today, 'enviados hoje')
+        + '</div>';
+    const lines = [];
+    lines.push('Janela de envio: <strong>' + escapeHtml(sum.window || '-') + '</strong>'
+        + (c.gap_max > 0 ? ' · intervalo de <strong>' + c.gap_min + ' a ' + c.gap_max + ' min</strong> entre WhatsApps' : '')
+        + (c.daily_limit ? ' · limite de <strong>' + c.daily_limit + '</strong> por dia' : '')
+        + (c.instance ? ' · conexão: <strong>' + escapeHtml(c.instance) + '</strong>' : ''));
+    if (s.last_sent_at) lines.push('Último WhatsApp enviado: <strong>' + fmtWhen(s.last_sent_at) + '</strong>');
+    if (s.next_send_at) lines.push('Próximo envio previsto: <strong>' + fmtWhen(s.next_send_at) + '</strong>');
+    h += '<div class="small text-muted mb-1">' + lines.join('<br>') + '</div>';
+    (sum.hints || []).forEach(t => { h += '<div class="small"><i class="bi bi-lightbulb text-warning"></i> ' + escapeHtml(t) + '</div>'; });
+    if ((s.reasons || []).length) {
+        h += '<div class="small mt-1"><strong>Motivos de falha / nova tentativa:</strong><ul class="mb-0">'
+            + s.reasons.map(r => '<li>' + escapeHtml(r.text) + ' <span class="text-muted">(' + r.count + 'x)</span></li>').join('') + '</ul></div>';
+    }
+    box.innerHTML = h;
+    box.style.display = '';
+}
+
 // Renderiza o estado a partir do objeto de resposta (do tick ou do progress).
 function renderProgress(d) {
             if (d.error) { document.getElementById('prog-tbody').innerHTML = '<tr><td colspan="6" class="text-center text-danger py-3">'+escapeHtml(d.error)+'</td></tr>'; return; }
             const ps = d.participants || [];
             const st = d.stats || {};
+            renderHealth(d.summary);
             document.getElementById('prog-summary').innerHTML =
                 '<span class="badge bg-primary">Ativos: '+(st.active||0)+'</span>'
               + '<span class="badge bg-warning text-dark">Pausados: '+(st.paused||0)+'</span>'

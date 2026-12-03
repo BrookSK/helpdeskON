@@ -48,11 +48,48 @@ class SequencesController extends Controller
             $campaigns = [];
         }
 
+        // Andamento real de cada sequência (WhatsApp enviados, esperando a vez, falhas...).
+        $sequences = $this->model->all();
+        $seqStats = [];
+        foreach ($sequences as $s) {
+            try {
+                $st = SequenceStats::forSequence((int) $s['id']);
+                $seqStats[(int) $s['id']] = $st + ['headline' => SequenceStats::headline($st), 'window' => SequenceStats::windowLabel($st['config'])];
+            } catch (\Throwable $e) {
+                Logger::error('SequencesController::index stats', ['sequence' => $s['id'], 'error' => $e->getMessage()]);
+            }
+        }
+
         $this->view('sequences/index', [
             'user' => $user,
-            'sequences' => $this->model->all(),
+            'sequences' => $sequences,
+            'seqStats' => $seqStats,
             'campaigns' => $campaigns,
         ]);
+    }
+
+    /**
+     * Resumo do andamento da sequência (números, motivos e dicas), em JSON.
+     * GET sequences/summary/{id}
+     */
+    public function summary($id = null)
+    {
+        $this->requireRole($this->roles);
+        if (!$id) $this->json(['error' => 'ID obrigatório'], 400);
+        if (!$this->model->findById($id)) $this->json(['error' => 'Sequência não encontrada'], 404);
+        $this->json($this->summaryPayload((int) $id));
+    }
+
+    /** Números + frase + dicas + janela de envio, no formato que as telas usam. */
+    private function summaryPayload(int $id): array
+    {
+        $st = SequenceStats::forSequence($id);
+        return [
+            'stats' => $st,
+            'headline' => SequenceStats::headline($st),
+            'hints' => SequenceStats::hints($st),
+            'window' => SequenceStats::windowLabel($st['config']),
+        ];
     }
 
     public function edit($id = null)
@@ -405,6 +442,7 @@ class SequencesController extends Controller
             'sequence' => $data['sequence'],
             'participants' => $data['participants'],
             'stats' => $stats,
+            'summary' => $this->summaryPayload((int) $id),
             'server_now' => date('Y-m-d H:i:s'),
         ]);
     }
@@ -441,6 +479,7 @@ class SequencesController extends Controller
             'sequence' => $data['sequence'],
             'participants' => $data['participants'],
             'stats' => $stats,
+            'summary' => $this->summaryPayload((int) $id),
             'engine' => $engineStats,
             'server_now' => date('Y-m-d H:i:s'),
         ]);

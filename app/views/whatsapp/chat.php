@@ -83,6 +83,17 @@
                         <option value="no_reply">Sem resposta do lead</option>
                     </select>
                 </div>
+                <?php if (!empty($chatSequences) && in_array($user['role'], ['super_admin', 'comercial'], true)): ?>
+                <div class="d-flex gap-1 mt-1">
+                    <select class="form-select form-select-sm" id="filter-sequence" style="font-size:0.72rem;" onchange="onSequenceFilterChange()">
+                        <option value="">Sequência: todas</option>
+                        <?php foreach ($chatSequences as $cs): ?>
+                        <option value="<?= (int) $cs['id'] ?>" <?= (int) ($initialSequence ?? 0) === (int) $cs['id'] ? 'selected' : '' ?>><?= escape($cs['name']) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div id="seq-filter-info" class="d-none mt-1 px-1" style="font-size:0.7rem;line-height:1.3;"></div>
+                <?php endif; ?>
                 <?php if (count($instances ?? []) > 1): ?>
                 <div class="d-flex gap-1 mt-1">
                     <select class="form-select form-select-sm" id="filter-instance" style="font-size:0.72rem;" onchange="loadContacts()">
@@ -1350,6 +1361,8 @@ function loadContacts(silent = false) {
     if (status) url += '&service_status=' + encodeURIComponent(status);
     const replyEl = document.getElementById('filter-reply');
     if (replyEl && replyEl.value) url += '&reply=' + encodeURIComponent(replyEl.value);
+    const seqEl = document.getElementById('filter-sequence');
+    if (seqEl && seqEl.value) url += '&sequence_id=' + encodeURIComponent(seqEl.value);
     if (instance && instance !== 'all') url += '&instance_id=' + encodeURIComponent(instance);
 
     fetch(url, { headers: {'X-Requested-With': 'XMLHttpRequest'} })
@@ -1366,6 +1379,32 @@ function loadContacts(silent = false) {
     })
     .catch(() => {});
 }
+
+// Filtro por sequência: recarrega a lista e explica quantos leads da sequência já têm conversa aqui.
+function onSequenceFilterChange() {
+    loadContacts();
+    const sel = document.getElementById('filter-sequence');
+    const box = document.getElementById('seq-filter-info');
+    if (!box) return;
+    if (!sel.value) { box.classList.add('d-none'); box.innerHTML = ''; return; }
+    box.classList.remove('d-none');
+    box.innerHTML = '<span class="text-muted">Carregando...</span>';
+    fetch(BASE + 'sequences/summary/' + encodeURIComponent(sel.value), { headers: {'X-Requested-With': 'XMLHttpRequest'} })
+        .then(r => r.json())
+        .then(d => {
+            if (d.error) { box.innerHTML = '<span class="text-danger">' + escapeHtmlSeq(d.error) + '</span>'; return; }
+            const s = d.stats;
+            const semConversa = Math.max(0, s.total - s.in_chat);
+            box.innerHTML = '<div><strong>' + s.in_chat + '</strong> de <strong>' + s.total + '</strong> lead(s) da sequência já têm conversa aqui'
+                + (semConversa ? ' · ' + semConversa + ' ainda não receberam WhatsApp' : '') + '.</div>'
+                + '<div class="text-muted">' + escapeHtmlSeq(d.headline) + '. <a href="' + BASE + 'sequences" target="_blank">Ver estado</a> · '
+                + '<a href="' + BASE + 'crm/leads?sequence=' + encodeURIComponent(sel.value) + '" target="_blank">Ver os leads</a></div>'
+                + (document.querySelector('#filter-assigned option[value="all"]') && document.getElementById('filter-assigned').value !== 'all'
+                    ? '<div class="text-muted">Mostrando só os seus contatos. Em "Meus contatos", escolha "Todos" para ver os de todos.</div>' : '');
+        })
+        .catch(() => { box.innerHTML = '<span class="text-danger">Não foi possível carregar o resumo.</span>'; });
+}
+function escapeHtmlSeq(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
 function syncGroups(btn) {
     if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm" style="width:0.75rem;height:0.75rem;"></span>'; }
@@ -3829,7 +3868,16 @@ function applyMentionsForSend(text) {
 // INIT
 // =========================================
 document.addEventListener('DOMContentLoaded', () => {
-    loadContacts();
+    // Vindo de "No WhatsApp" na tela de sequências: já filtra pela sequência (e, para
+    // quem pode ver todos, mostra os contatos de todos, não só os próprios).
+    const seqInit = document.getElementById('filter-sequence');
+    if (seqInit && seqInit.value) {
+        const asg = document.getElementById('filter-assigned');
+        if (asg && asg.querySelector('option[value="all"]')) asg.value = 'all';
+        onSequenceFilterChange();
+    } else {
+        loadContacts();
+    }
     startContactsPolling();
     setupTextarea();
     loadQuickReplies();

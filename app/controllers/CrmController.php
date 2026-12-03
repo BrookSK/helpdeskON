@@ -447,79 +447,15 @@ class CrmController extends Controller
         }
 
         $user = $this->currentUser();
-        $newCol = $this->boardModel->findColumn($columnId);
+        $closedBy = !empty($_POST['closed_by']) ? intval($_POST['closed_by']) : null;
 
-        // Detecta o tipo da coluna de destino (case-insensitive, via CrmRules).
-        $isClosedColumn = CrmRules::isClosedColumn($newCol['name'] ?? '');
-        $isLostColumn = CrmRules::isLostColumn($newCol['name'] ?? '');
-
-        if ($isClosedColumn) {
-            // Exigir informação de quem fechou
-            $closedBy = !empty($_POST['closed_by']) ? intval($_POST['closed_by']) : null;
-            if (!$closedBy) {
-                $this->json(['error' => 'Informe quem fechou o negócio.', 'requires_closed_by' => true], 400);
-            }
-
-            // Buscar card para determinar quem prospectou
-            $card = $this->boardModel->findCard($cardId);
-            $prospectedBy = $card['assigned_to'] ?? $user['id'];
-
-            // Mover o card
-            $this->boardModel->moveCard($cardId, $columnId, $position);
-
-            // Marcar como convertido com as informações de fechamento
-            $this->boardModel->updateCard($cardId, [
-                'lead_outcome' => 'converted',
-                'outcome_at' => date('Y-m-d H:i:s'),
-                'converted_by' => $closedBy,
-                'prospected_by' => $prospectedBy,
-            ]);
-
-            // Registrar atividade
-            $closedByName = '';
-            if ($closedBy != $user['id']) {
-                $closedUser = (new User())->findById($closedBy);
-                $closedByName = $closedUser ? " por {$closedUser['name']}" : '';
-            }
-            $this->boardModel->addActivity($cardId, $user['id'], 'move', "Movido para \"{$newCol['name']}\"");
-            $this->boardModel->addActivity($cardId, $user['id'], 'note', "✅ Lead convertido (fechamento){$closedByName}");
-        } elseif ($isLostColumn) {
-            // Mover para a coluna "Perdido" marca o desfecho como perdido — antes
-            // só o botão "Marcar como perdido" fazia isso, e o dashboard subcontava.
-            $this->boardModel->moveCard($cardId, $columnId, $position);
-            $this->boardModel->updateCard($cardId, [
-                'lead_outcome' => 'lost',
-                'outcome_at' => date('Y-m-d H:i:s'),
-            ]);
-            $this->boardModel->addActivity($cardId, $user['id'], 'move', "Movido para \"{$newCol['name']}\"");
-            $this->boardModel->addActivity($cardId, $user['id'], 'note', '❌ Lead perdido');
-
-            // Colunas terminais de prospecção ("Sem Interesse"/"Sem Resposta")
-            // bloqueiam novos envios ao lead e aos seus duplicados (irmãos).
-            $card = $this->boardModel->findCard($cardId);
-            if (!empty($card['contact_id'])
-                && (CrmRules::isNotInterestedColumn($newCol['name'] ?? '') || CrmRules::isNoReplyColumn($newCol['name'] ?? ''))) {
-                try {
-                    (new WhatsappContact())->unsubscribeWithSiblings(
-                        (int) $card['contact_id'],
-                        CrmRules::isNotInterestedColumn($newCol['name'] ?? '') ? 'Sem interesse' : 'Sem resposta'
-                    );
-                } catch (\Throwable $e) { /* não bloqueia a movimentação por falha aqui */ }
-            }
-        } else {
-            // Movimentação normal. Se o card estava com desfecho (convertido/perdido)
-            // e voltou para uma coluna de funil aberto, reabre o desfecho para não
-            // continuar contando como convertido/perdido no dashboard.
-            $card = $this->boardModel->findCard($cardId);
-            $this->boardModel->moveCard($cardId, $columnId, $position);
-            if (!empty($card) && ($card['lead_outcome'] ?? 'open') !== 'open') {
-                $this->boardModel->updateCard($cardId, [
-                    'lead_outcome' => 'open',
-                    'outcome_at' => null,
-                ]);
-                $this->boardModel->addActivity($cardId, $user['id'], 'note', '↩️ Lead reaberto (voltou ao funil)');
-            }
-            $this->boardModel->addActivity($cardId, $user['id'], 'move', "Movido para \"{$newCol['name']}\"");
+        // Regras de fechamento/perda/reabertura ficam em CrmCardMover (usadas também
+        // pela ação em massa de Meus Leads).
+        $res = (new CrmCardMover($this->boardModel))->move((int) $cardId, (int) $columnId, $position, $closedBy, (int) $user['id']);
+        if (!$res['ok']) {
+            $payload = ['error' => $res['error']];
+            if (!empty($res['requires_closed_by'])) $payload['requires_closed_by'] = true;
+            $this->json($payload, 400);
         }
 
         $this->json(['success' => true]);
@@ -651,26 +587,119 @@ class CrmController extends Controller
 
         $showArchived = !empty($_GET['archived']);
 
-        $filters = [
-            'search' => trim($_GET['q'] ?? ''),
-            'temperature' => $_GET['temperature'] ?? '',
-            'source' => $_GET['source'] ?? '',
-            'archived' => $showArchived ? 1 : 0,
-        ];
-        // Comercial: escopo travado nos próprios leads
-        if ($isComercial) {
-            $filters['assigned_to'] = $user['id'];
-        }
+        // Filtros da tela (os mesmos valem para a ação em massa "todos do filtro").
+        $ui = LeadListRules::parse($_GET);
+        $filters = $this->leadQueryFilters($ui, $user, $showArchived);
 
         $contactModel = new WhatsappContact();
-        $leads = $contactModel->getManagedLeads($filters);
+        $total = $contactModel->countManagedLeads($filters);
+        $pg = LeadListRules::paginate($total, $ui['page']);
+        $leads = $contactModel->getManagedLeads($filters + ['limit' => $pg['limit'], 'offset' => $pg['offset']]);
+        $contactModel->attachLeadExtras($leads);
+
+        $db = Database::getInstance();
+        $boards = [];
+        foreach ($this->boardModel->getAll($user['role']) as $b) {
+            $boards[] = ['id' => (int) $b['id'], 'name' => $b['name'], 'columns' => $this->boardModel->getColumns($b['id'])];
+        }
 
         $this->view('crm/leads', [
             'user' => $user,
             'leads' => $leads,
             'isComercial' => $isComercial,
-            'filters' => $filters,
+            // Mantém as chaves antigas (busca, temperatura, fonte) que a tela e os testes usam.
+            'filters' => $filters + $ui,
+            'ui' => $ui,
+            'total' => $total,
+            'pg' => $pg,
             'showArchived' => $showArchived,
+            'boards' => $boards,
+            'sequences' => $db->fetchAll("SELECT id, name, is_active FROM email_sequences ORDER BY is_active DESC, name ASC"),
+            'labels' => $db->fetchAll("SELECT id, name, color FROM whatsapp_labels ORDER BY name ASC"),
+            'owners' => $isComercial ? [] : $db->fetchAll("SELECT id, name FROM users WHERE is_active = 1 AND role IN ('super_admin','comercial','attendant','whatsapp_agent') ORDER BY name ASC"),
+        ]);
+    }
+
+    /**
+     * Filtro de consulta de Meus Leads a partir do que veio da tela, já com o escopo do
+     * usuário aplicado. Comercial só vê os leads atribuídos a ele ou que ele mesmo
+     * inscreveu em sequência; a escolha de "Responsável" só vale para quem vê todos.
+     */
+    private function leadQueryFilters(array $ui, array $user, bool $showArchived): array
+    {
+        $isComercial = ($user['role'] === 'comercial');
+        $filters = [
+            'search' => $ui['search'],
+            'temperature' => $ui['temperature'],
+            'source' => $ui['source'],
+            'channel' => $ui['channel'],
+            'sequence' => $ui['sequence'],
+            'seq_status' => $ui['seq_status'],
+            'wa' => $ui['wa'],
+            'column' => $ui['column'],
+            'label' => $ui['label'],
+            'owner' => $isComercial ? '' : $ui['owner'],
+            'archived' => $showArchived ? 1 : 0,
+        ];
+        if ($isComercial) {
+            $filters['scope_user'] = $user['id'];
+        }
+        return $filters;
+    }
+
+    /**
+     * API: ação em massa sobre leads de Meus Leads.
+     * POST crm/bulkLeads  action = move_stage | add_label | remove_label
+     *   move_stage:   column_id
+     *   add_label:    label_id  (ou label_name + label_color para criar)
+     *   remove_label: label_id
+     * Alvo: ids[] (marcados) ou all_filtered=1 + os mesmos filtros da tela (+ archived).
+     */
+    public function bulkLeads()
+    {
+        $this->requireRole(['super_admin', 'comercial']);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+            $this->json(['error' => 'Método inválido'], 405);
+        }
+        $user = $this->currentUser();
+        $action = (string) ($_POST['action'] ?? '');
+        $v = LeadListRules::validateBulk($action, $_POST);
+        if (!$v['ok']) $this->json(['error' => $v['error']], 422);
+
+        // Quais leads: sempre limitados ao que o usuário pode ver (comercial: os dele).
+        $target = LeadListRules::bulkTarget($_POST);
+        $contactModel = new WhatsappContact();
+        $scope = $this->leadQueryFilters(LeadListRules::parse($_POST), $user, !empty($_POST['archived']));
+        if ($target['mode'] === 'filter') {
+            $ids = $contactModel->getManagedLeadIds($scope, LeadListRules::BULK_MAX);
+        } else {
+            // Só os marcados que estão dentro do escopo do usuário (comercial: os dele).
+            $ids = $target['ids'] ? $contactModel->getManagedLeadIds($scope + ['ids' => $target['ids']], LeadListRules::BULK_MAX) : [];
+        }
+        if (!$ids) $this->json(['error' => 'Nenhum lead selecionado.'], 422);
+
+        $bulk = new LeadBulkActions($this->boardModel, $contactModel);
+        $uid = (int) $user['id'];
+
+        if ($action === 'move_stage') {
+            $r = $bulk->moveToColumn($ids, (int) $_POST['column_id'], $uid);
+            if (!$r['ok']) $this->json(['error' => $r['error']], 422);
+            $msg = $r['moved'] . ' lead(s) movido(s)'
+                . ($r['created'] ? ', ' . $r['created'] . ' ganharam um card' : '')
+                . ($r['unchanged'] ? ', ' . $r['unchanged'] . ' já estavam nessa etapa' : '')
+                . ' em "' . $r['column'] . '".';
+            $this->json(['success' => true, 'total' => count($ids), 'changed' => $r['moved'] + $r['created'], 'message' => $msg]);
+        }
+
+        $labelId = $bulk->resolveLabel((int) ($_POST['label_id'] ?? 0), (string) ($_POST['label_name'] ?? ''), (string) ($_POST['label_color'] ?? ''), $uid);
+        if (!$labelId) $this->json(['error' => 'Etiqueta não encontrada.'], 422);
+        $r = $action === 'add_label' ? $bulk->addLabel($ids, $labelId, $uid) : $bulk->removeLabel($ids, $labelId, $uid);
+        $label = Database::getInstance()->fetch("SELECT name FROM whatsapp_labels WHERE id = ?", [$labelId]);
+        $verb = $action === 'add_label' ? 'recebeu(ram) a etiqueta' : 'perdeu(ram) a etiqueta';
+        $this->json([
+            'success' => true, 'total' => count($ids), 'changed' => $r['changed'], 'label_id' => $labelId,
+            'message' => $r['changed'] . ' lead(s) ' . $verb . ' "' . ($label['name'] ?? '') . '"'
+                . ($r['unchanged'] ? ' (' . $r['unchanged'] . ' já estavam assim)' : '') . '.',
         ]);
     }
 

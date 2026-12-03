@@ -165,12 +165,18 @@ class WhatsappContact
      * Lista os leads para a aba "Meus leads".
      * Um lead é um contato individual (não-grupo) com dados comerciais (briefing) e/ou card no CRM.
      * - super_admin: vê todos.
-     * - comercial: só vê os leads atribuídos a ele (assigned_to) ou onde é responsável por card CRM.
+     * - comercial: só vê os leads atribuídos a ele (assigned_to) ou que ele mesmo inscreveu em sequência.
      *
-     * $filters: ['search' => string, 'temperature' => enum, 'source' => string, 'assigned_to' => int]
+     * $filters (todos opcionais; ver LeadListRules::parse):
+     *   search, temperature, source, assigned_to (estrito), scope_user (atribuído OU inscrito por ele),
+     *   archived, channel, sequence ('any'|'none'|id), seq_status, wa, column ('none'|id),
+     *   label ('none'|id), owner ('none'|id), limit, offset
      */
     public function getManagedLeads($filters = [])
     {
+        $params = [];
+        $where = $this->managedLeadsWhere($filters, $params);
+
         $sql = "SELECT c.id, c.contact_name, c.push_name, c.phone, c.assigned_to,
                        c.last_message_at, c.is_group, c.lead_source_url, c.lead_email,
                        u.name AS assigned_name,
@@ -190,45 +196,197 @@ class WhatsappContact
                     WHERE cc.contact_id IS NOT NULL
                     GROUP BY cc.contact_id
                 ) crm ON crm.contact_id = c.id
-                WHERE COALESCE(c.is_group, 0) = 0";
+                WHERE {$where}
+                ORDER BY c.last_message_at IS NULL, c.last_message_at DESC, c.contact_name ASC, c.id ASC";
+
+        if (!empty($filters['limit'])) {
+            $sql .= " LIMIT " . max(1, (int)$filters['limit']) . " OFFSET " . max(0, (int)($filters['offset'] ?? 0));
+        }
+
+        return $this->db->fetchAll($sql, $params);
+    }
+
+    /** Quantos leads o filtro alcança (sem paginar). */
+    public function countManagedLeads($filters = []): int
+    {
         $params = [];
+        $where = $this->managedLeadsWhere($filters, $params);
+        $r = $this->db->fetch(
+            "SELECT COUNT(*) AS n FROM whatsapp_contacts c
+             LEFT JOIN commercial_briefings b ON b.contact_id = c.id
+             WHERE {$where}",
+            $params
+        );
+        return (int)($r['n'] ?? 0);
+    }
+
+    /** Ids dos leads que o filtro alcança (ação em massa "todos do filtro"), com teto. */
+    public function getManagedLeadIds($filters = [], int $cap = 2000): array
+    {
+        $params = [];
+        $where = $this->managedLeadsWhere($filters, $params);
+        $cap = max(1, $cap);
+        $rows = $this->db->fetchAll(
+            "SELECT c.id FROM whatsapp_contacts c
+             LEFT JOIN commercial_briefings b ON b.contact_id = c.id
+             WHERE {$where}
+             ORDER BY c.id ASC
+             LIMIT {$cap}",
+            $params
+        );
+        return array_map(fn($r) => (int)$r['id'], $rows);
+    }
+
+    /**
+     * Condições (já com os "?" preenchidos em $params) do filtro de Meus Leads.
+     * Usa os aliases c (whatsapp_contacts) e b (commercial_briefings).
+     */
+    private function managedLeadsWhere(array $filters, array &$params): string
+    {
+        $w = ["COALESCE(c.is_group, 0) = 0"];
 
         // Arquivados no CRM (campo dedicado — não afeta o arquivamento do chat).
         // Por padrão só mostra ativos; com 'archived' mostra só os arquivados.
-        if (!empty($filters['archived'])) {
-            $sql .= " AND c.crm_archived = 1";
-        } else {
-            $sql .= " AND COALESCE(c.crm_archived, 0) = 0";
+        $w[] = !empty($filters['archived']) ? "c.crm_archived = 1" : "COALESCE(c.crm_archived, 0) = 0";
+
+        // Só estes leads (ação em massa sobre os marcados)
+        if (!empty($filters['ids']) && is_array($filters['ids'])) {
+            $ids = array_values(array_unique(array_map('intval', $filters['ids'])));
+            $w[] = "c.id IN (" . implode(',', array_fill(0, count($ids), '?')) . ")";
+            foreach ($ids as $i) $params[] = $i;
         }
 
-        // Escopo por usuário (comercial só vê os seus)
+        // Escopo por usuário
         if (!empty($filters['assigned_to'])) {
-            $sql .= " AND c.assigned_to = ?";
+            $w[] = "c.assigned_to = ?";
             $params[] = $filters['assigned_to'];
         }
-
-        // Busca por nome ou telefone
-        if (!empty($filters['search'])) {
-            $sql .= " AND (c.contact_name LIKE ? OR c.push_name LIKE ? OR c.phone LIKE ?)";
-            $s = '%' . $filters['search'] . '%';
-            $params[] = $s; $params[] = $s; $params[] = $s;
+        // Comercial: os atribuídos a ele OU os que ele mesmo inscreveu em sequência
+        // (a conversa nasce sem dono; é a mesma regra do chat do WhatsApp).
+        if (!empty($filters['scope_user'])) {
+            $w[] = "(c.assigned_to = ? OR EXISTS (SELECT 1 FROM sequence_participants sps WHERE sps.contact_id = c.id AND sps.added_by = ?))";
+            $params[] = $filters['scope_user'];
+            $params[] = $filters['scope_user'];
         }
 
-        // Filtro por temperatura
+        // Busca por nome, telefone ou e-mail
+        if (!empty($filters['search'])) {
+            $w[] = "(c.contact_name LIKE ? OR c.push_name LIKE ? OR c.phone LIKE ? OR c.lead_email LIKE ?)";
+            $s = '%' . $filters['search'] . '%';
+            array_push($params, $s, $s, $s, $s);
+        }
+
         if (!empty($filters['temperature'])) {
-            $sql .= " AND b.lead_temperature = ?";
+            $w[] = "b.lead_temperature = ?";
             $params[] = $filters['temperature'];
         }
-
-        // Filtro por fonte do lead
         if (!empty($filters['source'])) {
-            $sql .= " AND b.lead_source = ?";
+            $w[] = "b.lead_source = ?";
             $params[] = $filters['source'];
         }
 
-        $sql .= " ORDER BY c.last_message_at IS NULL, c.last_message_at DESC, c.contact_name ASC";
+        // Canal de contato (pelo que está cadastrado)
+        $hasPhone = "(c.phone IS NOT NULL AND c.phone <> '')";
+        $hasEmail = "(c.lead_email IS NOT NULL AND c.lead_email <> '')";
+        switch ($filters['channel'] ?? '') {
+            case 'phone':      $w[] = $hasPhone; break;
+            case 'no_phone':   $w[] = "NOT {$hasPhone}"; break;
+            case 'both':       $w[] = "{$hasPhone} AND {$hasEmail}"; break;
+            case 'phone_only': $w[] = "{$hasPhone} AND NOT {$hasEmail}"; break;
+            case 'email_only': $w[] = "{$hasEmail} AND NOT {$hasPhone}"; break;
+            case 'none':       $w[] = "NOT {$hasPhone} AND NOT {$hasEmail}"; break;
+        }
 
-        return $this->db->fetchAll($sql, $params);
+        // Sequência (e situação dentro dela)
+        $seq = (string)($filters['sequence'] ?? '');
+        $seqStatus = (string)($filters['seq_status'] ?? '');
+        if ($seq === 'none') {
+            $w[] = "NOT EXISTS (SELECT 1 FROM sequence_participants sp WHERE sp.contact_id = c.id)";
+        } elseif ($seq !== '' || $seqStatus !== '') {
+            $cond = "sp.contact_id = c.id";
+            if ($seq !== '' && $seq !== 'any') { $cond .= " AND sp.sequence_id = ?"; $params[] = (int)$seq; }
+            if ($seqStatus !== '') { $cond .= " AND sp.status = ?"; $params[] = $seqStatus; }
+            $w[] = "EXISTS (SELECT 1 FROM sequence_participants sp WHERE {$cond})";
+        }
+
+        // WhatsApp: já enviado / ainda não / respondeu (mensagens reais do chat)
+        switch ($filters['wa'] ?? '') {
+            case 'sent':     $w[] = "EXISTS (SELECT 1 FROM whatsapp_messages wm WHERE wm.contact_id = c.id AND wm.from_me = 1)"; break;
+            case 'not_sent': $w[] = "NOT EXISTS (SELECT 1 FROM whatsapp_messages wm WHERE wm.contact_id = c.id AND wm.from_me = 1)"; break;
+            case 'replied':  $w[] = "EXISTS (SELECT 1 FROM whatsapp_messages wm WHERE wm.contact_id = c.id AND wm.from_me = 0)"; break;
+        }
+
+        // Etapa do CRM
+        $col = (string)($filters['column'] ?? '');
+        if ($col === 'none') {
+            $w[] = "NOT EXISTS (SELECT 1 FROM crm_cards fcc WHERE fcc.contact_id = c.id)";
+        } elseif ($col !== '') {
+            $w[] = "EXISTS (SELECT 1 FROM crm_cards fcc WHERE fcc.contact_id = c.id AND fcc.column_id = ?)";
+            $params[] = (int)$col;
+        }
+
+        // Etiqueta
+        $label = (string)($filters['label'] ?? '');
+        if ($label === 'none') {
+            $w[] = "NOT EXISTS (SELECT 1 FROM whatsapp_contact_labels fcl WHERE fcl.contact_id = c.id)";
+        } elseif ($label !== '') {
+            $w[] = "EXISTS (SELECT 1 FROM whatsapp_contact_labels fcl WHERE fcl.contact_id = c.id AND fcl.label_id = ?)";
+            $params[] = (int)$label;
+        }
+
+        // Responsável (para quem vê todos)
+        $owner = (string)($filters['owner'] ?? '');
+        if ($owner === 'none') {
+            $w[] = "c.assigned_to IS NULL";
+        } elseif ($owner !== '') {
+            $w[] = "c.assigned_to = ?";
+            $params[] = (int)$owner;
+        }
+
+        return implode(' AND ', $w);
+    }
+
+    /**
+     * Acrescenta a cada lead da lista: etiquetas, sequências (com a situação) e se
+     * já houve WhatsApp enviado/respondido. Em consultas por lote (não por linha).
+     *
+     * @param array $leads linhas de getManagedLeads (alteradas por referência)
+     */
+    public function attachLeadExtras(array &$leads): void
+    {
+        foreach ($leads as &$l) { $l['labels'] = []; $l['sequences'] = []; $l['wa_sent'] = 0; $l['wa_replied'] = 0; }
+        unset($l);
+        if (!$leads) return;
+
+        $ids = array_map(fn($l) => (int)$l['id'], $leads);
+        $in = implode(',', array_fill(0, count($ids), '?'));
+        $byId = [];
+        foreach ($leads as $i => $l) $byId[(int)$l['id']] = $i;
+
+        foreach ($this->db->fetchAll(
+            "SELECT cl.contact_id, l.id, l.name, l.color
+             FROM whatsapp_contact_labels cl JOIN whatsapp_labels l ON l.id = cl.label_id
+             WHERE cl.contact_id IN ($in) ORDER BY l.name", $ids
+        ) as $r) {
+            $leads[$byId[(int)$r['contact_id']]]['labels'][] = ['id' => (int)$r['id'], 'name' => $r['name'], 'color' => $r['color']];
+        }
+
+        foreach ($this->db->fetchAll(
+            "SELECT sp.contact_id, sp.sequence_id, sp.status, es.name
+             FROM sequence_participants sp JOIN email_sequences es ON es.id = sp.sequence_id
+             WHERE sp.contact_id IN ($in) ORDER BY sp.id", $ids
+        ) as $r) {
+            $leads[$byId[(int)$r['contact_id']]]['sequences'][] = ['id' => (int)$r['sequence_id'], 'name' => $r['name'], 'status' => $r['status']];
+        }
+
+        foreach ($this->db->fetchAll(
+            "SELECT contact_id, MAX(from_me = 1) AS sent, MAX(from_me = 0) AS replied
+             FROM whatsapp_messages WHERE contact_id IN ($in) GROUP BY contact_id", $ids
+        ) as $r) {
+            $i = $byId[(int)$r['contact_id']];
+            $leads[$i]['wa_sent'] = (int)$r['sent'];
+            $leads[$i]['wa_replied'] = (int)$r['replied'];
+        }
     }
 
     /**
@@ -504,6 +662,13 @@ class WhatsappContact
         if (!empty($filters['label_id'])) {
             $sql .= " AND c.id IN (SELECT contact_id FROM whatsapp_contact_labels WHERE label_id = ?)";
             $params[] = $filters['label_id'];
+        }
+
+        // Filtro por sequência: leads que estão (ou já estiveram) nela. O chat só lista
+        // quem já tem mensagem, então quem ainda não recebeu WhatsApp não aparece aqui.
+        if (!empty($filters['sequence_id'])) {
+            $sql .= " AND EXISTS (SELECT 1 FROM sequence_participants spf WHERE spf.contact_id = c.id AND spf.sequence_id = ?)";
+            $params[] = (int)$filters['sequence_id'];
         }
 
         // Filtro por busca (nome ou telefone)
