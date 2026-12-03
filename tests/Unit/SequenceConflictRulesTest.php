@@ -19,4 +19,20 @@ class SequenceConflictRulesTest extends TestCase
         $this->assertTrue(SequenceConflictRules::channelsOverlap('mixed', 'whatsapp'));
         $this->assertTrue(SequenceConflictRules::channelsOverlap('email', 'mixed'));
     }
-}
+
+    public function testLeadJaParticipanteNaoReiniciaAutomaticamente(): void
+    {
+        foreach (['finished', 'active', 'paused'] as $status) {
+            $this->assertFalse(SequenceConflictRules::mayRestartExisting($status, false), $status);
+        }
+    }
+
+    public function testReinicioManualEPermitido(): void
+    {
+        $this->assertTrue(SequenceConflictRules::mayRestartExisting('finished', true));
+    }
+
+    public function testInscricaoNovaEPermitida(): void
+    {
+        $this->assertTrue(SequenceConflictRules::mayRestartExisting(null, false));
+    }}

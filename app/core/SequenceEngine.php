@@ -186,6 +186,12 @@ class SequenceEngine
             if (!$forceRestart && in_array($existing['status'], ['active', 'paused'])) {
                 return ['success' => false, 'error' => 'Lead já está nesta sequência.'];
             }
+            // Lead que já passou por esta sequência (removido, respondeu, concluiu...) não
+            // é reiniciado automaticamente: voltaria à abordagem 1 como se fosse novo.
+            if (!SequenceConflictRules::mayRestartExisting($existing['status'] ?? null, (bool) $forceRestart)) {
+                Logger::info('SequenceEngine enroll bloqueado: lead já participou', ['sequence' => $sequenceId, 'contact' => $contactId, 'status' => $existing['status'] ?? null, 'stop_reason' => $existing['stop_reason'] ?? null]);
+                return ['success' => false, 'error' => 'Lead já participou desta sequência (' . ($existing['stop_reason'] ?: $existing['status']) . '). Reinício só manual.'];
+            }
             // Reinicia: volta ao começo do grafo e limpa travas de escuta/triagem.
             // Só inclui as colunas que existem no banco (migrations 100/102 podem
             // não ter sido aplicadas) — evita erro "Unknown column".
