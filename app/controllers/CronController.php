@@ -445,7 +445,27 @@ class CronController extends Controller
         try { $optimizer = (new ProspectingOptimizer())->runDue(); }
         catch (\Throwable $e) { Logger::error('runSequences: otimizador', ['error' => $e->getMessage()]); }
 
-        $this->json(['success' => true, 'replies_detected' => $replies, 'engine' => $stats, 'rag_indexed' => $ragIndexed, 'optimizer' => $optimizer]);
+        // 5) Testes de envio do WhatsApp (de carona: não exige um cron novo no servidor).
+        //    Seguro rodar nos dois crons: cada disparo é reservado antes de enviar.
+        $sendTests = null;
+        try { $sendTests = (new WhatsappSendTestRunner())->runDue(); }
+        catch (\Throwable $e) { Logger::error('runSequences: testes de envio', ['error' => $e->getMessage()]); }
+
+        $this->json(['success' => true, 'replies_detected' => $replies, 'engine' => $stats, 'rag_indexed' => $ragIndexed, 'optimizer' => $optimizer, 'send_tests' => $sendTests]);
+    }
+
+    /**
+     * GET /cron/runSendTests?token=XXX
+     * Dispara os "Testes de envio" do WhatsApp vencidos (WhatsApp > Teste de envio).
+     * Rode a cada minuto (ou a cada poucos minutos): o intervalo de cada teste é
+     * respeitado, mas o horário real do envio acompanha a frequência deste cron.
+     */
+    public function runSendTests()
+    {
+        $this->validateToken();
+        @set_time_limit(300);
+        $stats = (new WhatsappSendTestRunner())->runDue();
+        $this->json(['success' => true, 'send_tests' => $stats]);
     }
 
     /**
@@ -1309,6 +1329,7 @@ class CronController extends Controller
                 'GET /cron/captureLeads?token=XXX' => 'Coleta agendada de oportunidades (99Freelas)',
                 'GET /cron/runSequences?token=XXX' => 'Worker de follow-up: sequências + detecção de respostas',
                 'GET /cron/runProspecting?token=XXX' => 'Automação de prospecção Apollo (Search→reveal→CRM→sequência)',
+                'GET /cron/runSendTests?token=XXX' => 'Testes de envio do WhatsApp: manda a mensagem de cada teste ligado quando o intervalo vence (rode a cada minuto)',
                 'GET /cron/cardDueReminders?token=XXX' => 'Lembrete WhatsApp ao responsável de cards de Planejamento com prazo faltando <24h',
                 'GET /cron/checkMissingReports?token=XXX' => 'Verifica profissionais sem Relatório Diário e notifica via WhatsApp/e-mail',
                 'GET /cron/homologacaoRegua?token=XXX' => 'Régua de homologação (48h): 3 contatos + liberação automática para produção',
