@@ -291,9 +291,25 @@ class ApolloProspectingService
             // Já inscrito nesta sequência? No disparo AUTOMÁTICO, um lead que já
             // passou (qualquer status) NÃO é reinscrito (evita loop). No disparo
             // MANUAL, o operador quer forçar: reinscreve/reinicia mesmo assim.
-            if (!$manual && $this->alreadyInSequence((int)$lead['id'], $sequenceId)) { $m['duplicated']++; continue; }
+            // Nunca reinicia quem já passou por esta sequência (nem no manual) e não
+            // inscreve quem já conversa com a equipe ou já foi prospectado (dedup
+            // global). Lista de IDs escolhida pelo operador só passa pelo 1º bloqueio.
+            // Em Meus Leads todo lead é pré-existente por definição: não é bloqueio.
+            $explicit = !empty($selectedIds);
+            $block = ProspectingEligibilityRules::blockReason(
+                $this->eligibilityFacts((int)$lead['id'], $sequenceId, (int)$camp['id'], false),
+                !empty($camp['global_dedupe']),
+                $explicit
+            );
+            if ($block) {
+                $m['duplicated']++;
+                $this->logCampaign($camp['id'], 'skipped', $block . ' — não inscrito (contact ' . (int)$lead['id'] . ').');
+                continue;
+            }
 
-            $r = $engine->enroll($sequenceId, (int)$lead['id'], $camp['created_by'] ?: null, $manual);
+            // forceRestart só na seleção explícita (reativa descadastrado escolhido
+            // pelo operador); o lead nunca está na sequência neste ponto.
+            $r = $engine->enroll($sequenceId, (int)$lead['id'], $camp['created_by'] ?: null, $manual && $explicit);
             if (!empty($r['success'])) {
                 $m['enrolled']++;
                 $this->logEnrolled($camp['id'], (int)$lead['id'], 'Meus Leads → sequência');
@@ -411,6 +427,9 @@ class ApolloProspectingService
         // Existe? (dedup central por e-mail revelado) — para preservar dono de lead já existente.
         $resolver = new LeadResolver();
         $preExistingId = $emailIsReal ? $resolver->findByEmail($email) : null;
+        // Também por telefone: o resolver deduplica por ambos, então um lead
+        // conhecido só pelo telefone também é pré-existente.
+        if (!$preExistingId && $hasPhone) $preExistingId = $this->findContactByPhone($phone);
 
         // Cria/atualiza o Lead via LeadResolver (dedup central; nunca base paralela).
         // Passa e-mail e/ou telefone conforme disponível — o resolver deduplica por
@@ -489,22 +508,27 @@ class ApolloProspectingService
             // Cobre o flag unsubscribed E a tag textual "sem interesse" (a dedup
             // por e-mail/telefone antes disso não checa interesse). Vale para o
             // disparo automático; o manual do operador pode forçar.
-            if (!$manual && $this->contactOptedOut($contactId)) {
+            if ($this->contactOptedOut($contactId)) {
                 $this->logCampaign($camp['id'], 'skipped', 'Lead sem interesse — não reprospectado (contact ' . $contactId . ').');
                 return 'skipped';
             }
-            // BLOQUEIO de reenvio: no automático, quem já passou por esta sequência
-            // (qualquer status) não é reinscrito (evita loop de reenvio). Antes essa
-            // guarda só existia no fluxo "Meus Leads".
-            if (!$manual && $this->alreadyInSequence($contactId, $targetSeq)) {
-                $this->logCampaign($camp['id'], 'skipped', 'Lead já passou por esta sequência — não reinscrito (contact ' . $contactId . ').');
+            // BLOQUEIOS de reprospecção (cron E "Executar agora"): quem já passou
+            // por esta sequência, já conversa com a equipe ou — com deduplicação
+            // global — já existia/já foi prospectado, NÃO recebe a abordagem 1.
+            $block = ProspectingEligibilityRules::blockReason(
+                $this->eligibilityFacts($contactId, $targetSeq, (int) $camp['id'], (bool) $preExistingId),
+                !empty($camp['global_dedupe'])
+            );
+            if ($block) {
+                $this->logCampaign($camp['id'], 'skipped', $block . ' — não inscrito (contact ' . $contactId . ').');
                 return 'skipped';
             }
             // Propaga a janela de horário/dias da CAMPANHA para a sequência, para
             // que os envios (inclusive WhatsApp) respeitem o que foi configurado
             // na campanha — e não o horário default da sequência.
             $this->syncSequenceWindow($targetSeq, $camp);
-            $enr = (new SequenceEngine())->enroll($targetSeq, $contactId, $camp['created_by'] ?: null, $manual);
+            // Nunca força reinício: lead que chega aqui é novo para esta sequência.
+            $enr = (new SequenceEngine())->enroll($targetSeq, $contactId, $camp['created_by'] ?: null, false);
             // Só conta como "captado" quem REALMENTE entrou na sequência. Antes o
             // resultado do enroll() era ignorado e todo lead era contado, mesmo
             // quando a sequência recusava (sem telefone, já na sequência, sem
@@ -615,10 +639,9 @@ class ApolloProspectingService
         if ($apolloId) {
             $staging = $leadModel->findByApolloId($apolloId);
             if ($staging && !empty($staging['contact_id'])) {
-                // Disparo MANUAL: o operador quer forçar. Reinscreve/reinicia o lead
-                // conhecido na sequência SEM revelar de novo (não gasta crédito).
-                if ($manual) $this->manualReenroll((int)$staging['contact_id'], $camp);
-                return true; // já importado antes: nunca revela de novo
+                // Já importado antes: nunca revela de novo nem reinscreve — nem no
+                // "Executar agora" (antes o manual reiniciava o lead na abordagem 1).
+                return true;
             }
         }
 
@@ -631,46 +654,57 @@ class ApolloProspectingService
             if ($r) $contactId = (int)$r['id'];
         }
         if (!$contactId) {
-            $phone = $resolver->normalizePhone($this->extractPhoneFromPerson($person));
-            if ($phone && strlen($phone) >= 8) {
-                $last8 = substr($phone, -8);
-                $r = $this->db->fetch(
-                    "SELECT id FROM whatsapp_contacts
-                     WHERE COALESCE(is_group,0)=0
-                       AND REPLACE(REPLACE(REPLACE(phone,' ',''),'-',''),'+','') LIKE ?
-                     LIMIT 1",
-                    ['%' . $last8]
-                );
-                if ($r) $contactId = (int)$r['id'];
-            }
+            $contactId = $this->findContactByPhone($this->extractPhoneFromPerson($person));
         }
         if ($contactId) {
-            // Disparo MANUAL: força a (re)inscrição do lead conhecido sem revelar.
-            if ($manual) $this->manualReenroll($contactId, $camp);
-            // já conhecido → não reprospecta (não gasta crédito de reveal)
+            // já conhecido → não reprospecta (nem no manual; não gasta crédito)
             return true;
         }
 
         return false;
     }
 
-    /**
-     * (Re)inscreve um contato já conhecido na sequência da campanha em disparo
-     * MANUAL, reiniciando a cadência mesmo que já tenha rodado antes. Não gasta
-     * crédito de reveal (o lead já existe). Respeita a rota por canal se auto_route.
-     */
-    private function manualReenroll($contactId, array $camp)
+    /** Lead (não-grupo) cujo telefone termina nos mesmos 8 dígitos, ou null. */
+    private function findContactByPhone($rawPhone)
     {
-        $targetSeq = (int)($camp['sequence_id'] ?? 0);
-        if (!$targetSeq) return;
-        try {
-            $enr = (new SequenceEngine())->enroll($targetSeq, (int)$contactId, $camp['created_by'] ?: null, true);
-            if (!empty($enr['success'])) {
-                $this->logEnrolled($camp['id'], (int)$contactId, 'Manual → sequência (reinício)');
-            } else {
-                $this->logCampaign($camp['id'], 'enroll_failed', ($enr['error'] ?? 'não entrou na sequência') . ' (contact ' . $contactId . ')');
-            }
-        } catch (\Throwable $e) { /* silencioso */ }
+        $phone = (new LeadResolver())->normalizePhone($rawPhone);
+        if (!$phone || strlen($phone) < 8) return null;
+        $r = $this->db->fetch(
+            "SELECT id FROM whatsapp_contacts
+             WHERE COALESCE(is_group,0)=0
+               AND REPLACE(REPLACE(REPLACE(phone,' ',''),'-',''),'+','') LIKE ?
+             LIMIT 1",
+            ['%' . substr($phone, -8)]
+        );
+        return $r ? (int)$r['id'] : null;
+    }
+
+    /**
+     * Fatos para ProspectingEligibilityRules::blockReason().
+     * - in_target_sequence: participação (qualquer status) na sequência-alvo
+     * - has_conversation: o lead já mandou mensagem (WhatsApp recebido ou e-mail inbound/resposta)
+     * - prospected_elsewhere: inscrito por outra campanha ou participante de outra sequência
+     * - pre_existing: já existia em Meus Leads antes desta captação (informado pelo chamador)
+     */
+    private function eligibilityFacts($contactId, $targetSeq, $campaignId, $preExisting)
+    {
+        $contactId = (int) $contactId;
+        $fetch = function ($sql, array $params) {
+            try { return (bool) $this->db->fetch($sql, $params); }
+            catch (\Throwable $e) { return false; }
+        };
+        $hasConversation =
+            $fetch("SELECT 1 FROM whatsapp_messages WHERE contact_id = ? AND from_me = 0 LIMIT 1", [$contactId])
+            || $fetch("SELECT 1 FROM email_messages WHERE contact_id = ? AND (direction = 'inbound' OR replied_at IS NOT NULL) LIMIT 1", [$contactId]);
+        $prospectedElsewhere =
+            $fetch("SELECT 1 FROM apollo_prospecting_log WHERE contact_id = ? AND action = 'enrolled' AND campaign_id <> ? LIMIT 1", [$contactId, (int) $campaignId])
+            || $fetch("SELECT 1 FROM sequence_participants WHERE contact_id = ? AND sequence_id <> ? LIMIT 1", [$contactId, (int) $targetSeq]);
+        return [
+            'in_target_sequence'   => $this->alreadyInSequence($contactId, $targetSeq),
+            'has_conversation'     => $hasConversation,
+            'prospected_elsewhere' => $prospectedElsewhere,
+            'pre_existing'         => (bool) $preExisting,
+        ];
     }
 
     /** Verifica se o staging já foi prospectado (log 'enrolled') nesta campanha ou em qualquer uma (global). */
