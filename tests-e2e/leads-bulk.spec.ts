@@ -103,6 +103,9 @@ test.describe('desktop', () => {
       [`&label=${fx.label}`, ['C']],
       ['&label=none', ['A', 'B', 'D', 'F']],
       ['&channel=phone&sequence=any&wa=not_sent', ['F']],
+      ['&wa=skipped', ['F']],          // WhatsApp pulado por falta de telefone (F ganhou telefone depois)
+      [`&sequence=${fx.seq2}&wa=skipped`, ['F']],
+      ['&wa=failed', []],
     ];
     for (const [qs, expected] of cases) {
       await list(page, qs);
@@ -252,34 +255,83 @@ test.describe('desktop', () => {
     expect((await page.request.post('/crm/bulkLeads', { headers, form: { action: 'move_stage', 'ids[]': String(fx.contacts.A) } })).status()).toBe(422);
   });
 
-  test('sequências: cartão mostra o andamento e o "Acompanhar estado" mostra os números reais', async ({ page }) => {
+  test('sequências: cartão em português simples e "Acompanhar estado" explica cada grupo', async ({ page }) => {
     await login(page, fx.admin);
     await page.goto('/sequences');
     const c1 = page.locator(`.seq-card-stats[data-seq-id="${fx.seq1}"]`);
-    await expect(c1).toContainText('2 WhatsApps enviados');
+    await expect(c1).toContainText('2 já receberam o WhatsApp');
+    await expect(c1).not.toContainText('esperando a vez');
     await expect(c1.locator('.seq-chat-line')).toContainText('2 de 2 já aparecem como conversa no WhatsApp');
     await expect(c1.locator('.seq-chat-line')).toContainText('1 responderam');
     await expect(c1.locator('.seq-window-line')).toContainText('seg a sex, 09:00 às 18:00');
     await expect(c1.locator('.seq-window-line')).toContainText('máx. 80/dia');
 
     const c2 = page.locator(`.seq-card-stats[data-seq-id="${fx.seq2}"]`);
-    await expect(c2).toContainText('0 WhatsApps enviados · 2 esperando a vez');
+    await expect(c2).toContainText('0 já receberam o WhatsApp · 1 ganharam telefone depois · 1 sem telefone');
     await expect(c2.locator('.seq-chat-line')).toContainText('0 de 2 já aparecem como conversa no WhatsApp');
+    // Legenda: cada número explicado
+    await c2.locator('.seq-legend summary').click();
+    await expect(c2.locator('.seq-legend')).toContainText('ganharam telefone depois');
+    await expect(c2.locator('.seq-legend')).toContainText('o WhatsApp foi pulado');
+    await expect(c2.locator('.seq-legend')).toContainText('Não há número para enviar');
 
     // Atalhos para os leads e para o chat
     const card2 = page.locator('.card', { has: c2 });
     await expect(card2.locator('.seq-leads-link')).toHaveAttribute('href', new RegExp(`crm/leads\\?sequence=${fx.seq2}$`));
     await expect(card2.locator('.seq-chat-link')).toHaveAttribute('href', new RegExp(`whatsapp/chat\\?sequence=${fx.seq2}$`));
 
-    // Acompanhar estado: painel com os números
+    // Acompanhar estado da sequência 1: tudo foi enviado
     await page.locator('.card', { has: c1 }).getByRole('button', { name: /Acompanhar estado/ }).click();
     const health = page.locator('#prog-health');
     await expect(health).toBeVisible();
-    await expect(health.locator('#prog-health-cards')).toContainText('WhatsApps enviados');
-    await expect(health).toContainText('Janela de envio: seg a sex, 09:00 às 18:00');
-    // Com a conexão da sequência (migration 138) a conexão aparece e, estando "open", sem dica de queda
+    await expect(health.locator('#prog-health-title')).toContainText('Situação dos 2 leads');
+    await expect(health.locator('[data-group="sent"]')).toContainText('Já receberam o WhatsApp');
+    await expect(health.locator('[data-group="sent"]')).toContainText('2');
+    await expect(health).toContainText('Quando envia: seg a sex, 09:00 às 18:00');
+    // Com a conexão da sequência (migration 138) a conexão aparece e, estando "open", sem aviso de queda
     if (fx.hasInstanceCol) await expect(health).toContainText('E2E Conexão');
     await expect(health).not.toContainText('desconectada');
+    await expect(health).not.toContainText('esperando a vez');
+  });
+
+  test('sequências: quem ganhou telefone depois pode ser refeito, e motivos de falta de telefone são explicados', async ({ page }) => {
+    await login(page, fx.admin);
+    await page.goto('/sequences');
+    const c2 = page.locator(`.seq-card-stats[data-seq-id="${fx.seq2}"]`);
+    await page.locator('.card', { has: c2 }).getByRole('button', { name: /Acompanhar estado/ }).click();
+    const health = page.locator('#prog-health');
+    await expect(health.locator('[data-group="phone_late"]')).toContainText('Ganharam telefone depois');
+    await expect(health.locator('[data-group="phone_late"]')).toContainText(`E2E F ${fx.u}`);
+    await expect(health.locator('[data-group="no_phone"]')).toContainText('Sem telefone');
+    await expect(health.locator('[data-group="no_phone"] a')).toHaveAttribute('href', new RegExp(`crm/leads\\?sequence=${fx.seq2}&wa=skipped$`));
+    await expect(health.locator('#prog-nophone')).toContainText('Ainda sem telefone');
+    await expect(health.locator('#prog-nophone')).toContainText('Como resolver');
+
+    const part = JSON.parse(php(['part', JSON.stringify(fx), 'F', '2']));
+    expect(part).toMatchObject({ status: 'active', requeued: 0 });
+
+    const dialogs: string[] = [];
+    page.on('dialog', d => { dialogs.push(d.message()); void d.accept(); });
+    const btn = health.locator('.seq-action[data-scope="phone_late"]');
+    await expect(btn).toContainText('Enviar o WhatsApp para quem ganhou telefone depois (1)');
+    await btn.click();
+    await expect(page.locator('#prog-action-msg')).toContainText('1 lead(s) voltaram para a fila');
+    expect(dialogs.join('\n')).toContain('Enviar o WhatsApp para 1 lead(s) que ganharam telefone depois?');
+
+    const after = JSON.parse(php(['part', JSON.stringify(fx), 'F', '2']));
+    expect(after).toMatchObject({ status: 'active', current_node: 'w', requeued: 1 });
+    // O painel atualiza: F saiu de "ganharam telefone depois" e entrou na fila
+    await expect(health.locator('[data-group="phone_late"]')).toHaveCount(0);
+    await expect(health.locator('[data-group="queued"]')).toContainText('Na fila para enviar');
+    await expect(health.locator('.seq-action')).toHaveCount(0);
+
+    // Sem nada para refazer, a API recusa
+    const headers = { 'X-CSRF-Token': (await page.locator('meta[name="csrf-token"]').getAttribute('content')) || '', 'X-Requested-With': 'XMLHttpRequest' };
+    const again = await page.request.post(`/sequences/requeue/${fx.seq2}`, { headers, form: { scope: 'phone_late' } });
+    expect(again.status()).toBe(422);
+    expect((await again.json()).error).toBe('Nenhum lead para refazer agora.');
+    const bad = await page.request.post(`/sequences/requeue/${fx.seq2}`, { headers, form: { scope: 'tudo' } });
+    expect(bad.status()).toBe(422);
   });
 
   test('chat: filtro por sequência mostra só os leads dela e explica quantos já são conversa', async ({ page }) => {

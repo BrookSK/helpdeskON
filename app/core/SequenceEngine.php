@@ -1021,9 +1021,13 @@ class SequenceEngine
                 // a mensagem — tenta de novo daqui a pouco (antes o lead seguia o
                 // fluxo sem nunca receber o WhatsApp).
                 if ($waResult !== true && !$testMode && is_string($waResult)) {
+                    // Conta só as tentativas desde o último "Tentar de novo" (marca 'requeued'),
+                    // para quem foi refeito ter as 6 tentativas de novo.
                     $prevFail = $this->db->fetch(
-                        "SELECT COUNT(*) t FROM sequence_executions WHERE participant_id = ? AND node_id = ? AND result = 'retry'",
-                        [$participant['id'], $nodeId]
+                        "SELECT COUNT(*) t FROM sequence_executions
+                         WHERE participant_id = ? AND node_id = ? AND result = 'retry'
+                           AND id > COALESCE((SELECT MAX(r.id) FROM sequence_executions r WHERE r.participant_id = ? AND r.result = 'requeued'), 0)",
+                        [$participant['id'], $nodeId, $participant['id']]
                     );
                     if (WhatsappSendRetryRules::shouldRetry($waResult, (int) ($prevFail['t'] ?? 0))) {
                         $this->reschedule($participant, date('Y-m-d H:i:s', strtotime('+' . WhatsappSendRetryRules::RETRY_MINUTES . ' minutes')));
@@ -2905,6 +2909,83 @@ class SequenceEngine
     }
 
     /** Encerra a participação ativa do lead numa sequência (sem marcar "sem resposta"). */
+    /**
+     * Refaz o bloco de WhatsApp de leads que continuam na sequência e não receberam a mensagem.
+     *  - mode 'phone': o WhatsApp foi pulado por falta de telefone e o telefone chegou depois;
+     *    volta ao PRIMEIRO bloco de WhatsApp pulado (a mensagem 1 sai antes das de acompanhamento).
+     *  - mode 'retry': o envio falhou (conexão, configuração...) e o problema foi resolvido;
+     *    volta ao bloco que falhou.
+     * Marca o refazer no registro (result 'requeued'): depois dele, as tentativas e falhas antigas
+     * não contam mais. Só vale para quem está ativo; quem já saiu da sequência não é reaberto aqui.
+     *
+     * @param int[] $participantIds
+     * @return array{requeued:int, skipped:int}
+     */
+    public function requeueWhatsapp(array $participantIds, string $mode = 'retry', string $why = ''): array
+    {
+        $requeued = 0; $skipped = 0;
+        $after = "e.id > COALESCE((SELECT MAX(r.id) FROM sequence_executions r WHERE r.participant_id = e.participant_id AND r.result = 'requeued'), 0)";
+        foreach ($participantIds as $pid) {
+            $pid = (int) $pid;
+            $p = $this->db->fetch(
+                "SELECT sp.* FROM sequence_participants sp JOIN email_sequences s ON s.id = sp.sequence_id WHERE sp.id = ? AND s.is_active = 1",
+                [$pid]
+            );
+            if (!$p || !SequenceBuckets::canRequeueStatus((string) $p['status'], $p['stop_reason'] ?? null)) { $skipped++; continue; }
+
+            if ($mode === 'phone') {
+                $ex = $this->db->fetch(
+                    "SELECT e.node_id FROM sequence_executions e
+                     WHERE e.participant_id = ? AND e.node_type = 'whatsapp' AND e.result = 'skipped' AND e.detail LIKE 'Lead sem telefone%' AND {$after}
+                     ORDER BY e.id ASC LIMIT 1",
+                    [$pid]
+                );
+            } else {
+                $ex = $this->db->fetch(
+                    "SELECT e.node_id FROM sequence_executions e
+                     WHERE e.participant_id = ? AND e.node_type = 'whatsapp' AND e.result IN ('failed', 'retry') AND {$after}
+                     ORDER BY e.id DESC LIMIT 1",
+                    [$pid]
+                );
+            }
+            if (!$ex) { $skipped++; continue; }
+
+            $this->db->update('sequence_participants', [
+                'status' => 'active', 'current_node' => $ex['node_id'], 'next_run_at' => date('Y-m-d H:i:s'),
+                'stop_reason' => null, 'finished_at' => null,
+            ], 'id = ?', [$pid]);
+            $this->logExec($pid, $ex['node_id'], 'whatsapp', 'requeued', $why !== '' ? $why : 'WhatsApp refeito.');
+            (new LeadTimelineService())->add($p['contact_id'], 'sequence_step', 'WhatsApp da sequência será enviado de novo.', ['sequence_id' => (int) $p['sequence_id'], 'mode' => $mode]);
+            $requeued++;
+        }
+        return ['requeued' => $requeued, 'skipped' => $skipped];
+    }
+
+    /**
+     * O telefone do lead chegou (ex.: retorno da Apollo): quem estava na sequência e teve o WhatsApp
+     * pulado por falta de telefone volta para recebê-lo. Silencioso quando não há ninguém assim.
+     *
+     * @return int quantos participantes foram refeitos
+     */
+    public function requeueAfterPhone(int $contactId): int
+    {
+        $after = "e.id > COALESCE((SELECT MAX(r.id) FROM sequence_executions r WHERE r.participant_id = e.participant_id AND r.result = 'requeued'), 0)";
+        $c = $this->db->fetch("SELECT phone FROM whatsapp_contacts WHERE id = ?", [$contactId]);
+        if (!$c || empty($c['phone'])) return 0;
+        $ids = $this->db->fetchAll(
+            "SELECT sp.id FROM sequence_participants sp
+             JOIN email_sequences s ON s.id = sp.sequence_id
+             WHERE sp.contact_id = ? AND sp.status = 'active' AND s.is_active = 1
+               AND EXISTS (SELECT 1 FROM sequence_executions e WHERE e.participant_id = sp.id AND e.node_type = 'whatsapp'
+                           AND e.result = 'skipped' AND e.detail LIKE 'Lead sem telefone%' AND {$after})
+               AND NOT EXISTS (SELECT 1 FROM sequence_executions d WHERE d.participant_id = sp.id AND d.node_type = 'whatsapp' AND d.result = 'done')",
+            [$contactId]
+        );
+        if (!$ids) return 0;
+        $r = $this->requeueWhatsapp(array_map(fn($x) => (int) $x['id'], $ids), 'phone', 'O telefone chegou depois: WhatsApp refeito automaticamente.');
+        return $r['requeued'];
+    }
+
     public function removeFromSequence($contactId, $sequenceId, $reason = 'removed')
     {
         $this->db->query(

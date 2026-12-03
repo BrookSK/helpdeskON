@@ -2077,6 +2077,12 @@ class CrmController extends Controller
 
         if (!empty($update)) {
             $db->update('whatsapp_contacts', $update, 'id = ?', [$contactId]);
+            // Telefone novo: quem teve o WhatsApp pulado por falta dele volta para recebê-lo.
+            if (!empty($update['phone'])) {
+                try { (new SequenceEngine())->requeueAfterPhone((int) $contactId); } catch (\Throwable $e) {
+                    Logger::error('propagateReveal: refazer WhatsApp', ['contact' => $contactId, 'error' => $e->getMessage()]);
+                }
+            }
         }
     }
 
@@ -2141,6 +2147,10 @@ class CrmController extends Controller
             // Propaga para o contato do CRM já importado, se houver
             if ($phone && !empty($lead['contact_id'])) {
                 try { Database::getInstance()->update('whatsapp_contacts', ['phone' => $phone], 'id = ?', [$lead['contact_id']]); } catch (\Throwable $e) {}
+                // Se o WhatsApp deste lead tinha sido pulado por falta de telefone, volta para recebê-lo.
+                try { (new SequenceEngine())->requeueAfterPhone((int) $lead['contact_id']); } catch (\Throwable $e) {
+                    Logger::error('apolloPhoneWebhook: refazer WhatsApp', ['contact' => $lead['contact_id'], 'error' => $e->getMessage()]);
+                }
             }
             $resolved++;
         }

@@ -3,53 +3,79 @@
 use PHPUnit\Framework\TestCase;
 
 /**
- * Frases do resumo de andamento da sequência (sem banco).
+ * Frases do resumo de andamento da sequência (sem banco): título do cartão, avisos e janela de envio.
  */
 class SequenceStatsTextTest extends TestCase
 {
-    private function stats(array $over = []): array
+    private function stats(array $buckets = [], array $over = []): array
     {
         return $over + [
-            'total' => 68, 'active' => 54, 'wa_sent' => 0, 'wa_pending' => 54, 'wa_ready_now' => 0, 'wa_waiting' => 54,
-            'wa_failed' => 0, 'no_phone' => 0, 'in_chat' => 0, 'replied' => 0,
+            'total' => 68, 'active' => 54,
+            'buckets' => $buckets + array_fill_keys(SequenceBuckets::ORDER, 0),
+            'forecast' => null,
             'config' => ['is_active' => 1, 'instance_status' => 'open', 'instance' => 'Comercial', 'gap_min' => 2, 'gap_max' => 10],
         ];
     }
 
-    public function testFraseCurtaDoCartao(): void
+    public function testFraseDoCartaoSomaTudoEmPortugues(): void
     {
-        $s = $this->stats(['wa_sent' => 40, 'wa_waiting' => 14, 'wa_failed' => 3, 'no_phone' => 2]);
-        $this->assertSame('40 WhatsApps enviados · 14 esperando a vez · 3 falhas · 2 sem telefone', SequenceStats::headline($s));
-        $this->assertSame('1 WhatsApp enviado', SequenceStats::headline($this->stats(['wa_sent' => 1, 'wa_waiting' => 0])));
-        $this->assertSame('0 WhatsApps enviados · 5 prontos para enviar', SequenceStats::headline($this->stats(['wa_waiting' => 0, 'wa_ready_now' => 5])));
+        $s = $this->stats(['sent' => 23, 'queued' => 43, 'problem' => 7, 'no_phone' => 38]);
+        $this->assertSame('23 já receberam o WhatsApp · 43 na fila para enviar · 38 sem telefone · 7 com problema', SequenceStats::headline($s));
+        $this->assertSame('1 já recebeu o WhatsApp', SequenceStats::headline($this->stats(['sent' => 1])));
+        $this->assertSame('0 já receberam o WhatsApp · 2 tentando de novo · 5 ganharam telefone depois',
+            SequenceStats::headline($this->stats(['phone_late' => 5, 'retrying' => 2])));
     }
 
-    public function testDicaQuandoNadaFoiEnviado(): void
+    public function testNaoUsaMaisOTermoEsperandoAVez(): void
     {
-        $h = SequenceStats::hints($this->stats());
-        $this->assertStringContainsString('Nenhum WhatsApp foi enviado ainda', implode(' ', $h));
-        $this->assertStringContainsString('de 2 a 10 min', implode(' ', $h));
+        $s = $this->stats(['sent' => 3, 'queued' => 9, 'phone_waiting' => 4]);
+        $this->assertStringNotContainsString('vez', SequenceStats::headline($s));
+        $this->assertStringNotContainsString('vez', implode(' ', SequenceStats::hints($s)));
+        foreach (SequenceBuckets::HELP as $text) $this->assertStringNotContainsString('esperando a vez', $text);
     }
 
-    public function testDicasDeSequenciaInativaEConexaoCaida(): void
+    public function testAvisoQuandoNadaFoiEnviado(): void
     {
-        $h = implode(' ', SequenceStats::hints($this->stats(['config' => ['is_active' => 0, 'instance_status' => 'close', 'instance' => 'Comercial', 'gap_min' => 2, 'gap_max' => 10]])));
+        $h = implode(' ', SequenceStats::hints($this->stats(['queued' => 54])));
+        $this->assertStringContainsString('Nenhum WhatsApp saiu ainda', $h);
+    }
+
+    public function testAvisoDeSequenciaInativaEConexaoCaida(): void
+    {
+        $h = implode(' ', SequenceStats::hints($this->stats(['sent' => 1], ['config' => ['is_active' => 0, 'instance_status' => 'close', 'instance' => 'Comercial']])));
         $this->assertStringContainsString('INATIVA', $h);
         $this->assertStringContainsString('desconectada', $h);
         $this->assertStringContainsString('Comercial', $h);
     }
 
-    public function testDicaDeSemTelefoneEFalhas(): void
+    public function testPrevisaoDaFilaApareceNosAvisos(): void
     {
-        $h = implode(' ', SequenceStats::hints($this->stats(['wa_sent' => 10, 'no_phone' => 4, 'wa_failed' => 2])));
-        $this->assertStringContainsString('4 lead(s) estão sem telefone', $h);
-        $this->assertStringContainsString('2 lead(s) tiveram falha', $h);
-        $this->assertStringNotContainsString('Nenhum WhatsApp foi enviado', $h);
+        $forecast = SequenceBuckets::forecast(43, ['window_start' => '09:00:00', 'window_end' => '18:00:00', 'gap_min' => 2, 'gap_max' => 10, 'daily_limit' => 100]);
+        $h = implode(' ', SequenceStats::hints($this->stats(['sent' => 23, 'queued' => 43], ['forecast' => $forecast])));
+        $this->assertStringContainsString('cerca de 10 por hora', $h);
+        $this->assertStringContainsString('1 dia de envio', $h);
     }
 
-    public function testSemDicasQuandoTudoCerto(): void
+    public function testAvisoDeQuemGanhouTelefoneDepois(): void
     {
-        $this->assertSame([], SequenceStats::hints($this->stats(['wa_sent' => 68, 'wa_waiting' => 0, 'wa_pending' => 0, 'active' => 0, 'in_chat' => 68])));
+        $h = implode(' ', SequenceStats::hints($this->stats(['sent' => 5, 'phone_late' => 6])));
+        $this->assertStringContainsString('6 lead(s) ganharam telefone depois', $h);
+        $this->assertStringContainsString('Enviar o WhatsApp para quem ganhou telefone depois', $h);
+    }
+
+    public function testSemAvisosQuandoTudoCerto(): void
+    {
+        $this->assertSame([], SequenceStats::hints($this->stats(['sent' => 68], ['active' => 0])));
+    }
+
+    public function testMotivosDeFaltaDeTelefone(): void
+    {
+        $this->assertSame('not_yet', SequenceStats::noPhoneReason(null)['code']);
+        $this->assertSame('not_found', SequenceStats::noPhoneReason(SequencePhoneWaitRules::skipLabel(SequencePhoneWaitRules::REASON_NOT_FOUND))['code']);
+        $this->assertSame('timeout', SequenceStats::noPhoneReason(SequencePhoneWaitRules::skipLabel(SequencePhoneWaitRules::REASON_TIMEOUT))['code']);
+        $r = SequenceStats::noPhoneReason(SequencePhoneWaitRules::skipLabel(SequencePhoneWaitRules::REASON_NOT_REQUESTED));
+        $this->assertSame('not_requested', $r['code']);
+        $this->assertStringContainsString('Revelar telefone', $r['fix']);
     }
 
     public function testJanelaDeEnvio(): void

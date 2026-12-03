@@ -1395,9 +1395,12 @@ function onSequenceFilterChange() {
             if (d.error) { box.innerHTML = '<span class="text-danger">' + escapeHtmlSeq(d.error) + '</span>'; return; }
             const s = d.stats;
             const semConversa = Math.max(0, s.total - s.in_chat);
+            // Quem ainda não recebeu, por grupo (sem sobreposição): "43 na fila para enviar · 7 com problema ..."
+            const rest = (d.groups || []).filter(g => g.key !== 'sent' && g.count > 0).map(g => g.count + ' ' + g.label.toLowerCase()).join(' · ');
             box.innerHTML = '<div><strong>' + s.in_chat + '</strong> de <strong>' + s.total + '</strong> lead(s) da sequência já têm conversa aqui'
                 + (semConversa ? ' · ' + semConversa + ' ainda não receberam WhatsApp' : '') + '.</div>'
-                + '<div class="text-muted">' + escapeHtmlSeq(d.headline) + '. <a href="' + BASE + 'sequences" target="_blank">Ver estado</a> · '
+                + (rest ? '<div class="text-muted">Quem ainda não recebeu: ' + escapeHtmlSeq(rest) + '.</div>' : '')
+                + '<div class="text-muted"><a href="' + BASE + 'sequences" target="_blank">Ver o porquê de cada caso</a> · '
                 + '<a href="' + BASE + 'crm/leads?sequence=' + encodeURIComponent(sel.value) + '" target="_blank">Ver os leads</a></div>'
                 + (document.querySelector('#filter-assigned option[value="all"]') && document.getElementById('filter-assigned').value !== 'all'
                     ? '<div class="text-muted">Mostrando só os seus contatos. Em "Meus contatos", escolha "Todos" para ver os de todos.</div>' : '');

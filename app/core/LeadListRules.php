@@ -39,6 +39,8 @@ final class LeadListRules
         'sent'     => 'WhatsApp já enviado',
         'not_sent' => 'WhatsApp ainda não enviado',
         'replied'  => 'Respondeu no WhatsApp',
+        'failed'   => 'Envio falhou (problema)',
+        'skipped'  => 'WhatsApp pulado por falta de telefone',
     ];
 
     /** Ações em massa aceitas. */

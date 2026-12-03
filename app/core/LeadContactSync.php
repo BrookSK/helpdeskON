@@ -116,6 +116,13 @@ class LeadContactSync
             $reactivated = $this->reactivateBouncedParticipants($contactId);
         }
 
+        // Telefone cadastrado: quem teve o WhatsApp da sequência pulado por falta dele volta para recebê-lo.
+        if (!empty($changes['phone'])) {
+            try { (new SequenceEngine())->requeueAfterPhone($contactId); } catch (\Throwable $e) {
+                if (class_exists('Logger')) Logger::error('LeadContactSync: refazer WhatsApp', ['contact' => $contactId, 'error' => $e->getMessage()]);
+            }
+        }
+
         $labels = ['contact_name' => 'nome', 'phone' => 'telefone', 'lead_email' => 'e-mail'];
         $changedLabels = array_values(array_map(fn($k) => $labels[$k], array_keys($changes)));
         try {

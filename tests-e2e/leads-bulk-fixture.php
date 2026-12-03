@@ -45,8 +45,9 @@ $cmd = $argv[1] ?? '';
 
 try {
     $db = Database::getInstance();
-    $fx = in_array($cmd, ['state', 'reset', 'teardown'], true) ? json_decode($argv[2] ?? '', true) : null;
-    if (in_array($cmd, ['state', 'reset', 'teardown'], true) && !is_array($fx)) throw new RuntimeException('json inválido');
+    $needsJson = in_array($cmd, ['state', 'part', 'reset', 'teardown'], true);
+    $fx = $needsJson ? json_decode($argv[2] ?? '', true) : null;
+    if ($needsJson && !is_array($fx)) throw new RuntimeException('json inválido');
 
     if ($cmd === 'setup') {
         $u = 'lb' . bin2hex(random_bytes(3));
@@ -106,11 +107,14 @@ try {
         $pA = $enroll('A', $seq1, 'active', $me['id']);
         $pB = $enroll('B', $seq1, 'finished', $me['id']);
         $enroll('C', $seq2, 'active', $me['id']);
-        $enroll('F', $seq2, 'active', $me['id']);
+        $pF = $enroll('F', $seq2, 'active', $me['id']);
+        // F: o WhatsApp foi pulado por falta de telefone, mas ele tem telefone agora ("ganhou telefone depois")
+        $db->insert('sequence_executions', ['participant_id' => $pF, 'node_id' => 'w', 'node_type' => 'whatsapp', 'attempt' => 1, 'result' => 'skipped',
+            'detail' => 'Lead sem telefone: bloco de WhatsApp pulado.', 'executed_at' => date('Y-m-d H:i:s', time() - 3600)]);
         $msg('A', 1); $msg('B', 1); $msg('B', 0);
         // WhatsApp de A "enviado" no registro da sequência (alimenta o resumo)
-        $db->insert('sequence_executions', ['participant_id' => $pA, 'node_id' => 'w', 'node_type' => 'whatsapp', 'result' => 'done', 'detail' => null, 'executed_at' => date('Y-m-d H:i:s')]);
-        $db->insert('sequence_executions', ['participant_id' => $pB, 'node_id' => 'w', 'node_type' => 'whatsapp', 'result' => 'done', 'detail' => null, 'executed_at' => date('Y-m-d H:i:s')]);
+        $db->insert('sequence_executions', ['participant_id' => $pA, 'node_id' => 'w', 'node_type' => 'whatsapp', 'attempt' => 1, 'result' => 'done', 'detail' => null, 'executed_at' => date('Y-m-d H:i:s')]);
+        $db->insert('sequence_executions', ['participant_id' => $pB, 'node_id' => 'w', 'node_type' => 'whatsapp', 'attempt' => 1, 'result' => 'done', 'detail' => null, 'executed_at' => date('Y-m-d H:i:s')]);
 
         $db->insert('whatsapp_contact_labels', ['contact_id' => $contacts['C'], 'label_id' => $label]);
         $db->insert('crm_cards', ['column_id' => $cols['Novo'], 'title' => 'E2E A', 'contact_id' => $contacts['A'], 'position' => 0]);
@@ -137,6 +141,15 @@ try {
         exit(0);
     }
 
+    if ($cmd === 'part') {
+        // Situação do lead $argv[3] na sequência $argv[4] (1 ou 2): status, bloco atual e quantas vezes foi refeito.
+        $seqId = (int) ($argv[4] === '2' ? $fx['seq2'] : $fx['seq1']);
+        $p = $db->fetch("SELECT id, status, current_node, stop_reason FROM sequence_participants WHERE contact_id = ? AND sequence_id = ?", [(int) $fx['contacts'][$argv[3]], $seqId]);
+        $p['requeued'] = (int) $db->fetch("SELECT COUNT(*) AS n FROM sequence_executions WHERE participant_id = ? AND result = 'requeued'", [(int) $p['id']])['n'];
+        echo json_encode($p);
+        exit(0);
+    }
+
     if ($cmd === 'reset' || $cmd === 'teardown') {
         $ids = array_values($fx['contacts']);
         foreach ($ids as $id) {
@@ -146,6 +159,14 @@ try {
             }
         }
         if ($cmd === 'reset') {
+            // F volta a "WhatsApp pulado por falta de telefone" (desfaz o "refazer" dos testes).
+            $pF = $db->fetch("SELECT id FROM sequence_participants WHERE contact_id = ? AND sequence_id = ?", [(int) $fx['contacts']['F'], (int) $fx['seq2']]);
+            if ($pF) {
+                $db->delete('sequence_executions', 'participant_id = ?', [(int) $pF['id']]);
+                $db->insert('sequence_executions', ['participant_id' => (int) $pF['id'], 'node_id' => 'w', 'node_type' => 'whatsapp', 'attempt' => 1, 'result' => 'skipped',
+                    'detail' => 'Lead sem telefone: bloco de WhatsApp pulado.', 'executed_at' => date('Y-m-d H:i:s', time() - 3600)]);
+                $db->update('sequence_participants', ['status' => 'active', 'current_node' => null, 'stop_reason' => null, 'finished_at' => null, 'next_run_at' => date('Y-m-d H:i:s', time() + 3600)], 'id = ?', [(int) $pF['id']]);
+            }
             // Volta ao estado do setup: A com card em Novo e C com a etiqueta original.
             $db->insert('crm_cards', ['column_id' => (int) $fx['cols']['Novo'], 'title' => 'E2E A', 'contact_id' => (int) $fx['contacts']['A'], 'position' => 0]);
             $db->insert('whatsapp_contact_labels', ['contact_id' => (int) $fx['contacts']['C'], 'label_id' => (int) $fx['label']]);

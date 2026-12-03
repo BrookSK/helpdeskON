@@ -314,6 +314,15 @@ class WhatsappContact
             case 'sent':     $w[] = "EXISTS (SELECT 1 FROM whatsapp_messages wm WHERE wm.contact_id = c.id AND wm.from_me = 1)"; break;
             case 'not_sent': $w[] = "NOT EXISTS (SELECT 1 FROM whatsapp_messages wm WHERE wm.contact_id = c.id AND wm.from_me = 1)"; break;
             case 'replied':  $w[] = "EXISTS (SELECT 1 FROM whatsapp_messages wm WHERE wm.contact_id = c.id AND wm.from_me = 0)"; break;
+            // Falhou / foi pulado na sequência (só vale o que aconteceu depois do último "tentar de novo")
+            case 'failed':
+            case 'skipped':
+                $res = $filters['wa'] === 'failed' ? "e.result = 'failed'" : "e.result = 'skipped' AND e.detail LIKE 'Lead sem telefone%'";
+                $w[] = "EXISTS (SELECT 1 FROM sequence_executions e JOIN sequence_participants spw ON spw.id = e.participant_id
+                                WHERE spw.contact_id = c.id AND e.node_type = 'whatsapp' AND {$res}
+                                  AND e.id > COALESCE((SELECT MAX(r.id) FROM sequence_executions r WHERE r.participant_id = e.participant_id AND r.result = 'requeued'), 0)
+                                  AND NOT EXISTS (SELECT 1 FROM sequence_executions d WHERE d.participant_id = e.participant_id AND d.node_type = 'whatsapp' AND d.result = 'done'))";
+                break;
         }
 
         // Etapa do CRM

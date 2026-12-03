@@ -264,6 +264,31 @@ final class LeadsManagementTest extends TestCase
         $this->assertSame([], $by[$this->c['D']]['sequences']);
     }
 
+    private function exec(string $short, int $seq, string $result, ?string $detail): void
+    {
+        $p = $this->db->fetch("SELECT id FROM sequence_participants WHERE contact_id = ? AND sequence_id = ?", [$this->c[$short], $seq]);
+        $attempt = (int)($this->db->fetch("SELECT COALESCE(MAX(attempt), 0) + 1 AS a FROM sequence_executions WHERE participant_id = ? AND node_id = 'w'", [$p['id']])['a']);
+        $this->db->insert('sequence_executions', [
+            'participant_id' => (int)$p['id'], 'node_id' => 'w', 'node_type' => 'whatsapp', 'attempt' => $attempt, 'result' => $result, 'detail' => $detail,
+        ]);
+    }
+
+    public function testFiltroDeWhatsAppQueFalhouOuFoiPuladoPorFaltaDeTelefone(): void
+    {
+        $this->exec('B', $this->seq1, 'failed', 'Número sem WhatsApp: 5511900000002 não possui conta no WhatsApp.');
+        $this->exec('C', $this->seq2, 'skipped', 'Lead sem telefone: bloco de WhatsApp pulado.');
+        $this->exec('F', $this->seq2, 'skipped', 'Lead sem e-mail: bloco de e-mail pulado.'); // outro tipo de pulo: não conta
+        $this->assertSame(['B'], $this->letters(['wa' => 'failed']));
+        $this->assertSame(['C'], $this->letters(['wa' => 'skipped']));
+
+        // Depois de "refazer" (marca requeued), o que passou não conta mais
+        $this->exec('C', $this->seq2, 'requeued', 'refeito');
+        $this->assertSame([], $this->letters(['wa' => 'skipped']));
+        // Quem acabou recebendo o WhatsApp sai do filtro de falha
+        $this->exec('B', $this->seq1, 'done', null);
+        $this->assertSame([], $this->letters(['wa' => 'failed']));
+    }
+
     public function testFiltroPorSequenciaNoChat(): void
     {
         // O chat só lista quem já tem mensagem: dos 2 da sequência 1, só os com mensagem aparecem.

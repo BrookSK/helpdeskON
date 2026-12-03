@@ -97,6 +97,15 @@
                         <div class="text-muted seq-chat-line"><?= (int)$st['in_chat'] ?> de <?= (int)$st['total'] ?> já aparecem como conversa no WhatsApp<?= $st['replied'] ? ' · ' . (int)$st['replied'] . ' responderam' : '' ?></div>
                         <div class="text-muted seq-window-line">Envia: <?= escape($st['window']) ?><?= ($st['config']['gap_max'] ?? 0) > 0 ? ' · ' . (int)$st['config']['gap_min'] . ' a ' . (int)$st['config']['gap_max'] . ' min entre envios' : '' ?><?= !empty($st['config']['daily_limit']) ? ' · máx. ' . (int)$st['config']['daily_limit'] . '/dia' : '' ?></div>
                         <?php if (!empty($st['last_sent_at'])): ?><div class="text-muted">Último WhatsApp: <?= escape(date('d/m H:i', strtotime($st['last_sent_at']))) ?></div><?php endif; ?>
+                        <details class="mt-1 seq-legend">
+                            <summary class="text-primary" style="cursor:pointer;">O que significam esses números?</summary>
+                            <ul class="mb-0 ps-3 mt-1">
+                                <?php foreach (SequenceBuckets::ORDER as $bk): if (($st['buckets'][$bk] ?? 0) === 0) continue; ?>
+                                <li><strong><?= (int) $st['buckets'][$bk] ?> <?= escape(mb_strtolower(SequenceBuckets::LABELS[$bk])) ?></strong>: <?= escape(SequenceBuckets::HELP[$bk]) ?></li>
+                                <?php endforeach; ?>
+                            </ul>
+                            <div class="mt-1">Clique em "Acompanhar estado" para ver o motivo de cada caso e como resolver.</div>
+                        </details>
                     </div>
                     <?php endif; ?>
                     <div class="d-flex gap-2 flex-wrap">
@@ -429,38 +438,110 @@ function fetchProgress(advance) {
 // esperar o próximo tique automático).
 function refreshProgress() { fetchProgress(true); }
 
-// Resumo "está rodando?": números reais de WhatsApp, o que limita o ritmo e dicas em português.
+// Resumo "está rodando?": cada lead em UM grupo (a soma fecha o total), com explicação,
+// motivo de cada problema e como resolver, em português simples.
 function renderHealth(sum) {
     const box = document.getElementById('prog-health');
     if (!box) return;
     if (!sum || !sum.stats) { box.style.display = 'none'; box.innerHTML = ''; return; }
     const s = sum.stats, c = s.config || {};
-    const card = (n, label, cls) => '<div class="border rounded px-2 py-1 text-center ' + (cls || '') + '" style="min-width:92px;"><div class="fw-bold fs-6">' + n + '</div><div style="font-size:0.7rem;" class="text-muted">' + label + '</div></div>';
-    let h = '<div class="d-flex gap-2 flex-wrap mb-2" id="prog-health-cards">'
-        + card(s.total, 'leads na sequência')
-        + card(s.wa_sent, 'WhatsApps enviados', 'border-success')
-        + card(s.in_chat, 'já são conversa no chat')
-        + card(s.wa_waiting + s.wa_ready_now, 'esperando enviar', s.wa_ready_now > 0 ? 'border-warning' : '')
-        + card(s.replied, 'responderam', s.replied > 0 ? 'border-success' : '')
-        + card(s.wa_failed, 'com falha', s.wa_failed > 0 ? 'border-danger' : '')
-        + card(s.no_phone, 'sem telefone', s.no_phone > 0 ? 'border-warning' : '')
-        + card(s.sent_today, 'enviados hoje')
-        + '</div>';
+    const tone = { sent: 'success', queued: 'primary', retrying: 'warning', phone_waiting: 'info', phone_late: 'warning', no_phone: 'secondary', problem: 'danger', stopped: 'secondary' };
+    let h = '<div class="fw-semibold mb-1" id="prog-health-title">Situação dos ' + s.total + ' leads desta sequência <span class="text-muted fw-normal small">(cada lead está em um só grupo)</span></div>';
+
+    h += '<div class="list-group mb-2" id="prog-health-groups">';
+    (sum.groups || []).forEach(g => {
+        if (!g.count) return;
+        const names = (g.leads || []).map(l => escapeHtml(l.name)).join(', ');
+        const more = g.count > (g.leads || []).length ? ' e mais ' + (g.count - g.leads.length) : '';
+        h += '<div class="list-group-item py-2" data-group="' + g.key + '">'
+            + '<div class="d-flex align-items-start gap-2">'
+            + '<span class="badge bg-' + (tone[g.key] || 'secondary') + ' fs-6" style="min-width:2.5rem;">' + g.count + '</span>'
+            + '<div class="flex-grow-1"><div class="fw-semibold">' + escapeHtml(g.label) + '</div>'
+            + '<div class="small text-muted">' + escapeHtml(g.help) + '</div>'
+            + (names && g.key !== 'sent' ? '<div class="small mt-1"><span class="text-muted">Exemplos:</span> ' + names + more + '</div>' : '')
+            + ({ problem: 'failed', no_phone: 'skipped', phone_late: 'skipped' }[g.key]
+                ? '<div class="small mt-1"><a target="_blank" href="' + BASE + 'crm/leads?sequence=' + s.sequence_id + '&wa=' + { problem: 'failed', no_phone: 'skipped', phone_late: 'skipped' }[g.key] + '">Ver estes leads em Meus Leads</a> (dá para marcar vários e mudar de etapa ou etiquetar)</div>' : '')
+            + '</div></div></div>';
+    });
+    h += '</div>';
+
+    // Ações (refazer o que ficou parado)
+    (s.actions || []).forEach(a => {
+        h += '<div class="mb-2"><button type="button" class="btn btn-sm btn-success seq-action" data-scope="' + a.scope + '" data-count="' + a.count + '" onclick="requeueSeq(this)">'
+            + '<i class="bi bi-arrow-repeat"></i> ' + escapeHtml(a.label) + ' (' + a.count + ')</button></div>';
+    });
+    h += '<div id="prog-action-msg" class="small mb-2"></div>';
+
+    // Ritmo
     const lines = [];
-    lines.push('Janela de envio: <strong>' + escapeHtml(sum.window || '-') + '</strong>'
-        + (c.gap_max > 0 ? ' · intervalo de <strong>' + c.gap_min + ' a ' + c.gap_max + ' min</strong> entre WhatsApps' : '')
-        + (c.daily_limit ? ' · limite de <strong>' + c.daily_limit + '</strong> por dia' : '')
+    lines.push('Quando envia: <strong>' + escapeHtml(sum.window || '-') + '</strong>'
+        + (c.gap_max > 0 ? ' · uma mensagem a cada <strong>' + c.gap_min + ' a ' + c.gap_max + ' min</strong>' : '')
+        + (c.daily_limit ? ' · no máximo <strong>' + c.daily_limit + '</strong> por dia' : '')
         + (c.instance ? ' · conexão: <strong>' + escapeHtml(c.instance) + '</strong>' : ''));
+    lines.push('Enviados hoje: <strong>' + s.sent_today + '</strong> · Já responderam: <strong>' + s.replied + '</strong>');
     if (s.last_sent_at) lines.push('Último WhatsApp enviado: <strong>' + fmtWhen(s.last_sent_at) + '</strong>');
-    if (s.next_send_at) lines.push('Próximo envio previsto: <strong>' + fmtWhen(s.next_send_at) + '</strong>');
-    h += '<div class="small text-muted mb-1">' + lines.join('<br>') + '</div>';
-    (sum.hints || []).forEach(t => { h += '<div class="small"><i class="bi bi-lightbulb text-warning"></i> ' + escapeHtml(t) + '</div>'; });
-    if ((s.reasons || []).length) {
-        h += '<div class="small mt-1"><strong>Motivos de falha / nova tentativa:</strong><ul class="mb-0">'
-            + s.reasons.map(r => '<li>' + escapeHtml(r.text) + ' <span class="text-muted">(' + r.count + 'x)</span></li>').join('') + '</ul></div>';
+    if (s.next_send_at) lines.push('Próxima verificação da fila: <strong>' + fmtWhen(s.next_send_at) + '</strong>');
+    h += '<div class="small text-muted mb-2" id="prog-health-pace">' + lines.join('<br>') + '</div>';
+
+    (sum.hints || []).forEach(t => { h += '<div class="small mb-1"><i class="bi bi-lightbulb text-warning"></i> ' + escapeHtml(t) + '</div>'; });
+
+    // Por que deu problema e como resolver
+    if ((s.problems || []).length) {
+        h += '<div class="fw-semibold mt-2 mb-1">Por que alguns não foram enviados, e como resolver</div><div id="prog-problems">';
+        s.problems.forEach(p => {
+            const kindCls = { config: 'warning text-dark', lead: 'secondary', temp: 'info text-dark', tech: 'danger' }[p.kind] || 'secondary';
+            h += '<div class="border rounded p-2 mb-2 prog-problem" data-code="' + p.code + '">'
+                + '<div class="d-flex flex-wrap align-items-center gap-2"><span class="badge bg-' + kindCls + '">' + escapeHtml(p.kind_label) + '</span>'
+                + '<strong>' + escapeHtml(p.title) + '</strong><span class="text-muted small">' + p.count + ' lead(s)'
+                + (p.bucket === 'retrying' ? ' · o sistema ainda está tentando' : '') + '</span></div>'
+                + '<div class="small mt-1"><span class="text-muted">O que aconteceu:</span> ' + escapeHtml(p.what) + '</div>'
+                + '<div class="small"><span class="text-muted">Como resolver:</span> ' + escapeHtml(p.fix) + '</div>'
+                + ((p.leads || []).length ? '<div class="small"><span class="text-muted">Leads:</span> ' + p.leads.map(escapeHtml).join(', ') + (p.count > p.leads.length ? ' e mais ' + (p.count - p.leads.length) : '') + '</div>' : '')
+                + (p.sample ? '<details class="small mt-1"><summary class="text-muted" style="cursor:pointer;">Texto técnico do erro (para o suporte)</summary><code class="d-block mt-1" style="white-space:normal;">' + escapeHtml(p.sample) + '</code></details>' : '')
+                + '</div>';
+        });
+        h += '</div>';
+    }
+    if ((s.no_phone_reasons || []).length) {
+        h += '<div class="fw-semibold mt-2 mb-1">Por que estão sem telefone</div><ul class="small" id="prog-nophone">';
+        s.no_phone_reasons.forEach(r => {
+            h += '<li><strong>' + r.count + '</strong> — ' + escapeHtml(r.text) + '<div class="text-muted">Como resolver: ' + escapeHtml(r.fix) + '</div></li>';
+        });
+        h += '</ul>';
+    }
+    if ((s.stopped_reasons || []).length) {
+        h += '<div class="fw-semibold mt-2 mb-1">Por que saíram antes de receber</div><ul class="small mb-0" id="prog-stopped">';
+        s.stopped_reasons.forEach(r => { h += '<li><strong>' + r.count + '</strong> — ' + escapeHtml(r.label) + '</li>'; });
+        h += '</ul>';
     }
     box.innerHTML = h;
     box.style.display = '';
+}
+
+// Refaz o WhatsApp de quem ganhou telefone depois / falhou por motivo já resolvido.
+function requeueSeq(btn) {
+    if (!progressSeqId) return;
+    const scope = btn.dataset.scope, count = btn.dataset.count;
+    const what = scope === 'phone_late'
+        ? 'Enviar o WhatsApp para ' + count + ' lead(s) que ganharam telefone depois?'
+        : 'Tentar de novo o envio de ' + count + ' lead(s) que falharam? (Confirme antes que o problema já foi resolvido, por exemplo a conexão do WhatsApp.)';
+    if (!confirm(what + '\n\nEles entram na fila e saem no ritmo normal da sequência.')) return;
+    const msg = document.getElementById('prog-action-msg');
+    btn.disabled = true;
+    msg.className = 'small mb-2 text-muted';
+    msg.textContent = 'Aplicando...';
+    const fd = new FormData();
+    fd.append('scope', scope);
+    fd.append('csrf_token', '<?= csrf_token() ?>');
+    fetch(BASE + 'sequences/requeue/' + progressSeqId, { method: 'POST', body: fd, headers: { 'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-Token': '<?= csrf_token() ?>' } })
+        .then(r => r.json().then(d => ({ ok: r.ok, d })))
+        .then(({ ok, d }) => {
+            btn.disabled = false;
+            msg.className = 'small mb-2 ' + ((ok && !d.error) ? 'text-success' : 'text-danger');
+            msg.textContent = d.error || d.message || 'Pronto.';
+            if (ok && !d.error) setTimeout(() => fetchProgress(false), 800);
+        })
+        .catch(() => { btn.disabled = false; msg.className = 'small mb-2 text-danger'; msg.textContent = 'Erro de conexão. Tente de novo.'; });
 }
 
 // Renderiza o estado a partir do objeto de resposta (do tick ou do progress).
