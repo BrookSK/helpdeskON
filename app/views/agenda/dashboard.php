@@ -3,19 +3,13 @@
 <?php require APP_PATH . '/views/layouts/sidebar.php'; ?>
 
 <?php
-// Totais globais (soma de todos os usuários visíveis)
-$totals = [
-    'total_meetings' => 0, 'agendada' => 0, 'confirmada' => 0, 'realizada' => 0,
-    'convertida' => 0, 'remarcada' => 0, 'cancelada' => 0, 'unique_contacts' => 0,
-    'messages_sent' => 0, 'messages_received' => 0, 'contacts_messaged' => 0,
-    'contacts_contacted' => 0, 'contacts_replied' => 0, 'contacts_no_reply' => 0,
-    'emails_sent' => 0, 'emails_failed' => 0, 'emails_total' => 0, 'emails_unique_contacts' => 0,
-    'closed_self' => 0, 'closed_by_others' => 0, 'closed_for_others' => 0,
-];
-foreach ($tableData as $row) {
-    foreach ($totals as $k => &$v) $v += $row[$k] ?? 0;
-}
-unset($v);
+// Totais: pessoas da tabela + linha "Outros" (administradores e sem responsável),
+// calculados no controller (CommercialDashboardRules::totals). Assim o total é o
+// mesmo das telas Dashboard CRM, Sequências e Prospecção automática.
+$othersRow = $othersRow ?? null;
+$totals = $totals ?? CommercialDashboardRules::totals($tableData, $othersRow);
+$tableRows = $othersRow ? array_merge($tableData, [$othersRow]) : $tableData;
+$fmt = fn($v) => number_format((int) $v, 0, ',', '.');
 // Taxa de conversão: convertidas sobre o total que chegou a acontecer
 // (realizadas + convertidas). Ao converter, a reunião sai de "realizada", então
 // o denominador precisa incluir as convertidas — senão a taxa passa de 100%.
@@ -87,14 +81,36 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
         <div class="col-6 col-md-3"><div class="mc" style="border-color:#455a64"><span class="mc-v" style="color:#455a64"><?= $totals['unique_contacts'] ?></span><span class="mc-l">Contatos Únicos</span></div></div>
     </div>
 
-    <!-- WhatsApp + E-mails -->
+    <!-- Prospecção: mesmos números do Dashboard CRM, Sequências e Prospecção automática -->
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
+        <h6 class="mb-0 small fw-semibold text-uppercase text-muted"><i class="bi bi-funnel"></i> Prospecção e e-mails</h6>
+        <a href="<?= escape($crmCheckUrl ?? baseUrl('crm/dashboard')) ?>" class="small" id="crm-check-link"><i class="bi bi-box-arrow-up-right"></i> Conferir no Dashboard CRM (mesmo período)</a>
+    </div>
+    <div class="row g-2 mb-1" id="prosp-totals">
+        <div class="col-6 col-md"><div class="mc" style="border-color:#ef6c00"><span class="mc-v" style="color:#ef6c00" data-metric="leads_captured"><?= $fmt($totals['leads_captured']) ?></span><span class="mc-l"><i class="bi bi-robot"></i> Leads captados</span><span class="mc-sub">Pela Prospecção automática</span></div></div>
+        <div class="col-6 col-md"><div class="mc" style="border-color:#5e35b1"><span class="mc-v" style="color:#5e35b1" data-metric="seq_enrolled"><?= $fmt($totals['seq_enrolled']) ?></span><span class="mc-l"><i class="bi bi-diagram-3"></i> Entraram em sequência</span><span class="mc-sub">Inscrições nas Sequências</span></div></div>
+        <div class="col-6 col-md"><div class="mc" style="border-color:#455a64"><span class="mc-v" style="color:#455a64" data-metric="leads_new"><?= $fmt($totals['leads_new']) ?></span><span class="mc-l"><i class="bi bi-person-plus"></i> Leads adicionados</span><span class="mc-sub">Todas as origens</span></div></div>
+        <div class="col-6 col-md"><div class="mc" style="border-color:#e65100"><span class="mc-v" style="color:#e65100" data-metric="emails_sent"><?= $fmt($totals['emails_sent']) ?></span><span class="mc-l"><i class="bi bi-envelope"></i> E-mails enviados</span>
+            <span class="mc-sub" data-metric="emails_breakdown"><?= $fmt($totals['emails_sent_sequence']) ?> por sequência · <?= $fmt($totals['emails_sent_manual']) ?> manuais<?= $totals['emails_untracked'] ? ' · +' . $fmt($totals['emails_untracked']) . ' sem rastreio' : '' ?></span></div></div>
+        <div class="col-6 col-md"><div class="mc" style="border-color:#2e7d32"><span class="mc-v" style="color:#2e7d32" data-metric="emails_replied"><?= $fmt($totals['emails_replied']) ?></span><span class="mc-l"><i class="bi bi-reply"></i> E-mails respondidos</span><span class="mc-sub"><?= $fmt($totals['emails_failed']) ?> falharam no envio</span></div></div>
+    </div>
+    <details class="small text-muted mb-3" id="prosp-help">
+        <summary class="text-primary" style="cursor:pointer;">De onde vêm estes números (e como conferir nas outras telas)</summary>
+        <ul class="mb-0 ps-3 mt-1">
+            <li><strong>Leads captados</strong>: leads diferentes que as campanhas da Prospecção automática colocaram numa sequência no período. Com "Todo o período" é a soma do "Campanha: N no total" das campanhas.</li>
+            <li><strong>Entraram em sequência</strong>: inscrições de leads nas sequências no período. Com "Todo o período" é a soma do "N leads" dos cartões da tela Sequências. É o mesmo "entraram em sequência" do Dashboard CRM.</li>
+            <li><strong>Leads adicionados</strong> e <strong>E-mails enviados/respondidos</strong>: mesmos números do relatório de e-mails do Dashboard CRM. "Por sequência" é o que a Prospecção automática mostra em "E-mails enviados" para os mesmos dias.</li>
+            <li>Quem recebe cada número é o responsável do lead. Administradores e leads sem responsável ficam na linha "Outros" da tabela, para a soma fechar com as outras telas.</li>
+            <li>Os totais só batem com o mesmo período nas duas telas. O relatório do Dashboard CRM vai até 366 dias.</li>
+        </ul>
+    </details>
+
+    <!-- WhatsApp -->
     <div class="row g-2 mb-3">
-        <div class="col-6 col-md-2"><div class="mc" style="border-color:#1976d2"><span class="mc-v" style="color:#1976d2"><?= number_format($totals['messages_sent'], 0, ',', '.') ?></span><span class="mc-l"><i class="bi bi-whatsapp"></i> Mensagens Enviadas</span></div></div>
-        <div class="col-6 col-md-2"><div class="mc" style="border-color:#7b1fa2"><span class="mc-v" style="color:#7b1fa2"><?= number_format($totals['messages_received'], 0, ',', '.') ?></span><span class="mc-l">Mensagens Recebidas</span></div></div>
-        <div class="col-6 col-md-2"><div class="mc" style="border-color:#2e7d32"><span class="mc-v" style="color:#2e7d32"><?= $totals['contacts_replied'] ?></span><span class="mc-l">Responderam</span></div></div>
-        <div class="col-6 col-md-2"><div class="mc" style="border-color:#c62828"><span class="mc-v" style="color:#c62828"><?= $totals['contacts_no_reply'] ?></span><span class="mc-l">Sem Resposta</span></div></div>
-        <div class="col-6 col-md-2"><div class="mc" style="border-color:#e65100"><span class="mc-v" style="color:#e65100"><?= $totals['emails_sent'] ?></span><span class="mc-l"><i class="bi bi-envelope"></i> E-mails Enviados</span></div></div>
-        <div class="col-6 col-md-2"><div class="mc" style="border-color:#455a64"><span class="mc-v" style="color:#455a64"><?= $totals['emails_total'] ?></span><span class="mc-l">Total E-mails</span></div></div>
+        <div class="col-6 col-md-3"><div class="mc" style="border-color:#1976d2"><span class="mc-v" style="color:#1976d2"><?= $fmt($totals['messages_sent']) ?></span><span class="mc-l"><i class="bi bi-whatsapp"></i> Mensagens Enviadas</span></div></div>
+        <div class="col-6 col-md-3"><div class="mc" style="border-color:#7b1fa2"><span class="mc-v" style="color:#7b1fa2"><?= $fmt($totals['messages_received']) ?></span><span class="mc-l">Mensagens Recebidas</span></div></div>
+        <div class="col-6 col-md-3"><div class="mc" style="border-color:#2e7d32"><span class="mc-v" style="color:#2e7d32"><?= $totals['contacts_replied'] ?></span><span class="mc-l">Responderam</span></div></div>
+        <div class="col-6 col-md-3"><div class="mc" style="border-color:#c62828"><span class="mc-v" style="color:#c62828"><?= $totals['contacts_no_reply'] ?></span><span class="mc-l">Sem Resposta</span></div></div>
     </div>
 
     <!-- Fechamento -->
@@ -105,7 +121,7 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
     </div>
 
     <!-- Tabela comparativa -->
-    <?php if (count($tableData) > 0): ?>
+    <?php if (count($tableRows) > 0): ?>
     <div class="card mb-4">
         <div class="card-header bg-white d-flex justify-content-between align-items-center">
             <h6 class="mb-0 fw-semibold"><i class="bi bi-people"></i> Comparativo por Pessoa</h6>
@@ -129,14 +145,17 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
                             <th class="text-center">Msg Rec.</th>
                             <th class="text-center">Responderam</th>
                             <th class="text-center">S/ Resposta</th>
-                            <th class="text-center" style="color:#e65100">Emails</th>
+                            <th class="text-center" style="color:#ef6c00">Captados</th>
+                            <th class="text-center" style="color:#5e35b1">Em sequência</th>
+                            <th class="text-center" style="color:#e65100">E-mails</th>
+                            <th class="text-center" style="color:#2e7d32">E-mails resp.</th>
                         </tr>
                     </thead>
-                    <tbody>
-                        <?php foreach ($tableData as $row): ?>
-                        <?php $rateBase = $row['realizada'] + $row['convertida']; $rate = $rateBase > 0 ? round(($row['convertida'] / $rateBase) * 100, 1) : 0; ?>
-                        <tr>
-                            <td class="fw-medium"><?= escape($row['user_name']) ?></td>
+                    <tbody id="perf-table">
+                        <?php foreach ($tableRows as $row): ?>
+                        <?php $rateBase = $row['realizada'] + $row['convertida']; $rate = $rateBase > 0 ? round(($row['convertida'] / $rateBase) * 100, 1) : 0; $isOthers = !empty($row['is_others']); ?>
+                        <tr data-user="<?= (int) $row['user_id'] ?>" class="<?= $isOthers ? 'table-light fst-italic' : '' ?>">
+                            <td class="fw-medium"><?= escape($row['user_name']) ?><?php if ($isOthers): ?> <i class="bi bi-info-circle text-muted" title="Administradores, equipe técnica e leads/e-mails sem responsável. Entram aqui para o total bater com o Dashboard CRM, Sequências e Prospecção automática."></i><?php endif; ?></td>
                             <td class="text-center"><?= $row['total_meetings'] ?></td>
                             <td class="text-center"><?= $row['realizada'] ?></td>
                             <td class="text-center fw-bold" style="color:#6a1b9a"><?= $row['convertida'] ?></td>
@@ -152,7 +171,10 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
                             <td class="text-center"><?= number_format($row['messages_received'], 0, ',', '.') ?></td>
                             <td class="text-center text-success"><?= $row['contacts_replied'] ?></td>
                             <td class="text-center text-danger"><?= $row['contacts_no_reply'] ?></td>
-                            <td class="text-center fw-medium" style="color:#e65100"><?= $row['emails_sent'] ?? 0 ?></td>
+                            <td class="text-center" data-col="leads_captured"><?= $fmt($row['leads_captured'] ?? 0) ?></td>
+                            <td class="text-center" data-col="seq_enrolled"><?= $fmt($row['seq_enrolled'] ?? 0) ?></td>
+                            <td class="text-center fw-medium" style="color:#e65100" data-col="emails_sent"><?= $fmt($row['emails_sent'] ?? 0) ?></td>
+                            <td class="text-center" data-col="emails_replied"><?= $fmt($row['emails_replied'] ?? 0) ?></td>
                         </tr>
                         <?php endforeach; ?>
                     </tbody>

@@ -60,6 +60,78 @@ class CommercialDashboardRulesTest extends TestCase
         $this->assertFalse(CommercialDashboardRules::isCommercialRole(null));
     }
 
+    /** Linhas com números: 2 comerciais, 1 admin e o "sem responsável" (user_id 0). */
+    private function numberRows(): array
+    {
+        return [
+            ['user_id' => 28, 'emails_sent' => 10, 'leads_captured' => 4, 'seq_enrolled' => 5, 'convertida' => 1],
+            ['user_id' => 24, 'emails_sent' => 3, 'leads_captured' => 1, 'seq_enrolled' => 1],
+            ['user_id' => 1, 'emails_sent' => 2, 'seq_enrolled' => 2, 'convertida' => 1],
+            ['user_id' => 0, 'emails_sent' => 5, 'leads_captured' => 2, 'seq_enrolled' => 2],
+        ];
+    }
+
+    public function testOutrosJuntaAdministradoresESemResponsavel(): void
+    {
+        $all = $this->numberRows();
+        $visible = CommercialDashboardRules::visibleRows($all, $this->roles());
+        $others = CommercialDashboardRules::othersRow($all, $visible);
+
+        $this->assertSame([28, 24], array_column($visible, 'user_id'));
+        $this->assertNotNull($others);
+        $this->assertTrue($others['is_others']);
+        $this->assertSame(CommercialDashboardRules::OTHERS_ID, $others['user_id']);
+        $this->assertSame(7, $others['emails_sent']);     // admin 2 + sem responsável 5
+        $this->assertSame(2, $others['leads_captured']);
+        $this->assertSame(4, $others['seq_enrolled']);
+        $this->assertSame(1, $others['convertida']);
+    }
+
+    public function testTotalFechaComASomaDeTodasAsFontes(): void
+    {
+        $all = $this->numberRows();
+        $visible = CommercialDashboardRules::visibleRows($all, $this->roles());
+        $t = CommercialDashboardRules::totals($visible, CommercialDashboardRules::othersRow($all, $visible));
+
+        // Mesmo total que o Dashboard CRM / Sequências / Prospecção mostram (todas as linhas).
+        $this->assertSame(20, $t['emails_sent']);
+        $this->assertSame(7, $t['leads_captured']);
+        $this->assertSame(10, $t['seq_enrolled']);
+        $this->assertSame(2, $t['convertida']);
+    }
+
+    public function testComPessoaEscolhidaNaoTemOutros(): void
+    {
+        $all = $this->numberRows();
+        $visible = CommercialDashboardRules::visibleRows($all, $this->roles(), 28);
+        $this->assertNull(CommercialDashboardRules::othersRow($all, $visible, 28));
+        $this->assertSame(10, CommercialDashboardRules::totals($visible)['emails_sent']);
+    }
+
+    public function testSemNadaForaDaTabelaNaoMostraOutros(): void
+    {
+        $all = [['user_id' => 28, 'emails_sent' => 3], ['user_id' => 0, 'emails_sent' => 0, 'leads_captured' => 0]];
+        $visible = CommercialDashboardRules::visibleRows($all, $this->roles());
+        $this->assertNull(CommercialDashboardRules::othersRow($all, $visible));
+    }
+
+    public function testIncluirAdministradoresDeixaSoOSemResponsavelEmOutros(): void
+    {
+        $all = $this->numberRows();
+        $visible = CommercialDashboardRules::visibleRows(array_slice($all, 0, 3), $this->roles(), null, true);
+        $others = CommercialDashboardRules::othersRow($all, $visible);
+        $this->assertSame(5, $others['emails_sent']);
+        $this->assertSame(20, CommercialDashboardRules::totals($visible, $others)['emails_sent']);
+    }
+
+    public function testLinkDoCrmUsaOMesmoPeriodo(): void
+    {
+        $this->assertSame(
+            'crm/dashboard?period=custom&start=2031-06-01&end=2031-06-30#email-report',
+            CommercialDashboardRules::crmDashboardQuery('2031-06-01', '2031-06-30')
+        );
+    }
+
     public function testAtalhosDePeriodo(): void
     {
         $p = CommercialDashboardRules::periodPresets('2026-12-15');

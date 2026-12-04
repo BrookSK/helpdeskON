@@ -148,9 +148,18 @@ class EmailProspection
      *   4. dono da conta de envio (email_account_users / email_accounts.created_by).
      *
      * Envios antigos que só existem no histórico (email_prospections, sem
-     * registro em email_messages) entram creditados a quem enviou.
+     * registro em email_messages) ficam em 'untracked', creditados a quem enviou.
+     * Não entram em 'sent', igual ao Dashboard CRM ("Enviados" + "N sem rastreio").
      *
-     * Retorna: [user_id => ['sent','failed','total','unique_contacts'], ...]
+     * E-mail sem ninguém para receber o crédito fica no user_id 0 ("sem
+     * responsável"), para o total da tela fechar com o Dashboard CRM.
+     *
+     * Retorna: [user_id => ['sent','sent_sequence','sent_manual','replied','untracked',
+     *                       'failed','total','unique_contacts'], ...]
+     *   sent          = e-mails rastreados que saíram (mesmo número do "Enviados" do CRM);
+     *   sent_sequence = parte de 'sent' que saiu por sequência (Prospecção automática);
+     *   replied       = e-mails enviados no período que foram respondidos;
+     *   total         = sent + failed.
      */
     public function getStatsByOwner($startDate = null, $endDate = null, $userId = null)
     {
@@ -167,22 +176,23 @@ class EmailProspection
                  )";
 
         $result = [];
-        $add = function ($uid, $sent, $failed, $contacts) use (&$result, $userId) {
-            $uid = (int) $uid;
-            if ($uid <= 0) return;
+        $add = function ($uid, array $v) use (&$result, $userId) {
+            $uid = max(0, (int) $uid);
             if ($userId && (int) $userId !== $uid) return;
             if (!isset($result[$uid])) {
-                $result[$uid] = ['sent' => 0, 'failed' => 0, 'total' => 0, 'unique_contacts' => 0];
+                $result[$uid] = ['sent' => 0, 'sent_sequence' => 0, 'sent_manual' => 0, 'replied' => 0,
+                    'untracked' => 0, 'failed' => 0, 'total' => 0, 'unique_contacts' => 0];
             }
-            $result[$uid]['sent'] += (int) $sent;
-            $result[$uid]['failed'] += (int) $failed;
-            $result[$uid]['total'] += (int) $sent + (int) $failed;
-            $result[$uid]['unique_contacts'] += (int) $contacts;
+            foreach ($v as $k => $n) $result[$uid][$k] += (int) $n;
+            $result[$uid]['total'] += (int) ($v['sent'] ?? 0) + (int) ($v['failed'] ?? 0);
         };
 
-        // 1) Enviados (pelo momento do envio).
+        // 1) Enviados (pelo momento do envio). Mesma regra do Dashboard CRM.
         $rows = $this->db->fetchAll(
-            "SELECT {$owner} AS owner_id, COUNT(*) AS sent, COUNT(DISTINCT m.contact_id) AS contacts
+            "SELECT {$owner} AS owner_id, COUNT(*) AS sent,
+                    SUM(CASE WHEN m.origin = 'sequence' THEN 1 ELSE 0 END) AS sent_sequence,
+                    SUM(CASE WHEN m.replied_at IS NOT NULL THEN 1 ELSE 0 END) AS replied,
+                    COUNT(DISTINCT m.contact_id) AS contacts
              FROM email_messages m
              LEFT JOIN whatsapp_contacts c ON c.id = m.contact_id
              LEFT JOIN sequence_participants sp ON sp.id = m.sequence_participant_id
@@ -190,7 +200,13 @@ class EmailProspection
              GROUP BY owner_id",
             [$from, $to]
         );
-        foreach ($rows as $r) $add($r['owner_id'], $r['sent'], 0, $r['contacts']);
+        foreach ($rows as $r) {
+            $add($r['owner_id'], [
+                'sent' => $r['sent'], 'sent_sequence' => $r['sent_sequence'],
+                'sent_manual' => (int) $r['sent'] - (int) $r['sent_sequence'],
+                'replied' => $r['replied'], 'unique_contacts' => $r['contacts'],
+            ]);
+        }
 
         // 2) Falhas (o registro de falha não tem sent_at; vale a data de criação).
         $rows = $this->db->fetchAll(
@@ -202,11 +218,12 @@ class EmailProspection
              GROUP BY owner_id",
             [$from, $to]
         );
-        foreach ($rows as $r) $add($r['owner_id'], 0, $r['failed'], 0);
+        foreach ($rows as $r) $add($r['owner_id'], ['failed' => $r['failed']]);
 
         // 3) Histórico sem registro rastreado (envios antigos / respostas pela caixa).
+        //    Fica à parte ("sem rastreio"), como no Dashboard CRM.
         $rows = $this->db->fetchAll(
-            "SELECT ep.user_id AS owner_id, COUNT(*) AS sent, COUNT(DISTINCT ep.contact_id) AS contacts
+            "SELECT ep.user_id AS owner_id, COUNT(*) AS sent
              FROM email_prospections ep
              WHERE ep.status = 'sent' AND ep.sent_at BETWEEN ? AND ?
                AND (ep.contact_id IS NULL OR NOT EXISTS (
@@ -217,7 +234,7 @@ class EmailProspection
              GROUP BY ep.user_id",
             [$from, $to]
         );
-        foreach ($rows as $r) $add($r['owner_id'], $r['sent'], 0, $r['contacts']);
+        foreach ($rows as $r) $add($r['owner_id'], ['untracked' => $r['sent']]);
 
         return $result;
     }

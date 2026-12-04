@@ -1176,8 +1176,16 @@ class AgendaController extends Controller
         // Dashboard CRM. Antes só contava o espelho do histórico, creditado ao
         // dono da conta de envio, o que subcontava a captação automática e
         // creditava o envio a quem só tem a conta de e-mail.
+        // E-mail sem responsável fica no user_id 0 e entra na linha "Outros".
         $emailModel = new EmailProspection();
         $emailStats = $emailModel->getStatsByOwner($startDate, $endDate, $filterUserId);
+
+        // Leads da prospecção, nas mesmas fontes das telas Prospecção automática,
+        // Sequências e Dashboard CRM (ver ProspectingMetrics).
+        $prospMetrics = new ProspectingMetrics();
+        $leadsCaptured = $prospMetrics->leadsCaptured($startDate, $endDate, $filterUserId);
+        $seqEnrolled = $prospMetrics->seqEnrollments($startDate, $endDate, $filterUserId);
+        $leadsNew = $prospMetrics->leadsNew($startDate, $endDate, $filterUserId);
 
         // Métricas de fechamento (próprio vs terceiros)
         $closingStats = $this->model->getClosingStats($startDate, $endDate, $filterUserId);
@@ -1200,8 +1208,27 @@ class AgendaController extends Controller
             array_keys($responseStats),
             array_keys($emailStats),
             array_keys($closingStats),
-            array_keys($uniqueContacts)
+            array_keys($uniqueContacts),
+            array_keys($leadsCaptured),
+            array_keys($seqEnrolled),
+            array_keys($leadsNew)
         ));
+        // user_id 0 = sem responsável: não é uma pessoa, entra só na linha "Outros".
+        $allUserIds = array_values(array_filter($allUserIds, fn($id) => (int) $id > 0));
+        $unownedRow = [
+            'user_id' => CommercialDashboardRules::OTHERS_ID,
+            'emails_sent' => $emailStats[0]['sent'] ?? 0,
+            'emails_sent_sequence' => $emailStats[0]['sent_sequence'] ?? 0,
+            'emails_sent_manual' => $emailStats[0]['sent_manual'] ?? 0,
+            'emails_untracked' => $emailStats[0]['untracked'] ?? 0,
+            'emails_replied' => $emailStats[0]['replied'] ?? 0,
+            'emails_failed' => $emailStats[0]['failed'] ?? 0,
+            'emails_total' => $emailStats[0]['total'] ?? 0,
+            'emails_unique_contacts' => $emailStats[0]['unique_contacts'] ?? 0,
+            'leads_captured' => $leadsCaptured[0] ?? 0,
+            'seq_enrolled' => $seqEnrolled[0] ?? 0,
+            'leads_new' => $leadsNew[0] ?? 0,
+        ];
 
         // Buscar nomes de todos os usuários envolvidos para evitar "Usuário #ID"
         $userNames = [];
@@ -1220,7 +1247,8 @@ class AgendaController extends Controller
             $ms = $meetingStats[$uid] ?? [];
             $msg = $messageStats[$uid] ?? ['sent' => 0, 'received' => 0, 'contacts_messaged' => 0];
             $resp = $responseStats[$uid] ?? ['contacted' => 0, 'replied' => 0, 'no_reply' => 0];
-            $em = $emailStats[$uid] ?? ['sent' => 0, 'failed' => 0, 'total' => 0, 'unique_contacts' => 0];
+            $em = ($emailStats[$uid] ?? []) + ['sent' => 0, 'sent_sequence' => 0, 'sent_manual' => 0, 'untracked' => 0,
+                'replied' => 0, 'failed' => 0, 'total' => 0, 'unique_contacts' => 0];
             $cl = $closingStats[$uid] ?? ['closed_self' => 0, 'closed_by_others' => 0, 'closed_for_others' => 0];
             $tableData[] = [
                 'user_id' => $uid,
@@ -1243,14 +1271,26 @@ class AgendaController extends Controller
                 'contacts_replied' => $resp['replied'],
                 'contacts_no_reply' => $resp['no_reply'],
                 'emails_sent' => $em['sent'],
+                'emails_sent_sequence' => $em['sent_sequence'],
+                'emails_sent_manual' => $em['sent_manual'],
+                'emails_untracked' => $em['untracked'],
+                'emails_replied' => $em['replied'],
                 'emails_failed' => $em['failed'],
                 'emails_total' => $em['total'],
                 'emails_unique_contacts' => $em['unique_contacts'],
+                'leads_captured' => $leadsCaptured[$uid] ?? 0,
+                'seq_enrolled' => $seqEnrolled[$uid] ?? 0,
+                'leads_new' => $leadsNew[$uid] ?? 0,
             ];
         }
 
-        // Só a equipe comercial (ou a pessoa escolhida no filtro) entra na tabela e nos totais.
+        // Só a equipe comercial (ou a pessoa escolhida no filtro) aparece por nome.
+        // O resto (administradores, equipe técnica, sem responsável) vira a linha
+        // "Outros", para o total fechar com o Dashboard CRM, Sequências e Prospecção.
+        $allRows = array_merge($tableData, [$unownedRow]);
         $tableData = CommercialDashboardRules::visibleRows($tableData, $userRoles, $filterUserId, $includeTeam);
+        $othersRow = CommercialDashboardRules::othersRow($allRows, $tableData, $filterUserId);
+        $totals = CommercialDashboardRules::totals($tableData, $othersRow);
 
         // Ordena por total de conversões (desc)
         usort($tableData, fn($a, $b) => $b['convertida'] <=> $a['convertida']);
@@ -1266,6 +1306,9 @@ class AgendaController extends Controller
         $this->view('agenda/dashboard', [
             'user' => $user,
             'tableData' => $tableData,
+            'othersRow' => $othersRow,
+            'totals' => $totals,
+            'crmCheckUrl' => baseUrl(CommercialDashboardRules::crmDashboardQuery($startDate, $endDate)),
             'trend' => $trend,
             'comerciais' => $comerciais,
             'startDate' => $startDate,

@@ -41,6 +41,74 @@ final class CommercialDashboardRules
         return array_values($out);
     }
 
+    /** user_id da linha "Outros" (administradores, equipe técnica e leads sem responsável). */
+    public const OTHERS_ID = 0;
+
+    /** Métricas somáveis do comparativo (entram nos totais e na linha "Outros"). */
+    public const SUM_KEYS = [
+        'total_meetings', 'agendada', 'confirmada', 'realizada', 'convertida', 'remarcada', 'cancelada',
+        'unique_contacts', 'messages_sent', 'messages_received', 'contacts_messaged',
+        'contacts_contacted', 'contacts_replied', 'contacts_no_reply',
+        'emails_sent', 'emails_sent_sequence', 'emails_sent_manual', 'emails_untracked',
+        'emails_replied', 'emails_failed', 'emails_total', 'emails_unique_contacts',
+        'leads_captured', 'seq_enrolled', 'leads_new',
+        'closed_self', 'closed_by_others', 'closed_for_others',
+    ];
+
+    /**
+     * Linha "Outros": tudo que existe no período mas não está nas linhas visíveis
+     * (administradores, equipe técnica e e-mails/leads sem responsável). Com ela,
+     * a soma da tabela fecha com o Dashboard CRM, Sequências e Prospecção
+     * automática, sem colocar o time técnico no ranking.
+     *
+     * Só existe na visão "Equipe comercial": com uma pessoa escolhida no filtro
+     * a tela mostra só ela. Sem nada fora das linhas visíveis, devolve null.
+     *
+     * @param array<int,array> $allRows     todas as linhas (inclusive user_id 0 = sem responsável)
+     * @param array<int,array> $visibleRows linhas que aparecem na tabela
+     */
+    public static function othersRow(array $allRows, array $visibleRows, $filterUserId = null): ?array
+    {
+        if ((int) $filterUserId > 0) return null;
+        $visible = [];
+        foreach ($visibleRows as $r) $visible[(int) ($r['user_id'] ?? 0)] = true;
+
+        $out = array_fill_keys(self::SUM_KEYS, 0);
+        $any = false;
+        foreach ($allRows as $r) {
+            if (isset($visible[(int) ($r['user_id'] ?? 0)])) continue;
+            foreach (self::SUM_KEYS as $k) {
+                $v = (int) ($r[$k] ?? 0);
+                if ($v !== 0) $any = true;
+                $out[$k] += $v;
+            }
+        }
+        if (!$any) return null;
+        return ['user_id' => self::OTHERS_ID, 'user_name' => 'Outros (administradores e sem responsável)', 'is_others' => true] + $out;
+    }
+
+    /**
+     * Totais dos cartões: soma das linhas visíveis + linha "Outros" (quando houver).
+     * É o mesmo número das outras telas para o mesmo período.
+     */
+    public static function totals(array $visibleRows, ?array $othersRow = null): array
+    {
+        $t = array_fill_keys(self::SUM_KEYS, 0);
+        $rows = $othersRow ? array_merge($visibleRows, [$othersRow]) : $visibleRows;
+        foreach ($rows as $r) {
+            foreach (self::SUM_KEYS as $k) $t[$k] += (int) ($r[$k] ?? 0);
+        }
+        return $t;
+    }
+
+    /**
+     * Endereço do Dashboard CRM com o mesmo período, para conferir os números.
+     */
+    public static function crmDashboardQuery(string $start, string $end): string
+    {
+        return 'crm/dashboard?' . http_build_query(['period' => 'custom', 'start' => $start, 'end' => $end]) . '#email-report';
+    }
+
     public static function isCommercialRole($role): bool
     {
         return in_array((string) $role, self::COMMERCIAL_ROLES, true);

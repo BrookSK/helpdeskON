@@ -173,8 +173,11 @@ final class EmailStatsByOwnerTest extends TestCase
         $this->assertSame([$this->bruno], array_keys($soBruno));
     }
 
-    public function testHistoricoAntigoSemRegistroRastreadoEntraParaQuemEnviou(): void
+    public function testHistoricoAntigoSemRegistroRastreadoFicaAParteParaQuemEnviou(): void
     {
+        // Expectativa mudou: antes somava em 'sent'; agora fica em 'untracked',
+        // igual ao Dashboard CRM ("Enviados" + "N sem rastreio"), para os
+        // números das duas telas baterem.
         $lead = $this->lead($this->evelyn);
         $this->db->insert('email_prospections', [
             'user_id' => $this->bruno, 'email_account_id' => $this->accountId, 'contact_id' => $lead,
@@ -183,7 +186,59 @@ final class EmailStatsByOwnerTest extends TestCase
         ]);
 
         $stats = $this->model->getStatsByOwner(self::DAY, self::DAY);
-        $this->assertSame(1, $stats[$this->bruno]['sent']);
+        $this->assertSame(1, $stats[$this->bruno]['untracked']);
+        $this->assertSame(0, $stats[$this->bruno]['sent']);
+    }
+
+    public function testSeparaSequenciaEManualEContaRespondidos(): void
+    {
+        $lead = $this->lead($this->evelyn);
+        $part = $this->participant($lead, null);
+        $this->mail($lead, $part, ['replied_at' => self::DAY . ' 12:00:00']);
+        $this->mail($lead, $part);
+        $this->mail($lead, null, ['sent_by' => $this->evelyn]);
+
+        $s = $this->model->getStatsByOwner(self::DAY, self::DAY)[$this->evelyn];
+        $this->assertSame([3, 2, 1, 1], [$s['sent'], $s['sent_sequence'], $s['sent_manual'], $s['replied']]);
+    }
+
+    public function testEmailSemNinguemParaOCreditoFicaEmSemResponsavel(): void
+    {
+        // Conta sem dono, lead sem dono, sem quem inscreveu: antes sumia do total.
+        $orphanAccount = (int) $this->db->insert('email_accounts', [
+            'email' => "orf_{$this->u}@example.test", 'smtp_host' => 'smtp.example.test',
+            'smtp_username' => 'x', 'smtp_password' => 'x', 'is_active' => 0,
+        ]);
+        try {
+            $lead = $this->lead(null);
+            $this->mail($lead, $this->participant($lead, null), ['email_account_id' => $orphanAccount]);
+
+            $stats = $this->model->getStatsByOwner(self::DAY, self::DAY);
+            $this->assertSame(1, $stats[0]['sent'] ?? null, 'fica no user_id 0 (linha "Outros")');
+
+            $soEvelyn = $this->model->getStatsByOwner(self::DAY, self::DAY, $this->evelyn);
+            $this->assertArrayNotHasKey(0, $soEvelyn, 'com filtro de pessoa não aparece');
+        } finally {
+            foreach ($this->contacts as $c) {
+                try { $this->db->query("DELETE FROM email_messages WHERE contact_id = ?", [$c]); } catch (\Throwable $e) {}
+            }
+            $this->db->delete('email_accounts', 'id = ?', [$orphanAccount]);
+        }
+    }
+
+    public function testMesmoTotalDoRelatorioDoDashboardCrm(): void
+    {
+        $a = $this->lead($this->evelyn);
+        $this->mail($a, $this->participant($a, null));
+        $b = $this->lead($this->bruno);
+        $this->mail($b, null, ['sent_by' => $this->bruno]);
+        $c = $this->lead(null);
+        $this->mail($c, $this->participant($c, $this->carlos));
+
+        $byOwner = $this->model->getStatsByOwner(self::DAY, self::DAY);
+        $crm = (new \EmailReport())->build(self::DAY, self::DAY);
+        $this->assertSame($crm['totals']['sent'], array_sum(array_column($byOwner, 'sent')));
+        $this->assertSame($crm['totals']['untracked'], array_sum(array_column($byOwner, 'untracked')));
     }
 
     public function testEspelhoDeEnvioRastreadoNaoContaDuasVezes(): void

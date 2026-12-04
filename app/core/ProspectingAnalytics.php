@@ -218,19 +218,20 @@ class ProspectingAnalytics
      */
     public function messageVolume($days = 90)
     {
-        $since = date('Y-m-d 00:00:00', strtotime("-{$days} days"));
+        $since = self::since($days);
         $out = [
             'email_sent' => 0, 'email_replied' => 0, 'email_reply_rate' => 0,
             'wa_sent' => 0, 'wa_received' => 0, 'wa_reply_rate' => 0,
         ];
         try {
-            // E-mails de sequência enviados e quantos foram respondidos.
+            // E-mails de sequência que SAÍRAM (status 'sent', pela data de envio) e
+            // quantos foram respondidos. Mesma regra do Dashboard CRM e do Dashboard
+            // de Performance Comercial. Antes contava também falhas e e-mails na fila.
             $e = $this->db->fetch(
-                "SELECT
-                    SUM(CASE WHEN direction='outbound' THEN 1 ELSE 0 END) AS sent,
-                    SUM(CASE WHEN direction='outbound' AND replied_at IS NOT NULL THEN 1 ELSE 0 END) AS replied
+                "SELECT COUNT(*) AS sent,
+                        SUM(CASE WHEN replied_at IS NOT NULL THEN 1 ELSE 0 END) AS replied
                  FROM email_messages
-                 WHERE origin='sequence' AND COALESCE(sent_at, created_at) >= ?",
+                 WHERE origin='sequence' AND direction='outbound' AND status='sent' AND sent_at >= ?",
                 [$since]
             );
             if ($e) {
@@ -263,13 +264,23 @@ class ProspectingAnalytics
     }
 
     /**
+     * Início da janela "últimos N dias" (N dias corridos contando hoje), igual ao
+     * Dashboard CRM e ao Dashboard Comercial: 30 dias = de hoje-29 até hoje.
+     */
+    public static function since($days, ?int $now = null): string
+    {
+        $days = max(1, (int) $days);
+        return date('Y-m-d 00:00:00', strtotime('-' . ($days - 1) . ' days', $now ?? time()));
+    }
+
+    /**
      * Funil consolidado no período: quantos leads em cada estágio + taxas.
      */
     public function funnel($days = 90)
     {
         if (!$this->ready()) return null;
         try {
-            $since = date('Y-m-d 00:00:00', strtotime("-{$days} days"));
+            $since = self::since($days);
             $r = $this->db->fetch(
                 "SELECT
                     COUNT(*) AS total,
@@ -310,7 +321,7 @@ class ProspectingAnalytics
     {
         if (!$this->ready()) return [];
         try {
-            $since = date('Y-m-d 00:00:00', strtotime("-{$days} days"));
+            $since = self::since($days);
             // Métricas de desfecho por (sequência, variante).
             $rows = $this->db->fetchAll(
                 "SELECT o.sequence_id, o.ab_variant,
@@ -365,7 +376,7 @@ class ProspectingAnalytics
     {
         if (!$this->ready()) return [];
         try {
-            $since = date('Y-m-d 00:00:00', strtotime("-{$days} days"));
+            $since = self::since($days);
             // Chave do template: assunto no e-mail; primeiros 80 chars do corpo no WhatsApp.
             $tplKey = "CASE WHEN l.channel='email' THEN COALESCE(NULLIF(l.subject,''), LEFT(l.body,80))
                             ELSE LEFT(l.body,80) END";

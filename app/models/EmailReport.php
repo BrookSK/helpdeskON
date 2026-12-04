@@ -40,8 +40,11 @@ class EmailReport
             'campaign_leads' => $campaignLeads,
             'leads_new' => $this->perDay("SELECT DATE(created_at) d, COUNT(DISTINCT contact_id) n FROM lead_timeline
                                           WHERE event_type = 'created' AND created_at BETWEEN ? AND ? GROUP BY d", $from, $to),
-            'seq_started' => $this->perDay("SELECT DATE(created_at) d, COUNT(DISTINCT contact_id) n FROM lead_timeline
-                                            WHERE event_type = 'sequence_start' AND created_at BETWEEN ? AND ? GROUP BY d", $from, $to),
+            // Inscrições em sequência: mesma fonte da tela Sequências ("N leads")
+            // e do Dashboard de Performance Comercial. Antes vinha do lead_timeline
+            // (log à parte), que podia divergir da lista real de inscritos.
+            'seq_started' => $this->perDay("SELECT DATE(created_at) d, COUNT(*) n FROM sequence_participants
+                                            WHERE created_at BETWEEN ? AND ? GROUP BY d", $from, $to),
             'failed' => $this->perDay("SELECT DATE(created_at) d, COUNT(*) n FROM email_messages
                                        WHERE direction = 'outbound' AND status = 'failed' AND created_at BETWEEN ? AND ? GROUP BY d", $from, $to),
             'untracked' => $this->untracked($from, $to),
