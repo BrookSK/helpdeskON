@@ -66,6 +66,13 @@ class WhatsappController extends Controller
         }
 
         $labels = $this->contactModel->getAllLabels();
+        // Sequências com WhatsApp (para filtrar a lista de conversas por sequência).
+        $chatSequences = [];
+        try {
+            $chatSequences = $db->fetchAll(
+                "SELECT id, name FROM email_sequences WHERE COALESCE(channel_type, 'email') IN ('whatsapp', 'mixed') ORDER BY is_active DESC, name ASC"
+            );
+        } catch (\Throwable $e) { $chatSequences = []; }
         $userModel = new User();
         // Todos os usuários ativos que têm acesso ao WhatsApp Chat
         $teamMembers = $db->fetchAll(
@@ -82,6 +89,8 @@ class WhatsappController extends Controller
             'instance' => $instance,
             'instances' => $allInstances,
             'labels' => $labels,
+            'chatSequences' => $chatSequences,
+            'initialSequence' => isset($_GET['sequence']) && ctype_digit((string) $_GET['sequence']) ? (int) $_GET['sequence'] : 0,
             'teamMembers' => $teamMembers,
             'activeContactId' => $contactId,
         ]);
@@ -180,6 +189,7 @@ class WhatsappController extends Controller
         }
 
         if (!empty($_GET['label_id'])) $filters['label_id'] = $_GET['label_id'];
+        if (!empty($_GET['sequence_id']) && ctype_digit((string)$_GET['sequence_id'])) $filters['sequence_id'] = (int)$_GET['sequence_id'];
         if (in_array($_GET['reply'] ?? '', ['replied', 'no_reply', 'awaiting_us'], true)) $filters['reply'] = $_GET['reply'];
         if (!empty($_GET['search'])) $filters['search'] = $_GET['search'];
         if (!empty($_GET['service_status'])) {

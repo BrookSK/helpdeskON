@@ -14,13 +14,25 @@ $sourceLabels = [
     'apollo' => 'Apollo.io', 'manual_email' => 'E-mail manual', 'form' => 'Formulário',
     'freelas99' => '99Freelas', 'manual' => 'Manual', 'import' => 'Importação',
 ];
+$seqStatusBadge = [
+    'active' => ['bg-primary', 'ativo'], 'finished' => ['bg-success', 'finalizado'], 'stopped' => ['bg-secondary', 'interrompido'],
+    'paused' => ['bg-warning text-dark', 'pausado'], 'failed' => ['bg-danger', 'falha'],
+];
+$ui = $ui ?? LeadListRules::parse([]);
+$pg = $pg ?? ['pages' => 1, 'page' => 1, 'from' => 0, 'to' => 0, 'limit' => LeadListRules::PAGE_SIZE];
+$total = $total ?? count($leads);
+$boards = $boards ?? [];
+$sequences = $sequences ?? [];
+$labels = $labels ?? [];
+$owners = $owners ?? [];
+$sel = fn($a, $b) => ((string) $a === (string) $b) ? 'selected' : '';
 ?>
 
 <div class="main-content">
     <div class="top-bar">
         <div>
             <h5 class="mb-0"><i class="bi bi-person-lines-fill"></i> <?= $isComercial ? 'Meus Leads' : 'Leads' ?></h5>
-            <small class="text-muted"><?= $isComercial ? 'Leads atribuídos a você' : 'Todos os leads do sistema' ?></small>
+            <small class="text-muted"><?= $isComercial ? 'Leads atribuídos a você ou inscritos por você em sequências' : 'Todos os leads do sistema' ?></small>
         </div>
         <div class="d-flex gap-2">
             <button class="btn btn-sm btn-outline-success" onclick="openImportSheet()" id="btn-import-sheet"><i class="bi bi-file-earmark-spreadsheet"></i> Importar planilha</button>
@@ -30,11 +42,9 @@ $sourceLabels = [
 
     <!-- Abas: Ativos / Arquivados -->
     <?php
-        $qs = $_GET;
-        unset($qs['archived']);
-        $baseQs = http_build_query($qs);
-        $activeUrl = baseUrl('crm/leads') . ($baseQs ? '?' . $baseQs : '');
-        $archivedUrl = baseUrl('crm/leads') . '?' . http_build_query(array_merge($qs, ['archived' => 1]));
+        $qs = LeadListRules::toQuery($ui);
+        $activeUrl = baseUrl('crm/leads') . ($qs ? '?' . http_build_query($qs) : '');
+        $archivedUrl = baseUrl('crm/leads') . '?' . http_build_query($qs + ['archived' => 1]);
     ?>
     <ul class="nav nav-pills mb-3" style="font-size:0.85rem;">
         <li class="nav-item">
@@ -52,17 +62,18 @@ $sourceLabels = [
     <!-- Filtros -->
     <div class="card mb-3">
         <div class="card-body py-2 px-3">
-            <form method="GET" action="<?= baseUrl('crm/leads') ?>" class="row g-2 align-items-end">
+            <form method="GET" action="<?= baseUrl('crm/leads') ?>" class="row g-2 align-items-end" id="leads-filter-form">
+                <?php if (!empty($showArchived)): ?><input type="hidden" name="archived" value="1"><?php endif; ?>
                 <div class="col-12 col-md">
                     <label class="form-label small fw-medium mb-1">Buscar</label>
-                    <input type="text" name="q" class="form-control form-control-sm" placeholder="Nome ou telefone..." value="<?= escape($filters['search'] ?? '') ?>">
+                    <input type="text" name="q" class="form-control form-control-sm" placeholder="Nome, telefone ou e-mail..." value="<?= escape($ui['search']) ?>">
                 </div>
                 <div class="col-6 col-md-auto">
                     <label class="form-label small fw-medium mb-1">Temperatura</label>
                     <select name="temperature" class="form-select form-select-sm">
                         <option value="">Todas</option>
                         <?php foreach ($tempMeta as $k => $t): ?>
-                        <option value="<?= $k ?>" <?= ($filters['temperature'] ?? '') === $k ? 'selected' : '' ?>><?= $t[0] ?></option>
+                        <option value="<?= $k ?>" <?= $sel($ui['temperature'], $k) ?>><?= $t[0] ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>
@@ -71,13 +82,88 @@ $sourceLabels = [
                     <select name="source" class="form-select form-select-sm">
                         <option value="">Todas</option>
                         <?php foreach ($sourceLabels as $k => $lbl): ?>
-                        <option value="<?= $k ?>" <?= ($filters['source'] ?? '') === $k ? 'selected' : '' ?>><?= $lbl ?></option>
+                        <option value="<?= $k ?>" <?= $sel($ui['source'], $k) ?>><?= $lbl ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>
-                <div class="col-auto">
+                <div class="w-100 d-none d-md-block"></div>
+                <div class="col-6 col-md-auto">
+                    <label class="form-label small fw-medium mb-1">Contato</label>
+                    <select name="channel" id="f-channel" class="form-select form-select-sm">
+                        <option value="">Todos</option>
+                        <?php foreach (LeadListRules::CHANNELS as $k => $lbl): ?>
+                        <option value="<?= $k ?>" <?= $sel($ui['channel'], $k) ?>><?= escape($lbl) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="col-6 col-md-auto">
+                    <label class="form-label small fw-medium mb-1">WhatsApp enviado</label>
+                    <select name="wa" id="f-wa" class="form-select form-select-sm">
+                        <option value="">Todos</option>
+                        <?php foreach (LeadListRules::WA_STATES as $k => $lbl): ?>
+                        <option value="<?= $k ?>" <?= $sel($ui['wa'], $k) ?>><?= escape($lbl) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="col-6 col-md-auto">
+                    <label class="form-label small fw-medium mb-1">Sequência</label>
+                    <select name="sequence" id="f-sequence" class="form-select form-select-sm" style="max-width:240px;">
+                        <option value="">Todas</option>
+                        <option value="any" <?= $sel($ui['sequence'], 'any') ?>>Em alguma sequência</option>
+                        <option value="none" <?= $sel($ui['sequence'], 'none') ?>>Fora de sequências</option>
+                        <?php foreach ($sequences as $s): ?>
+                        <option value="<?= (int) $s['id'] ?>" <?= $sel($ui['sequence'], $s['id']) ?>><?= escape($s['name']) ?><?= empty($s['is_active']) ? ' (inativa)' : '' ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="col-6 col-md-auto">
+                    <label class="form-label small fw-medium mb-1">Situação na sequência</label>
+                    <select name="seq_status" id="f-seq-status" class="form-select form-select-sm">
+                        <option value="">Qualquer</option>
+                        <?php foreach (LeadListRules::SEQ_STATUS as $k => $lbl): ?>
+                        <option value="<?= $k ?>" <?= $sel($ui['seq_status'], $k) ?>><?= escape($lbl) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="col-6 col-md-auto">
+                    <label class="form-label small fw-medium mb-1">Etapa do CRM</label>
+                    <select name="column" id="f-column" class="form-select form-select-sm" style="max-width:240px;">
+                        <option value="">Todas</option>
+                        <option value="none" <?= $sel($ui['column'], 'none') ?>>Sem card no CRM</option>
+                        <?php foreach ($boards as $b): ?>
+                        <optgroup label="<?= escape($b['name']) ?>">
+                            <?php foreach ($b['columns'] as $c): ?>
+                            <option value="<?= (int) $c['id'] ?>" <?= $sel($ui['column'], $c['id']) ?>><?= escape($c['name']) ?></option>
+                            <?php endforeach; ?>
+                        </optgroup>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="col-6 col-md-auto">
+                    <label class="form-label small fw-medium mb-1">Etiqueta</label>
+                    <select name="label" id="f-label" class="form-select form-select-sm" style="max-width:220px;">
+                        <option value="">Todas</option>
+                        <option value="none" <?= $sel($ui['label'], 'none') ?>>Sem etiqueta</option>
+                        <?php foreach ($labels as $l): ?>
+                        <option value="<?= (int) $l['id'] ?>" <?= $sel($ui['label'], $l['id']) ?>><?= escape($l['name']) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <?php if (!$isComercial): ?>
+                <div class="col-6 col-md-auto">
+                    <label class="form-label small fw-medium mb-1">Responsável</label>
+                    <select name="owner" id="f-owner" class="form-select form-select-sm" style="max-width:200px;">
+                        <option value="">Todos</option>
+                        <option value="none" <?= $sel($ui['owner'], 'none') ?>>Sem dono</option>
+                        <?php foreach ($owners as $o): ?>
+                        <option value="<?= (int) $o['id'] ?>" <?= $sel($ui['owner'], $o['id']) ?>><?= escape($o['name']) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <?php endif; ?>
+                <div class="col-12 col-md-auto">
                     <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-search"></i> Filtrar</button>
-                    <a href="<?= baseUrl('crm/leads') ?>" class="btn btn-sm btn-outline-secondary">Limpar</a>
+                    <a href="<?= baseUrl('crm/leads') . (!empty($showArchived) ? '?archived=1' : '') ?>" class="btn btn-sm btn-outline-secondary" id="btn-clear-filters">Limpar</a>
                 </div>
             </form>
         </div>
@@ -87,6 +173,60 @@ $sourceLabels = [
     <div class="small text-muted mb-2" id="temp-legend">
         <i class="bi bi-thermometer-half"></i> <?= escape(LeadTemperatureRules::legend()) ?>
         Abaixo da temperatura aparecem os pontos do lead (ou "à mão" quando foi ajustada no briefing).
+    </div>
+
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+        <div class="small" id="leads-count">
+            <?php if ($total > 0): ?>
+            <strong><?= (int) $total ?></strong> lead(s)<?= LeadListRules::hasAny($ui) ? ' com este filtro' : '' ?>
+            <?php if ($pg['pages'] > 1): ?> <span class="text-muted">— mostrando <?= (int) $pg['from'] ?> a <?= (int) $pg['to'] ?></span><?php endif; ?>
+            <?php else: ?><span class="text-muted">Nenhum lead.</span><?php endif; ?>
+        </div>
+    </div>
+
+    <!-- Barra da ação em massa (aparece ao marcar leads) -->
+    <div class="card mb-2 border-primary d-none" id="bulk-bar" style="position:sticky;top:0;z-index:20;">
+        <div class="card-body py-2 px-3">
+            <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+                <strong class="small" id="bulk-count">0 selecionado(s)</strong>
+                <button type="button" class="btn btn-sm btn-link p-0 d-none" id="bulk-all-filter"></button>
+                <button type="button" class="btn btn-sm btn-link p-0 text-danger ms-auto" id="bulk-clear">Limpar seleção</button>
+            </div>
+            <div class="row g-2 align-items-end">
+                <div class="col-12 col-md-6">
+                    <label class="form-label small mb-1">Mudar de etapa no CRM</label>
+                    <div class="input-group input-group-sm">
+                        <select id="bulk-stage" class="form-select form-select-sm">
+                            <option value="">Escolha a etapa...</option>
+                            <?php foreach ($boards as $b): ?>
+                            <optgroup label="<?= escape($b['name']) ?>">
+                                <?php foreach ($b['columns'] as $c): ?>
+                                <option value="<?= (int) $c['id'] ?>"><?= escape($c['name']) ?></option>
+                                <?php endforeach; ?>
+                            </optgroup>
+                            <?php endforeach; ?>
+                        </select>
+                        <button type="button" class="btn btn-primary" id="bulk-stage-go">Mover</button>
+                    </div>
+                </div>
+                <div class="col-12 col-md-6">
+                    <label class="form-label small mb-1">Etiqueta</label>
+                    <div class="input-group input-group-sm">
+                        <select id="bulk-label" class="form-select form-select-sm">
+                            <option value="">Escolha a etiqueta...</option>
+                            <?php foreach ($labels as $l): ?>
+                            <option value="<?= (int) $l['id'] ?>"><?= escape($l['name']) ?></option>
+                            <?php endforeach; ?>
+                            <option value="__new__">+ Nova etiqueta...</option>
+                        </select>
+                        <button type="button" class="btn btn-success" id="bulk-label-add">Adicionar</button>
+                        <button type="button" class="btn btn-outline-danger" id="bulk-label-remove">Remover</button>
+                    </div>
+                    <input type="text" id="bulk-label-new" class="form-control form-control-sm mt-1 d-none" maxlength="80" placeholder="Nome da nova etiqueta (ex.: prospecção whatsapp)">
+                </div>
+            </div>
+            <div class="small mt-2 d-none" id="bulk-msg"></div>
+        </div>
     </div>
 
     <!-- Lista -->
@@ -99,11 +239,14 @@ $sourceLabels = [
             </div>
             <?php else: ?>
             <div class="table-responsive">
-                <table class="table table-hover align-middle mb-0" style="font-size:0.85rem;">
+                <table class="table table-hover align-middle mb-0" style="font-size:0.85rem;" id="leads-table">
                     <thead class="table-light">
                         <tr>
+                            <th style="width:32px;"><input type="checkbox" class="form-check-input" id="sel-page" title="Marcar todos desta página" aria-label="Marcar todos desta página"></th>
                             <th>Lead</th>
-                            <th>Telefone</th>
+                            <th>Contato</th>
+                            <th>WhatsApp</th>
+                            <th>Sequência</th>
                             <th>Temperatura <i class="bi bi-info-circle text-muted" title="<?= escape(LeadTemperatureRules::legend()) ?>"></i></th>
                             <th>Fonte</th>
                             <th>Etapa CRM</th>
@@ -116,14 +259,42 @@ $sourceLabels = [
                             $name = $l['contact_name'] ?: ($l['push_name'] ?: 'Sem nome');
                             $tm = !empty($l['lead_temperature']) ? ($tempMeta[$l['lead_temperature']] ?? null) : null;
                         ?>
-                        <tr>
+                        <tr data-lead-id="<?= (int) $l['id'] ?>">
+                            <td><input type="checkbox" class="form-check-input lead-sel" value="<?= (int) $l['id'] ?>" aria-label="Marcar <?= escape($name) ?>"></td>
                             <td>
                                 <div class="fw-semibold"><?= escape($name) ?></div>
                                 <?php if (!empty($l['need'])): ?>
                                 <small class="text-muted text-truncate d-block" style="max-width:260px;"><?= escape($l['need']) ?></small>
                                 <?php endif; ?>
+                                <?php if (!empty($l['labels'])): ?>
+                                <div class="mt-1 lead-labels">
+                                    <?php foreach ($l['labels'] as $lb): ?>
+                                    <span class="badge border text-dark fw-normal me-1" style="background:<?= escape($lb['color'] ?: '#eee') ?>22;border-color:<?= escape($lb['color'] ?: '#ccc') ?> !important;font-size:0.65rem;"><?= escape($lb['name']) ?></span>
+                                    <?php endforeach; ?>
+                                </div>
+                                <?php endif; ?>
                             </td>
-                            <td><?= $l['phone'] ? escape($l['phone']) : '<span class="text-muted">—</span>' ?></td>
+                            <td class="text-nowrap">
+                                <div class="lead-phone"><?= $l['phone'] ? escape($l['phone']) : '<span class="text-muted">sem telefone</span>' ?></div>
+                                <?php if (!empty($l['lead_email'])): ?>
+                                <small class="text-muted d-block text-truncate lead-email" style="max-width:190px;" title="<?= escape($l['lead_email']) ?>"><i class="bi bi-envelope"></i> <?= escape($l['lead_email']) ?></small>
+                                <?php endif; ?>
+                            </td>
+                            <td class="lead-wa">
+                                <?php if (!empty($l['wa_replied'])): ?>
+                                <span class="badge bg-success">respondeu</span>
+                                <?php elseif (!empty($l['wa_sent'])): ?>
+                                <span class="badge bg-info text-dark">enviado</span>
+                                <?php elseif (!empty($l['phone'])): ?>
+                                <span class="badge bg-light text-muted border">não enviado</span>
+                                <?php else: ?><span class="text-muted">—</span><?php endif; ?>
+                            </td>
+                            <td class="lead-seq">
+                                <?php if (empty($l['sequences'])): ?><span class="text-muted">—</span>
+                                <?php else: foreach ($l['sequences'] as $sq): $b = $seqStatusBadge[$sq['status']] ?? ['bg-secondary', $sq['status']]; ?>
+                                <div class="small text-truncate" style="max-width:200px;" title="<?= escape($sq['name']) ?>"><?= escape($sq['name']) ?> <span class="badge <?= $b[0] ?>" style="font-size:0.6rem;"><?= escape($b[1]) ?></span></div>
+                                <?php endforeach; endif; ?>
+                            </td>
                             <td>
                                 <?php if ($tm): ?>
                                 <span class="badge rounded-pill lead-temp" style="background:<?= $tm[1] ?>1a;color:<?= $tm[1] ?>;" title="<?= escape(LeadTemperatureRules::explain($l['lead_temperature'], $l['engagement_score'] !== null ? (int) $l['engagement_score'] : null)) ?>">
@@ -133,7 +304,7 @@ $sourceLabels = [
                                 <?php else: ?><span class="text-muted">—</span><?php endif; ?>
                             </td>
                             <td><?= !empty($l['lead_source']) ? escape($sourceLabels[$l['lead_source']] ?? $l['lead_source']) : '<span class="text-muted">—</span>' ?></td>
-                            <td>
+                            <td class="lead-stage">
                                 <?php if (!empty($l['crm_column_name'])): ?>
                                 <span class="badge bg-light text-dark border"><?= escape($l['crm_column_name']) ?></span>
                                 <?php else: ?><span class="text-muted">—</span><?php endif; ?>
@@ -181,6 +352,26 @@ $sourceLabels = [
             <?php endif; ?>
         </div>
     </div>
+    <?php if ($pg['pages'] > 1):
+        $pageUrl = function ($p) use ($ui, $showArchived) {
+            $q = LeadListRules::toQuery($ui) + (!empty($showArchived) ? ['archived' => 1] : []);
+            if ($p > 1) $q['page'] = $p;
+            return baseUrl('crm/leads') . ($q ? '?' . http_build_query($q) : '');
+        };
+        $from = max(1, $pg['page'] - 2); $to = min($pg['pages'], $pg['page'] + 2);
+    ?>
+    <nav class="mt-3" aria-label="Páginas de leads" id="leads-pager">
+        <ul class="pagination pagination-sm justify-content-center flex-wrap mb-0">
+            <li class="page-item <?= $pg['page'] <= 1 ? 'disabled' : '' ?>"><a class="page-link" href="<?= $pageUrl($pg['page'] - 1) ?>">Anterior</a></li>
+            <?php if ($from > 1): ?><li class="page-item"><a class="page-link" href="<?= $pageUrl(1) ?>">1</a></li><?php if ($from > 2): ?><li class="page-item disabled"><span class="page-link">…</span></li><?php endif; endif; ?>
+            <?php for ($p = $from; $p <= $to; $p++): ?>
+            <li class="page-item <?= $p === $pg['page'] ? 'active' : '' ?>"><a class="page-link" href="<?= $pageUrl($p) ?>"><?= $p ?></a></li>
+            <?php endfor; ?>
+            <?php if ($to < $pg['pages']): if ($to < $pg['pages'] - 1): ?><li class="page-item disabled"><span class="page-link">…</span></li><?php endif; ?><li class="page-item"><a class="page-link" href="<?= $pageUrl($pg['pages']) ?>"><?= (int) $pg['pages'] ?></a></li><?php endif; ?>
+            <li class="page-item <?= $pg['page'] >= $pg['pages'] ? 'disabled' : '' ?>"><a class="page-link" href="<?= $pageUrl($pg['page'] + 1) ?>">Próxima</a></li>
+        </ul>
+    </nav>
+    <?php endif; ?>
 </div>
 
 <?php require APP_PATH . '/views/crm/_lead_modal.php'; ?>
@@ -188,6 +379,127 @@ $sourceLabels = [
 
 <script>
 const BASE = '<?= baseUrl('') ?>';
+
+// ===== Seleção e ações em massa =====
+const LEADS_TOTAL = <?= (int) $total ?>;
+const LEADS_ARCHIVED = <?= !empty($showArchived) ? 'true' : 'false' ?>;
+const LEADS_FILTER = <?= json_encode(LeadListRules::toQuery($ui), JSON_UNESCAPED_UNICODE) ?>;
+const BULK_MAX = <?= (int) LeadListRules::BULK_MAX ?>;
+const CSRF_TOKEN = '<?= csrf_token() ?>';
+let bulkAllFiltered = false;   // true = a ação vale para TODOS os leads do filtro (não só os marcados)
+
+const bulkBar = document.getElementById('bulk-bar');
+const selPage = document.getElementById('sel-page');
+const rowBoxes = () => Array.from(document.querySelectorAll('.lead-sel'));
+const checkedIds = () => rowBoxes().filter(b => b.checked).map(b => b.value);
+
+function bulkMsg(text, ok) {
+    const el = document.getElementById('bulk-msg');
+    el.textContent = text || '';
+    el.className = 'small mt-2 ' + (text ? (ok ? 'text-success' : 'text-danger') : 'd-none');
+}
+
+function refreshBulk() {
+    const n = checkedIds().length;
+    const boxes = rowBoxes();
+    if (selPage) {
+        selPage.checked = boxes.length > 0 && n === boxes.length;
+        selPage.indeterminate = n > 0 && n < boxes.length;
+    }
+    if (n === 0) bulkAllFiltered = false;
+    bulkBar.classList.toggle('d-none', n === 0);
+    const all = document.getElementById('bulk-all-filter');
+    const count = bulkAllFiltered ? Math.min(LEADS_TOTAL, BULK_MAX) : n;
+    document.getElementById('bulk-count').textContent = count + ' selecionado(s)' + (bulkAllFiltered ? ' (todos do filtro)' : '');
+    // Oferece "todos do filtro" quando há mais leads do que os desta página.
+    if (n > 0 && LEADS_TOTAL > boxes.length) {
+        all.classList.remove('d-none');
+        all.textContent = bulkAllFiltered ? 'Voltar a só os marcados' : 'Selecionar todos os ' + LEADS_TOTAL + ' do filtro';
+    } else {
+        all.classList.add('d-none');
+    }
+}
+
+document.addEventListener('change', (e) => {
+    if (e.target.classList && e.target.classList.contains('lead-sel')) { bulkAllFiltered = false; refreshBulk(); }
+});
+if (selPage) selPage.addEventListener('change', () => {
+    rowBoxes().forEach(b => { b.checked = selPage.checked; });
+    bulkAllFiltered = false;
+    refreshBulk();
+});
+document.getElementById('bulk-all-filter').addEventListener('click', () => { bulkAllFiltered = !bulkAllFiltered; refreshBulk(); });
+document.getElementById('bulk-clear').addEventListener('click', () => {
+    rowBoxes().forEach(b => { b.checked = false; });
+    bulkAllFiltered = false;
+    bulkMsg('', true);
+    refreshBulk();
+});
+document.getElementById('bulk-label').addEventListener('change', (e) => {
+    document.getElementById('bulk-label-new').classList.toggle('d-none', e.target.value !== '__new__');
+});
+
+function runBulk(action, extra, confirmText, btn) {
+    const ids = checkedIds();
+    if (!ids.length) return;
+    const count = bulkAllFiltered ? Math.min(LEADS_TOTAL, BULK_MAX) : ids.length;
+    if (!confirm(confirmText.replace('{n}', count))) return;
+
+    const fd = new FormData();
+    fd.append('action', action);
+    fd.append('csrf_token', CSRF_TOKEN);
+    if (LEADS_ARCHIVED) fd.append('archived', '1');
+    if (bulkAllFiltered) {
+        fd.append('all_filtered', '1');
+        Object.keys(LEADS_FILTER).forEach(k => fd.append(k, LEADS_FILTER[k]));
+    } else {
+        ids.forEach(id => fd.append('ids[]', id));
+    }
+    Object.keys(extra).forEach(k => fd.append(k, extra[k]));
+
+    btn.disabled = true;
+    bulkMsg('Aplicando...', true);
+    fetch(BASE + 'crm/bulkLeads', { method: 'POST', body: fd, headers: { 'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-Token': CSRF_TOKEN } })
+        .then(r => r.json().then(d => ({ ok: r.ok, d })))
+        .then(({ ok, d }) => {
+            btn.disabled = false;
+            if (!ok || d.error) { bulkMsg(d.error || 'Não foi possível aplicar.', false); return; }
+            bulkMsg(d.message || 'Pronto.', true);
+            setTimeout(() => window.location.reload(), 2000);
+        })
+        .catch(() => { btn.disabled = false; bulkMsg('Erro de conexão. Tente de novo.', false); });
+}
+
+document.getElementById('bulk-stage-go').addEventListener('click', function () {
+    const col = document.getElementById('bulk-stage');
+    if (!col.value) { bulkMsg('Escolha a etapa do CRM.', false); return; }
+    const name = col.options[col.selectedIndex].text;
+    runBulk('move_stage', { column_id: col.value }, 'Mover {n} lead(s) para a etapa "' + name + '"?', this);
+});
+
+function labelPayload() {
+    const sel = document.getElementById('bulk-label');
+    if (!sel.value) { bulkMsg('Escolha a etiqueta.', false); return null; }
+    if (sel.value === '__new__') {
+        const name = document.getElementById('bulk-label-new').value.trim();
+        if (!name) { bulkMsg('Digite o nome da nova etiqueta.', false); return null; }
+        return { extra: { label_name: name }, name };
+    }
+    return { extra: { label_id: sel.value }, name: sel.options[sel.selectedIndex].text };
+}
+document.getElementById('bulk-label-add').addEventListener('click', function () {
+    const p = labelPayload();
+    if (p) runBulk('add_label', p.extra, 'Adicionar a etiqueta "' + p.name + '" a {n} lead(s)?', this);
+});
+document.getElementById('bulk-label-remove').addEventListener('click', function () {
+    const p = labelPayload();
+    if (!p) return;
+    if (p.extra.label_name) { bulkMsg('Escolha uma etiqueta que já existe para remover.', false); return; }
+    runBulk('remove_label', p.extra, 'Remover a etiqueta "' + p.name + '" de {n} lead(s)?', this);
+});
+refreshBulk();
+
+
 
 // Abre a tela de Prospecção por E-mail com os dados do lead já preenchidos.
 function openEmailLead(data) {

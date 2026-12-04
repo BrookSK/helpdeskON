@@ -13,6 +13,8 @@
  *   sequences/scanBounces        -> POST (procura e-mails devolvidos e tira os leads das sequências)
  *   sequences/detail/{id}        -> JSON (participantes/stats)
  *   sequences/progress/{id}      -> JSON (acompanhamento legível do estado de cada lead)
+ *   sequences/summary/{id}       -> JSON (resumo do WhatsApp: grupos, falhas e como resolver)
+ *   sequences/requeue/{id}       -> POST (refaz o WhatsApp de quem ganhou telefone ou falhou por motivo já resolvido)
  *   sequences/addLeads           -> POST (inscreve leads por contact_ids[])
  *   sequences/removeLead         -> POST (participant_id)
  *   sequences/leadsForSelect      -> JSON (leads com e-mail, para o seletor)
@@ -48,10 +50,93 @@ class SequencesController extends Controller
             $campaigns = [];
         }
 
+        // Andamento real de cada sequência (WhatsApp enviados, esperando a vez, falhas...).
+        $sequences = $this->model->all();
+        $seqStats = [];
+        foreach ($sequences as $s) {
+            try {
+                $st = SequenceStats::forSequence((int) $s['id']);
+                $seqStats[(int) $s['id']] = $st + ['headline' => SequenceStats::headline($st), 'window' => SequenceStats::windowLabel($st['config'])];
+            } catch (\Throwable $e) {
+                Logger::error('SequencesController::index stats', ['sequence' => $s['id'], 'error' => $e->getMessage()]);
+            }
+        }
+
         $this->view('sequences/index', [
             'user' => $user,
-            'sequences' => $this->model->all(),
+            'sequences' => $sequences,
+            'seqStats' => $seqStats,
             'campaigns' => $campaigns,
+        ]);
+    }
+
+    /**
+     * Resumo do andamento da sequência (números, motivos e dicas), em JSON.
+     * GET sequences/summary/{id}
+     */
+    public function summary($id = null)
+    {
+        $this->requireRole($this->roles);
+        if (!$id) $this->json(['error' => 'ID obrigatório'], 400);
+        if (!$this->model->findById($id)) $this->json(['error' => 'Sequência não encontrada'], 404);
+        $this->json($this->summaryPayload((int) $id));
+    }
+
+    /** Números + frase + dicas + janela de envio, no formato que as telas usam. */
+    private function summaryPayload(int $id): array
+    {
+        $st = SequenceStats::forSequence($id);
+        // Grupos (sem sobreposição) com nome e explicação, na ordem de exibição.
+        $groups = [];
+        foreach (SequenceBuckets::ORDER as $key) {
+            $groups[] = [
+                'key' => $key,
+                'label' => SequenceBuckets::LABELS[$key],
+                'help' => SequenceBuckets::HELP[$key],
+                'count' => (int) ($st['buckets'][$key] ?? 0),
+                'leads' => $st['bucket_leads'][$key] ?? [],
+            ];
+        }
+        return [
+            'stats' => $st,
+            'groups' => $groups,
+            'headline' => SequenceStats::headline($st),
+            'hints' => SequenceStats::hints($st),
+            'window' => SequenceStats::windowLabel($st['config']),
+        ];
+    }
+
+    /**
+     * REFAZER o WhatsApp de leads que continuam na sequência e não receberam a mensagem:
+     *  - scope=phone_late: o WhatsApp foi pulado por falta de telefone e o telefone chegou depois;
+     *  - scope=problem: o envio falhou por configuração/instabilidade que já foi resolvida.
+     * Eles voltam para a fila e saem no ritmo normal (janela, intervalo e limite diário).
+     * POST sequences/requeue/{id}  scope=phone_late|problem
+     */
+    public function requeue($id = null)
+    {
+        $this->requireRole($this->roles);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$id) $this->json(['error' => 'Requisição inválida'], 400);
+        $seq = $this->model->findById($id);
+        if (!$seq) $this->json(['error' => 'Sequência não encontrada'], 404);
+        if (empty($seq['is_active'])) $this->json(['error' => 'A sequência está inativa. Ative-a antes de refazer os envios.'], 422);
+
+        $scope = (string) ($_POST['scope'] ?? '');
+        if (!in_array($scope, ['phone_late', 'problem'], true)) $this->json(['error' => 'Escolha o que refazer.'], 422);
+
+        $ids = SequenceStats::requeueCandidates((int) $id, $scope);
+        if (!$ids) $this->json(['error' => 'Nenhum lead para refazer agora.'], 422);
+
+        $r = (new SequenceEngine())->requeueWhatsapp(
+            $ids,
+            $scope === 'phone_late' ? 'phone' : 'retry',
+            $scope === 'phone_late' ? 'WhatsApp refeito manualmente: o telefone chegou depois.' : 'WhatsApp refeito manualmente depois de resolver o problema.'
+        );
+        $this->json([
+            'success' => true,
+            'requeued' => $r['requeued'],
+            'skipped' => $r['skipped'],
+            'message' => $r['requeued'] . ' lead(s) voltaram para a fila. Eles recebem no ritmo normal da sequência (intervalo entre envios, dias e horários permitidos).',
         ]);
     }
 
@@ -405,6 +490,7 @@ class SequencesController extends Controller
             'sequence' => $data['sequence'],
             'participants' => $data['participants'],
             'stats' => $stats,
+            'summary' => $this->summaryPayload((int) $id),
             'server_now' => date('Y-m-d H:i:s'),
         ]);
     }
@@ -441,6 +527,7 @@ class SequencesController extends Controller
             'sequence' => $data['sequence'],
             'participants' => $data['participants'],
             'stats' => $stats,
+            'summary' => $this->summaryPayload((int) $id),
             'engine' => $engineStats,
             'server_now' => date('Y-m-d H:i:s'),
         ]);

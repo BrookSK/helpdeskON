@@ -24,8 +24,8 @@
         Cada teste tem o <strong>número de destino</strong>, o <strong>intervalo</strong> (em minutos) e as <strong>conexões</strong>.
         Com <strong>Alternar</strong>, cada envio sai por uma conexão diferente, em rodízio. Com <strong>Todas</strong>,
         cada conexão envia uma mensagem a cada intervalo. O envio é feito pelo cron do servidor
-        (<code>/cron/runSendTests</code>, e também de carona no <code>/cron/runSequences</code>), então o horário real
-        pode atrasar até o intervalo do cron. Todo envio (e falha, com o motivo) fica no <strong>Histórico</strong>.
+        (<code>/cron/runSendTests</code>; também roda de carona no <code>/cron/runProspecting</code> e no
+        <code>/cron/runSequences</code>), então o horário real pode atrasar até o intervalo do cron. Todo envio (e falha, com o motivo) fica no <strong>Histórico</strong>.
         Os testes nascem <span class="badge bg-secondary">desligados</span>.
         </div>
     </details>

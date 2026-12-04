@@ -644,6 +644,13 @@ class CronController extends Controller
             Logger::error('runProspecting: falha ao processar sequências', ['error' => $e->getMessage()]);
         }
 
+        // 2b) Testes de envio do WhatsApp (WhatsApp > Teste de envio). Pendurado aqui
+        //     (cron já agendado a cada minuto); cada disparo é reservado antes de
+        //     enviar, então rodar também em /cron/runSendTests não duplica.
+        try { (new WhatsappSendTestRunner())->runDue(); } catch (\Throwable $e) {
+            Logger::error('runProspecting: testes de envio do WhatsApp', ['error' => $e->getMessage()]);
+        }
+
         // 3) Lembretes de reunião (X horas antes), conforme config de agendamento.
         try { $this->sendBookingReminders(); } catch (\Throwable $e) {
             Logger::error('runProspecting: falha nos lembretes de reunião', ['error' => $e->getMessage()]);

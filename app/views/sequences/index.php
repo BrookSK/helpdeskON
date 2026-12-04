@@ -87,11 +87,30 @@
                     <?php if ($s['description']): ?>
                     <p class="text-muted small mb-2"><?= escape($s['description']) ?></p>
                     <?php endif; ?>
-                    <div class="d-flex gap-3 small text-muted mb-3">
+                    <div class="d-flex gap-3 small text-muted mb-2">
                         <span><i class="bi bi-people"></i> <?= (int)$s['total_participants'] ?> leads</span>
                         <span><i class="bi bi-play-circle"></i> <?= (int)$s['active_participants'] ?> ativos</span>
                     </div>
+                    <?php $st = $seqStats[(int)$s['id']] ?? null; if ($st): ?>
+                    <div class="small mb-3 seq-card-stats" data-seq-id="<?= (int)$s['id'] ?>">
+                        <div class="seq-headline"><i class="bi bi-whatsapp text-success"></i> <?= escape($st['headline']) ?></div>
+                        <div class="text-muted seq-chat-line"><?= (int)$st['in_chat'] ?> de <?= (int)$st['total'] ?> já aparecem como conversa no WhatsApp<?= $st['replied'] ? ' · ' . (int)$st['replied'] . ' responderam' : '' ?></div>
+                        <div class="text-muted seq-window-line">Envia: <?= escape($st['window']) ?><?= ($st['config']['gap_max'] ?? 0) > 0 ? ' · ' . (int)$st['config']['gap_min'] . ' a ' . (int)$st['config']['gap_max'] . ' min entre envios' : '' ?><?= !empty($st['config']['daily_limit']) ? ' · máx. ' . (int)$st['config']['daily_limit'] . '/dia' : '' ?></div>
+                        <?php if (!empty($st['last_sent_at'])): ?><div class="text-muted">Último WhatsApp: <?= escape(date('d/m H:i', strtotime($st['last_sent_at']))) ?></div><?php endif; ?>
+                        <details class="mt-1 seq-legend">
+                            <summary class="text-primary" style="cursor:pointer;">O que significam esses números?</summary>
+                            <ul class="mb-0 ps-3 mt-1">
+                                <?php foreach (SequenceBuckets::ORDER as $bk): if (($st['buckets'][$bk] ?? 0) === 0) continue; ?>
+                                <li><strong><?= (int) $st['buckets'][$bk] ?> <?= escape(mb_strtolower(SequenceBuckets::LABELS[$bk])) ?></strong>: <?= escape(SequenceBuckets::HELP[$bk]) ?></li>
+                                <?php endforeach; ?>
+                            </ul>
+                            <div class="mt-1">Clique em "Acompanhar estado" para ver o motivo de cada caso e como resolver.</div>
+                        </details>
+                    </div>
+                    <?php endif; ?>
                     <div class="d-flex gap-2 flex-wrap">
+                        <a href="<?= baseUrl('crm/leads?sequence=' . (int)$s['id']) ?>" class="btn btn-sm btn-outline-secondary seq-leads-link" title="Ver estes leads em Meus Leads (com filtros e ações em massa)"><i class="bi bi-person-lines-fill"></i> Ver leads</a>
+                        <a href="<?= baseUrl('whatsapp/chat?sequence=' . (int)$s['id']) ?>" class="btn btn-sm btn-outline-secondary seq-chat-link" title="Ver no chat do WhatsApp os leads desta sequência"><i class="bi bi-whatsapp"></i> No WhatsApp</a>
                         <button class="btn btn-sm btn-outline-success" onclick="openProgress(<?= (int)$s['id'] ?>, <?= htmlspecialchars(json_encode($s['name']), ENT_QUOTES) ?>)" title="Acompanhar o estado de cada lead nesta sequência"><i class="bi bi-activity"></i> Acompanhar estado</button>
                         <a href="<?= baseUrl('sequences/edit/' . $s['id']) ?>" class="btn btn-sm btn-outline-primary"><i class="bi bi-pencil"></i> Editar</a>
                         <button class="btn btn-sm btn-outline-secondary seq-dup-btn" onclick="dupSeq(<?= (int)$s['id'] ?>, this)" title="Criar uma cópia com o mesmo fluxo e as mesmas configurações (sem os leads)"><i class="bi bi-files"></i> Duplicar</button>
@@ -169,6 +188,7 @@
                 </div>
             </div>
             <div class="modal-body">
+                <div id="prog-health" class="mb-2" style="display:none;"></div>
                 <div id="prog-banner" style="display:none;"></div>
                 <div id="prog-summary" class="d-flex gap-2 flex-wrap mb-2 small"></div>
                 <!-- VISÃO ESTADO (tabela) -->
@@ -418,11 +438,118 @@ function fetchProgress(advance) {
 // esperar o próximo tique automático).
 function refreshProgress() { fetchProgress(true); }
 
+// Resumo "está rodando?": cada lead em UM grupo (a soma fecha o total), com explicação,
+// motivo de cada problema e como resolver, em português simples.
+function renderHealth(sum) {
+    const box = document.getElementById('prog-health');
+    if (!box) return;
+    if (!sum || !sum.stats) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    const s = sum.stats, c = s.config || {};
+    const tone = { sent: 'success', queued: 'primary', retrying: 'warning', phone_waiting: 'info', phone_late: 'warning', no_phone: 'secondary', problem: 'danger', stopped: 'secondary' };
+    let h = '<div class="fw-semibold mb-1" id="prog-health-title">Situação dos ' + s.total + ' leads desta sequência <span class="text-muted fw-normal small">(cada lead está em um só grupo)</span></div>';
+
+    h += '<div class="list-group mb-2" id="prog-health-groups">';
+    (sum.groups || []).forEach(g => {
+        if (!g.count) return;
+        const names = (g.leads || []).map(l => escapeHtml(l.name)).join(', ');
+        const more = g.count > (g.leads || []).length ? ' e mais ' + (g.count - g.leads.length) : '';
+        h += '<div class="list-group-item py-2" data-group="' + g.key + '">'
+            + '<div class="d-flex align-items-start gap-2">'
+            + '<span class="badge bg-' + (tone[g.key] || 'secondary') + ' fs-6" style="min-width:2.5rem;">' + g.count + '</span>'
+            + '<div class="flex-grow-1"><div class="fw-semibold">' + escapeHtml(g.label) + '</div>'
+            + '<div class="small text-muted">' + escapeHtml(g.help) + '</div>'
+            + (names && g.key !== 'sent' ? '<div class="small mt-1"><span class="text-muted">Exemplos:</span> ' + names + more + '</div>' : '')
+            + ({ problem: 'failed', no_phone: 'skipped', phone_late: 'skipped' }[g.key]
+                ? '<div class="small mt-1"><a target="_blank" href="' + BASE + 'crm/leads?sequence=' + s.sequence_id + '&wa=' + { problem: 'failed', no_phone: 'skipped', phone_late: 'skipped' }[g.key] + '">Ver estes leads em Meus Leads</a> (dá para marcar vários e mudar de etapa ou etiquetar)</div>' : '')
+            + '</div></div></div>';
+    });
+    h += '</div>';
+
+    // Ações (refazer o que ficou parado)
+    (s.actions || []).forEach(a => {
+        h += '<div class="mb-2"><button type="button" class="btn btn-sm btn-success seq-action" data-scope="' + a.scope + '" data-count="' + a.count + '" onclick="requeueSeq(this)">'
+            + '<i class="bi bi-arrow-repeat"></i> ' + escapeHtml(a.label) + ' (' + a.count + ')</button></div>';
+    });
+    h += '<div id="prog-action-msg" class="small mb-2"></div>';
+
+    // Ritmo
+    const lines = [];
+    lines.push('Quando envia: <strong>' + escapeHtml(sum.window || '-') + '</strong>'
+        + (c.gap_max > 0 ? ' · uma mensagem a cada <strong>' + c.gap_min + ' a ' + c.gap_max + ' min</strong>' : '')
+        + (c.daily_limit ? ' · no máximo <strong>' + c.daily_limit + '</strong> por dia' : '')
+        + (c.instance ? ' · conexão: <strong>' + escapeHtml(c.instance) + '</strong>' : ''));
+    lines.push('Enviados hoje: <strong>' + s.sent_today + '</strong> · Já responderam: <strong>' + s.replied + '</strong>');
+    if (s.last_sent_at) lines.push('Último WhatsApp enviado: <strong>' + fmtWhen(s.last_sent_at) + '</strong>');
+    if (s.next_send_at) lines.push('Próxima verificação da fila: <strong>' + fmtWhen(s.next_send_at) + '</strong>');
+    h += '<div class="small text-muted mb-2" id="prog-health-pace">' + lines.join('<br>') + '</div>';
+
+    (sum.hints || []).forEach(t => { h += '<div class="small mb-1"><i class="bi bi-lightbulb text-warning"></i> ' + escapeHtml(t) + '</div>'; });
+
+    // Por que deu problema e como resolver
+    if ((s.problems || []).length) {
+        h += '<div class="fw-semibold mt-2 mb-1">Por que alguns não foram enviados, e como resolver</div><div id="prog-problems">';
+        s.problems.forEach(p => {
+            const kindCls = { config: 'warning text-dark', lead: 'secondary', temp: 'info text-dark', tech: 'danger' }[p.kind] || 'secondary';
+            h += '<div class="border rounded p-2 mb-2 prog-problem" data-code="' + p.code + '">'
+                + '<div class="d-flex flex-wrap align-items-center gap-2"><span class="badge bg-' + kindCls + '">' + escapeHtml(p.kind_label) + '</span>'
+                + '<strong>' + escapeHtml(p.title) + '</strong><span class="text-muted small">' + p.count + ' lead(s)'
+                + (p.bucket === 'retrying' ? ' · o sistema ainda está tentando' : '') + '</span></div>'
+                + '<div class="small mt-1"><span class="text-muted">O que aconteceu:</span> ' + escapeHtml(p.what) + '</div>'
+                + '<div class="small"><span class="text-muted">Como resolver:</span> ' + escapeHtml(p.fix) + '</div>'
+                + ((p.leads || []).length ? '<div class="small"><span class="text-muted">Leads:</span> ' + p.leads.map(escapeHtml).join(', ') + (p.count > p.leads.length ? ' e mais ' + (p.count - p.leads.length) : '') + '</div>' : '')
+                + (p.sample ? '<details class="small mt-1"><summary class="text-muted" style="cursor:pointer;">Texto técnico do erro (para o suporte)</summary><code class="d-block mt-1" style="white-space:normal;">' + escapeHtml(p.sample) + '</code></details>' : '')
+                + '</div>';
+        });
+        h += '</div>';
+    }
+    if ((s.no_phone_reasons || []).length) {
+        h += '<div class="fw-semibold mt-2 mb-1">Por que estão sem telefone</div><ul class="small" id="prog-nophone">';
+        s.no_phone_reasons.forEach(r => {
+            h += '<li><strong>' + r.count + '</strong> — ' + escapeHtml(r.text) + '<div class="text-muted">Como resolver: ' + escapeHtml(r.fix) + '</div></li>';
+        });
+        h += '</ul>';
+    }
+    if ((s.stopped_reasons || []).length) {
+        h += '<div class="fw-semibold mt-2 mb-1">Por que saíram antes de receber</div><ul class="small mb-0" id="prog-stopped">';
+        s.stopped_reasons.forEach(r => { h += '<li><strong>' + r.count + '</strong> — ' + escapeHtml(r.label) + '</li>'; });
+        h += '</ul>';
+    }
+    box.innerHTML = h;
+    box.style.display = '';
+}
+
+// Refaz o WhatsApp de quem ganhou telefone depois / falhou por motivo já resolvido.
+function requeueSeq(btn) {
+    if (!progressSeqId) return;
+    const scope = btn.dataset.scope, count = btn.dataset.count;
+    const what = scope === 'phone_late'
+        ? 'Enviar o WhatsApp para ' + count + ' lead(s) que ganharam telefone depois?'
+        : 'Tentar de novo o envio de ' + count + ' lead(s) que falharam? (Confirme antes que o problema já foi resolvido, por exemplo a conexão do WhatsApp.)';
+    if (!confirm(what + '\n\nEles entram na fila e saem no ritmo normal da sequência.')) return;
+    const msg = document.getElementById('prog-action-msg');
+    btn.disabled = true;
+    msg.className = 'small mb-2 text-muted';
+    msg.textContent = 'Aplicando...';
+    const fd = new FormData();
+    fd.append('scope', scope);
+    fd.append('csrf_token', '<?= csrf_token() ?>');
+    fetch(BASE + 'sequences/requeue/' + progressSeqId, { method: 'POST', body: fd, headers: { 'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-Token': '<?= csrf_token() ?>' } })
+        .then(r => r.json().then(d => ({ ok: r.ok, d })))
+        .then(({ ok, d }) => {
+            btn.disabled = false;
+            msg.className = 'small mb-2 ' + ((ok && !d.error) ? 'text-success' : 'text-danger');
+            msg.textContent = d.error || d.message || 'Pronto.';
+            if (ok && !d.error) setTimeout(() => fetchProgress(false), 800);
+        })
+        .catch(() => { btn.disabled = false; msg.className = 'small mb-2 text-danger'; msg.textContent = 'Erro de conexão. Tente de novo.'; });
+}
+
 // Renderiza o estado a partir do objeto de resposta (do tick ou do progress).
 function renderProgress(d) {
             if (d.error) { document.getElementById('prog-tbody').innerHTML = '<tr><td colspan="6" class="text-center text-danger py-3">'+escapeHtml(d.error)+'</td></tr>'; return; }
             const ps = d.participants || [];
             const st = d.stats || {};
+            renderHealth(d.summary);
             document.getElementById('prog-summary').innerHTML =
                 '<span class="badge bg-primary">Ativos: '+(st.active||0)+'</span>'
               + '<span class="badge bg-warning text-dark">Pausados: '+(st.paused||0)+'</span>'
