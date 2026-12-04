@@ -149,4 +149,26 @@ final class EmailReplyRulesTest extends TestCase
         $this->assertSame(EmailReplyRules::UNMATCHED, $v['result']);
         $this->assertNull($v['token']);
     }
+
+    public function testAvisoDeRespostaUsaNomeAssuntoETrecho(): void
+    {
+        $n = EmailReplyRules::replyNotification('Ana Souza', 'ana@x.com', 'Re: Proposta', "Tenho interesse,\n  pode ligar?");
+        $this->assertSame('Resposta de e-mail: Ana Souza', $n['title']);
+        $this->assertSame('Ana Souza respondeu ao seu e-mail "Re: Proposta". Tenho interesse, pode ligar?', $n['message']);
+    }
+
+    public function testAvisoDeRespostaSemNomeUsaEmailESemEmailUsaLead(): void
+    {
+        $this->assertSame('Resposta de e-mail: ana@x.com', EmailReplyRules::replyNotification('  ', 'ana@x.com', null, null)['title']);
+        $n = EmailReplyRules::replyNotification(null, null, '', '');
+        $this->assertSame('Resposta de e-mail: Lead', $n['title']);
+        $this->assertSame('Lead respondeu ao seu e-mail.', $n['message']);
+    }
+
+    public function testAvisoDeRespostaCortaTrechoLongo(): void
+    {
+        $n = EmailReplyRules::replyNotification('Ana', null, null, str_repeat('a', 300));
+        $this->assertStringEndsWith(str_repeat('a', 200) . '...', $n['message']);
+        $this->assertStringNotContainsString(str_repeat('a', 201), $n['message']);
+    }
 }

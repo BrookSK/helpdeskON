@@ -151,6 +151,29 @@ class EmailReplyRules
         return ['result' => self::UNMATCHED, 'token' => null];
     }
 
+    /**
+     * Título e mensagem do aviso (sino) quando o lead responde por e-mail.
+     * Usa o nome do lead (ou o e-mail, ou "Lead"), o assunto e um trecho curto
+     * do texto que ele escreveu.
+     * @return array{title: string, message: string}
+     */
+    public static function replyNotification(?string $leadName, ?string $leadEmail, ?string $subject, ?string $snippet): array
+    {
+        $who = trim((string) $leadName);
+        if ($who === '') $who = trim((string) $leadEmail);
+        if ($who === '') $who = 'Lead';
+
+        $message = $who . ' respondeu ao seu e-mail';
+        $subject = trim((string) $subject);
+        if ($subject !== '') $message .= ' "' . mb_substr($subject, 0, 120) . '"';
+        $message .= '.';
+        $snippet = trim(preg_replace('/\s+/u', ' ', (string) $snippet));
+        if ($snippet !== '') {
+            $message .= ' ' . (mb_strlen($snippet) > 200 ? mb_substr($snippet, 0, 200) . '...' : $snippet);
+        }
+        return ['title' => 'Resposta de e-mail: ' . mb_substr($who, 0, 200), 'message' => $message];
+    }
+
     /** Mantém só caracteres seguros para um token dentro de header/endereço. */
     private static function sanitizeToken(string $token): string
     {

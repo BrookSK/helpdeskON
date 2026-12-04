@@ -512,7 +512,12 @@ class CronController extends Controller
         foreach ($accounts as $acc) {
             try {
                 $reader = new ImapReader($acc);
-                if ($reader->connect() !== true) continue;
+                $conn = $reader->connect();
+                if ($conn !== true) {
+                    // Antes pulava calado: a conta ficava sem detectar respostas sem rastro no log.
+                    Logger::error('detectReplies: falha ao conectar IMAP', ['account' => $acc['id'] ?? null, 'email' => $acc['email'] ?? null, 'error' => is_string($conn) ? $conn : 'não conectou']);
+                    continue;
+                }
 
                 $cursor = $hasCursor ? (int) ($acc['last_imap_uid'] ?? 0) : 0;
                 $msgs = $reader->fetchRepliesSince($cursor, 80);

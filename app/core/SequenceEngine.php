@@ -2529,9 +2529,14 @@ class SequenceEngine
             default:
                 // Respondeu por e-mail?
                 if ($msg && !empty($msg['replied_at'])) return true;
+                $since = $participant['started_at'] ?? null;
+                // Resposta a QUALQUER e-mail desde o início da participação (não só
+                // ao último). Antes, se o lead respondesse ao 1º e-mail e a
+                // sequência já tivesse mandado o 2º, a condição dizia "não
+                // respondeu" e o lead seguia recebendo follow-ups.
+                if ($this->emailRepliedSince($contactId, $since)) return true;
                 // Respondeu por WhatsApp? Qualquer mensagem recebida do lead
                 // (from_me=0) após o início da participação conta como resposta.
-                $since = $participant['started_at'] ?? null;
                 if ($since) {
                     $wa = $this->db->fetch(
                         "SELECT id FROM whatsapp_messages
@@ -2545,6 +2550,32 @@ class SequenceEngine
                     );
                 }
                 return (bool) $wa;
+        }
+    }
+
+    /**
+     * O lead respondeu por e-mail desde $since? Conta a marca replied_at em
+     * qualquer envio e a linha inbound gravada pela detecção.
+     */
+    private function emailRepliedSince($contactId, $since = null): bool
+    {
+        $sinceSql = $since ? ' AND COALESCE(received_at, replied_at) >= ?' : '';
+        $params = $since ? [$contactId, $since] : [$contactId];
+        try {
+            return (bool) $this->db->fetch(
+                "SELECT id FROM email_messages
+                 WHERE contact_id = ? AND (replied_at IS NOT NULL OR direction = 'inbound')" . $sinceSql . " LIMIT 1",
+                $params
+            );
+        } catch (\Throwable $e) {
+            // Schema sem received_at (antes da migration 140): só replied_at.
+            try {
+                return (bool) $this->db->fetch(
+                    "SELECT id FROM email_messages WHERE contact_id = ? AND replied_at IS NOT NULL"
+                    . ($since ? ' AND replied_at >= ?' : '') . " LIMIT 1",
+                    $params
+                );
+            } catch (\Throwable $e2) { return false; }
         }
     }
 

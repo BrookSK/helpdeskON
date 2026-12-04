@@ -444,6 +444,9 @@ class EmailMessageService
             'Lead respondeu por e-mail' . (!empty($msg['subject']) ? ': ' . $msg['subject'] : ''),
             ['channel' => 'email', 'matched' => true, 'snippet' => mb_substr($snippet, 0, 200)]);
 
+        // Aviso no sino para o dono do lead.
+        $this->notifyReplyOwner($contactId, $msg['subject'] ?? null, $snippet !== '' ? $snippet : ($msg['reply_text'] ?? null));
+
         // 3) Triagem por IA (interesse → agendamento; sem interesse → tag/encerra).
         //    A triagem lê a resposta real (snippet gravado / última inbound).
         (new SequenceEngine())->routeReplyToTriage($contactId, 'replied');
@@ -489,11 +492,50 @@ class EmailMessageService
                 'status' => 'received',
                 'received_at' => !empty($msg['date']) ? date('Y-m-d H:i:s', strtotime($msg['date'])) : date('Y-m-d H:i:s'),
             ]);
+            $this->notifyReplyOwner($contactId, $msg['subject'] ?? null, $text);
             return true;
         } catch (\Throwable $e) {
             // Schema sem as colunas da migration 140: não quebra a detecção.
             Logger::error('recordLeadEmail', ['error' => $e->getMessage(), 'contact' => $contactId]);
             return false;
+        }
+    }
+
+    /**
+     * Avisa no sino (tabela notifications) que o lead respondeu por e-mail.
+     * Destino: dono do lead; senão quem o colocou na sequência mais recente;
+     * senão quem criou essa sequência. Sem destinatário, não avisa.
+     * Nunca quebra a detecção.
+     * @return int|null id da notificação criada
+     */
+    public function notifyReplyOwner(int $contactId, ?string $subject, ?string $snippet): ?int
+    {
+        try {
+            $contact = $this->db->fetch(
+                "SELECT contact_name, push_name, lead_email, assigned_to FROM whatsapp_contacts WHERE id = ?",
+                [$contactId]
+            );
+            if (!$contact) return null;
+            $part = $this->db->fetch(
+                "SELECT sp.added_by, s.created_by FROM sequence_participants sp
+                 LEFT JOIN email_sequences s ON s.id = sp.sequence_id
+                 WHERE sp.contact_id = ? ORDER BY sp.id DESC LIMIT 1",
+                [$contactId]
+            ) ?: [];
+            $userId = SalesActivityRules::replyOwner($contact['assigned_to'] ?? null, $part['added_by'] ?? null, $part['created_by'] ?? null);
+            if (!$userId) return null;
+
+            $name = !empty($contact['contact_name']) ? $contact['contact_name'] : ($contact['push_name'] ?? null);
+            $n = EmailReplyRules::replyNotification($name, $contact['lead_email'] ?? null, $subject, $snippet);
+            return (int) $this->db->insert('notifications', [
+                'user_id' => $userId,
+                'title' => $n['title'],
+                'message' => $n['message'],
+                'type' => 'email',
+            ]) ?: null;
+        } catch (\Throwable $e) {
+            Logger::error('notifyReplyOwner', ['contact' => $contactId, 'error' => $e->getMessage()]);
+            return null;
         }
     }
 
