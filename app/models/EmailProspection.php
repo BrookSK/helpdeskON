@@ -290,8 +290,14 @@ class EmailProspection
     public static function withLayout($htmlBody)
     {
         $logo = '';
-        try { $logo = Brand::current()->logoUrl(); } catch (\Throwable $e) { $logo = ''; }
-        return EmailHtmlRules::wrapLayout((string) $htmlBody, ['logo_url' => $logo]);
+        $size = null;
+        try {
+            $brand = Brand::current();
+            $logo = $brand->logoUrl();
+            $nat = EmailHtmlRules::localImageSize($brand->logoPath());
+            $size = $nat ? EmailHtmlRules::fitLogo($nat[0], $nat[1], 200, 56) : null;
+        } catch (\Throwable $e) { $logo = ''; }
+        return EmailHtmlRules::wrapLayout((string) $htmlBody, ['logo_url' => $logo, 'logo_size' => $size]);
     }
 
     /**

@@ -72,6 +72,41 @@ final class EmailHtmlRulesTest extends TestCase
         $this->assertStringContainsString('ON Solutions Brasil © ' . date('Y'), $sem);
     }
 
+    public function testFitLogoMantemProporcaoDentroDaCaixa(): void
+    {
+        // Logo quadrada grande (a do relato): limitada pela altura.
+        $this->assertSame([56, 56], EmailHtmlRules::fitLogo(1024, 1024, 200, 56));
+        // Logo larga: limitada pela largura.
+        $this->assertSame([200, 20], EmailHtmlRules::fitLogo(1000, 100, 200, 56));
+        // Logo pequena: não amplia.
+        $this->assertSame([40, 20], EmailHtmlRules::fitLogo(40, 20, 200, 56));
+        // Tamanho desconhecido.
+        $this->assertNull(EmailHtmlRules::fitLogo(0, 0, 200, 56));
+        $this->assertNull(EmailHtmlRules::fitLogo(null, 50, 200, 56));
+    }
+
+    public function testLogoImgTemLarguraEAlturaExplicitasParaOOutlook(): void
+    {
+        $img = EmailHtmlRules::logoImg('https://x.com/l.png', 'ON', [56, 56], 200, 56);
+        $this->assertStringContainsString('width="56" height="56"', $img);
+        $this->assertStringContainsString('width:56px;height:56px;', $img);
+
+        // Sem tamanho conhecido: ao menos a altura fica fixa.
+        $img = EmailHtmlRules::logoImg('https://x.com/l.png', 'ON', null, 200, 56);
+        $this->assertStringContainsString('height="56"', $img);
+        $this->assertStringContainsString('height:56px;width:auto;', $img);
+
+        // O layout repassa o tamanho calculado para a logo do topo.
+        $l = EmailHtmlRules::wrapLayout('<p>x</p>', ['logo_url' => 'https://x.com/l.png', 'logo_size' => [120, 40]]);
+        $this->assertStringContainsString('width="120" height="40"', $l);
+    }
+
+    public function testLocalImageSizeLeArquivoRealEIgnoraUrlExterna(): void
+    {
+        $this->assertNull(EmailHtmlRules::localImageSize('https://x.com/l.png'));
+        $this->assertNull(EmailHtmlRules::localImageSize('uploads/brand/nao-existe.png'));
+    }
+
     public function testIsHtml(): void
     {
         $this->assertTrue(EmailHtmlRules::isHtml('<p>oi</p>'));

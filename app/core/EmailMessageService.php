@@ -69,7 +69,9 @@ class EmailMessageService
         if (empty($logo)) { try { $logo = (string) Config::get('app_logo'); } catch (\Throwable $e) {} }
         if (!empty($logo)) {
             $logoUrl = (stripos($logo, 'http') === 0) ? $logo : baseUrl($logo);
-            $logoHtml = '<img src="' . $esc($logoUrl) . '" alt="' . $esc($sig['company'] ?? '') . '" style="max-height:56px;margin-bottom:8px;">';
+            $nat = EmailHtmlRules::localImageSize($logo);
+            $logoHtml = EmailHtmlRules::logoImg($logoUrl, (string) ($sig['company'] ?? ''),
+                $nat ? EmailHtmlRules::fitLogo($nat[0], $nat[1], 200, 56) : null, 200, 56, 'margin-bottom:8px;');
         }
 
         $company = trim((string)($sig['company'] ?? ''));
@@ -104,7 +106,9 @@ class EmailMessageService
         try {
             $logoUrl = $brand->logoUrl();
             if ($logoUrl !== '') {
-                $logoHtml = '<img src="' . $h($logoUrl) . '" alt="' . $h($brand->name()) . '" style="max-height:56px;margin-bottom:8px;">';
+                $nat = EmailHtmlRules::localImageSize($brand->logoPath());
+                $logoHtml = EmailHtmlRules::logoImg($logoUrl, $brand->name(),
+                    $nat ? EmailHtmlRules::fitLogo($nat[0], $nat[1], 200, 56) : null, 200, 56, 'margin-bottom:8px;');
             }
         } catch (\Throwable $e) { $logoHtml = ''; }
 

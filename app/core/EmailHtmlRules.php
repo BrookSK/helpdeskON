@@ -124,6 +124,56 @@ class EmailHtmlRules
      *
      * @param array $opts logo_url, brand ('ON SOLUTIONS'), footer, preheader
      */
+    /**
+     * Tamanho em pixels da logo dentro da caixa máxima, mantendo a proporção.
+     * O Outlook (desktop) ignora max-width/max-height em CSS e mostra a imagem no
+     * tamanho original; por isso a logo precisa de width/height explícitos.
+     * @return array{0:int,1:int}|null [largura, altura] ou null se o tamanho for desconhecido
+     */
+    public static function fitLogo($naturalW, $naturalH, int $maxW, int $maxH): ?array
+    {
+        $w = (int) $naturalW;
+        $h = (int) $naturalH;
+        if ($w <= 0 || $h <= 0 || $maxW <= 0 || $maxH <= 0) return null;
+        $scale = min(1, $maxW / $w, $maxH / $h); // nunca amplia
+        return [max(1, (int) round($w * $scale)), max(1, (int) round($h * $scale))];
+    }
+
+    /**
+     * <img> da logo com tamanho fixo (atributos + CSS) para todos os clientes de e-mail.
+     * $size = [largura, altura] de fitLogo(); null = tamanho desconhecido (fixa só a altura).
+     */
+    public static function logoImg(string $url, string $alt, ?array $size, int $maxW, int $maxH, string $extraStyle = ''): string
+    {
+        $esc = fn($v) => htmlspecialchars((string) $v, ENT_QUOTES, 'UTF-8');
+        if ($size) {
+            [$w, $h] = $size;
+            $dim = ' width="' . $w . '" height="' . $h . '"';
+            $css = 'width:' . $w . 'px;height:' . $h . 'px;';
+        } else {
+            $dim = ' height="' . $maxH . '"';
+            $css = 'height:' . $maxH . 'px;width:auto;';
+        }
+        return '<img src="' . $esc($url) . '" alt="' . $esc($alt) . '"' . $dim
+            . ' style="' . $css . 'max-width:' . $maxW . 'px;max-height:' . $maxH . 'px;border:0;' . $extraStyle . '">';
+    }
+
+    /**
+     * Lê o tamanho real de uma logo salva no servidor (caminho relativo em public/).
+     * URL externa ou arquivo ausente → null.
+     */
+    public static function localImageSize(string $pathOrUrl): ?array
+    {
+        $p = trim($pathOrUrl);
+        if ($p === '' || stripos($p, 'http') === 0) return null;
+        $base = defined('PUBLIC_PATH') ? PUBLIC_PATH : (defined('BASE_PATH') ? BASE_PATH . '/public' : null);
+        if (!$base) return null;
+        $file = $base . '/' . ltrim($p, '/');
+        if (!is_file($file)) return null;
+        $info = @getimagesize($file);
+        return $info ? [(int) $info[0], (int) $info[1]] : null;
+    }
+
     public static function wrapLayout(string $bodyHtml, array $opts = []): string
     {
         if (strpos($bodyHtml, self::LAYOUT_MARKER) !== false) return $bodyHtml;
@@ -135,7 +185,7 @@ class EmailHtmlRules
         $pre = trim((string) ($opts['preheader'] ?? ''));
 
         $header = $logo !== ''
-            ? '<img src="' . $esc($logo) . '" alt="' . $esc($brand->name()) . '" style="max-height:56px;max-width:200px;border:0;display:inline-block;">'
+            ? self::logoImg($logo, $brand->name(), $opts['logo_size'] ?? null, 200, 56, 'display:inline-block;')
             : '<span style="font-family:' . $font . ';color:#00BFA6;font-weight:700;font-size:22px;">' . $esc($brand->wordmark()[0]) . '</span>'
               . '<span style="font-family:' . $font . ';font-weight:600;font-size:18px;color:#000;"> ' . $esc($brand->wordmark()[1]) . '</span>';
 
