@@ -162,6 +162,21 @@ final class CrmBoardTest extends TestCase
         $this->assertContains('create', $tipos);
     }
 
+    public function testFindContactCardInBoardAchaCardDoLeadSoNoMesmoBoard(): void
+    {
+        $contato = $this->novoContato();
+        $semCard = $this->novoContato();
+        $this->assertNull($this->model->findContactCardInBoard($contato, $this->boardId));
+
+        $card = $this->novoCard(['contact_id' => $contato, 'column_id' => $this->colFechadoId]);
+        // Acha em qualquer coluna do board.
+        $this->assertSame($card, $this->model->findContactCardInBoard($contato, $this->boardId));
+        // Outro lead e outro board não contam.
+        $this->assertNull($this->model->findContactCardInBoard($semCard, $this->boardId));
+        $this->assertNull($this->model->findContactCardInBoard($contato, $this->boardId + 999999));
+        $this->assertNull($this->model->findContactCardInBoard(null, $this->boardId));
+    }
+
     public function testMoverCardTrocaColunaERegistraMove(): void
     {
         $id = $this->novoCard();

@@ -3703,6 +3703,13 @@ class WhatsappController extends Controller
             $cardValue = CrmRules::parseMoneyBR($briefing['investment_range']);
         }
 
+        // Um card por lead no board: se já existe, devolve o card existente.
+        $column = $crmModel->findColumn($columnId);
+        $existingCard = $crmModel->findContactCardInBoard($contactId, $column['board_id'] ?? null);
+        if ($existingCard) {
+            $this->json(['success' => true, 'card_id' => $existingCard, 'already_exists' => true]);
+        }
+
         $user = $this->currentUser();
         $cardId = $crmModel->createCard([
             'column_id' => $columnId,

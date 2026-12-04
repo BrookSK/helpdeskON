@@ -3269,7 +3269,10 @@ class CrmController extends Controller
             }
 
             // Board: cria card na coluna escolhida, marcado como prospecção manual.
-            if ($columnId) {
+            // Um card por lead no board: dois leads capturados podem ser a mesma
+            // pessoa (o LeadResolver devolve o mesmo contato) e antes isso gerava
+            // dois cards iguais no mesmo board.
+            if ($columnId && !$this->boardModel->findContactCardInBoard($contactId, $column['board_id'] ?? null)) {
                 $this->boardModel->createCard([
                     'column_id' => $columnId,
                     'title' => $name,

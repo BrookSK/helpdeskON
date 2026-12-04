@@ -235,6 +235,20 @@ class CrmBoard
         );
     }
 
+    /** ID do card que o lead já tem neste board (null se não tiver). */
+    public function findContactCardInBoard($contactId, $boardId)
+    {
+        if (!$contactId || !$boardId) return null;
+        $r = $this->db->fetch(
+            "SELECT c.id FROM crm_cards c
+             JOIN crm_columns col ON col.id = c.column_id
+             WHERE c.contact_id = ? AND col.board_id = ?
+             ORDER BY c.id ASC LIMIT 1",
+            [(int) $contactId, (int) $boardId]
+        );
+        return $r ? (int) $r['id'] : null;
+    }
+
     public function createCard($data)
     {
         // Pegar próxima posição na coluna

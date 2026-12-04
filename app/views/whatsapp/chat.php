@@ -3526,7 +3526,7 @@ function addContactToCrm() {
     fetch(BASE + 'whatsapp/addToCrm', { method: 'POST', body: fd, headers: {'X-Requested-With': 'XMLHttpRequest'} })
     .then(r => r.json())
     .then(data => {
-        if (data.success) showToast('Contato adicionado ao CRM!');
+        if (data.success) showToast(data.already_exists ? 'Este contato já tem um card neste board.' : 'Contato adicionado ao CRM!');
         else alert(data.error || 'Erro');
     });
 }
