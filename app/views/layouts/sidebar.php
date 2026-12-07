@@ -465,19 +465,54 @@
 .collapsed-caret { transform: rotate(-90deg); }
 </style>
 <script>
+// Subabas do menu (CRM, Performance, Esteira...): o que a pessoa abriu ou fechou fica
+// guardado no navegador e volta igual na próxima página. A seção da página atual
+// sempre abre. A rolagem do menu também é mantida.
+const SIDEBAR_SUBNAVS_KEY = 'sidebarSubnavs';
+function sidebarSubnavState() {
+    try { return JSON.parse(localStorage.getItem(SIDEBAR_SUBNAVS_KEY) || '{}') || {}; } catch (e) { return {}; }
+}
+function setSubnavOpen(sub, open) {
+    sub.style.display = open ? '' : 'none';
+    const li = sub.previousElementSibling;
+    const caret = li ? li.querySelector('.bi-chevron-down') : null;
+    if (caret) caret.classList.toggle('collapsed-caret', !open);
+}
+
 // Recolher/expandir subabas genéricas do sidebar
 function toggleSubnav(caret, subId) {
     const sub = document.getElementById(subId);
     if (!sub) return;
-    const isHidden = sub.style.display === 'none';
-    sub.style.display = isHidden ? '' : 'none';
-    caret.classList.toggle('collapsed-caret', !isHidden);
+    const open = sub.style.display === 'none';
+    setSubnavOpen(sub, open);
+    if (caret) caret.classList.toggle('collapsed-caret', !open);
+    const state = sidebarSubnavState();
+    state[subId] = open;
+    try { localStorage.setItem(SIDEBAR_SUBNAVS_KEY, JSON.stringify(state)); } catch (e) {}
 }
 
 // Compatibilidade: toggle do CRM
 function toggleCrmSub(caret) {
     toggleSubnav(caret, 'crm-subnav');
 }
+
+(function restoreSidebarNav() {
+    const nav = document.querySelector('#sidebar .sidebar-nav');
+    if (!nav) return;
+    const state = sidebarSubnavState();
+    nav.querySelectorAll('ul[id$="-subnav"]').forEach(function (sub) {
+        if (!(sub.id in state)) return;          // nunca mexeu: fica como o servidor mandou
+        if (sub.style.display !== 'none') return; // o servidor só abre a seção da página atual: fica aberta
+        setSubnavOpen(sub, !!state[sub.id]);
+    });
+    try {
+        const top = parseInt(sessionStorage.getItem('sidebarScroll') || '', 10);
+        if (!isNaN(top)) nav.scrollTop = top;
+    } catch (e) {}
+    const saveScroll = function () { try { sessionStorage.setItem('sidebarScroll', String(nav.scrollTop)); } catch (e) {} };
+    nav.addEventListener('click', saveScroll);
+    window.addEventListener('pagehide', saveScroll);
+})();
 
 (function() {
     const sidebar = document.getElementById('sidebar');

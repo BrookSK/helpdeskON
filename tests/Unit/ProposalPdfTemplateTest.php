@@ -20,10 +20,10 @@ class ProposalPdfTemplateTest extends TestCase
         ];
     }
 
-    private function html(array $items, array $content = []): string
+    private function html(array $items, array $content = [], array $proposalOver = []): string
     {
         $items = array_map(fn($it) => $this->item($it), $items);
-        $proposal = [
+        $proposal = $proposalOver + [
             'id' => 1, 'title' => 'Proposta - Sala rápida', 'client_name' => '', 'client_email' => '', 'client_phone' => '',
             'created_at' => '2026-12-01 10:00:00', 'validity_date' => null, 'observations' => '',
             'content' => json_encode($content), 'discounts' => null,
@@ -56,8 +56,10 @@ class ProposalPdfTemplateTest extends TestCase
     public function testSoPontualNaoTemPaginaQueRepeteOInvestimento(): void
     {
         $html = $this->html([
-            ['amount' => 7200, 'billing' => 'once', 'description' => 'Implantação White Label', 'quantity' => 1, 'hours' => 40, 'hourly_rate' => 180],
-            ['amount' => 2880, 'billing' => 'once', 'description' => 'Banco de Dados', 'quantity' => 1, 'hours' => 16, 'hourly_rate' => 180],
+            ['amount' => 7200, 'billing' => 'once', 'description' => 'Implantação White Label', 'quantity' => 1, 'hours' => 40, 'hourly_rate' => 180,
+             'scope' => "- Instalação da plataforma\n- Configuração da marca"],
+            ['amount' => 2880, 'billing' => 'once', 'description' => 'Banco de Dados', 'quantity' => 1, 'hours' => 16, 'hourly_rate' => 180,
+             'scope' => 'Estruturação, ajustes, consultas e organização do banco de dados.'],
         ]);
         $this->assertStringNotContainsString('<th>Serviço pontual</th>', $html, 'a lista de pontuais com valor só fica no Investimento');
         $this->assertStringNotContainsString('Renovações e serviços pontuais', $html);
@@ -66,6 +68,40 @@ class ProposalPdfTemplateTest extends TestCase
         $this->assertStringContainsString('Implantação White Label', $invest);
         $this->assertStringContainsString('Banco de Dados', $invest);
         $this->assertStringContainsString('Novas demandas além do escopo contratado: sob orçamento.', $invest);
+        // Sem o "Detalhamento por serviço": cada serviço e o total aparecem uma vez
+        $this->assertStringNotContainsString('Detalhamento por serviço', $html);
+        $this->assertSame(1, substr_count($invest, '<td>Implantação White Label</td>'));
+        $this->assertSame(1, substr_count($invest, '<td>Banco de Dados</td>'));
+        $this->assertSame(1, substr_count($invest, 'R$ 10.080'));
+        $this->assertSame(1, substr_count($invest, '<table class="grid"'), 'só a tabela da implantação');
+    }
+
+    public function testComMensalidadeCadaServicoApareceUmaVezNoInvestimento(): void
+    {
+        $html = $this->html([
+            ['amount' => 15000, 'billing' => 'once', 'description' => 'Implantação do CRM'],
+            ['amount' => 1000, 'billing' => 'monthly', 'description' => 'Gestão mensal', 'renewal' => 'auto', 'recurrence_period' => 'monthly'],
+        ], ['discount_6' => 20, 'discount_12' => 30]);
+        $this->assertStringNotContainsString('Detalhamento por serviço', $html);
+        $invest = $this->between($html, '<h2>Investimento</h2>', 'Renovações e serviços pontuais');
+        $this->assertSame(1, substr_count($invest, '<td>Implantação do CRM</td>'));
+        $this->assertSame(1, substr_count($invest, '<td>Gestão mensal</td>'));
+        $this->assertStringContainsString('Total da implantação</td><td class="r">R$ 15.000', $invest);
+        $this->assertStringContainsString('Total da mensalidade</td><td class="r">R$ 1.000', $invest);
+        // O total do primeiro ano continua, sem listar os serviços de novo
+        $this->assertMatchesRegularExpression('#id="invest-total"[^>]*>\s*<tr class="total"><td class="lbl">Investimento no primeiro ano \(implantação \+ 12 mensalidades\)</td><td class="r">R\$ 27\.000</td>#', $invest);
+    }
+
+    public function testSoPontualComDescontoMostraSubtotalDescontoETotal(): void
+    {
+        $items = [['amount' => 10000, 'billing' => 'once', 'description' => 'Site institucional']];
+        $proposal = ['discounts' => json_encode([['scope' => 'once', 'type' => 'percent', 'value' => 10, 'label' => '']])];
+        $html = $this->html($items, [], $proposal);
+        $invest = $this->between($html, '<h2>Investimento</h2>', '<h2>Resumo final</h2>');
+        $this->assertSame(1, substr_count($invest, '<td>Site institucional</td>'));
+        $this->assertStringContainsString('<td class="lbl">Subtotal</td><td class="r">R$ 10.000</td>', $invest);
+        $this->assertStringContainsString('<td>Desconto comercial</td><td class="r">- R$ 1.000</td>', $invest);
+        $this->assertStringContainsString('Total da implantação com desconto</td><td class="r">R$ 9.000</td>', $invest);
     }
 
     public function testComMensalidadeARenovacaoNaoRepeteOsPontuais(): void

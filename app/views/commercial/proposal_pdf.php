@@ -370,10 +370,12 @@ foreach ($scopePages as [$title, $tag, $list, $foot]):
         <td><h2>Investimento</h2></td>
         <td class="aside">Valores em reais</td>
     </tr></table>
+    <?php // Cada serviço aparece uma vez: na tabela da implantação ou na da mensalidade.
+          // O "Detalhamento por serviço" repetia os mesmos itens e saiu. ?>
     <table width="100%" cellspacing="0" cellpadding="0"><tr>
         <?php if ($hasOnce): ?>
         <td width="<?= $hasMonthly ? '49%' : '100%' ?>" style="vertical-align:top;">
-            <table class="grid">
+            <table class="grid" id="invest-once">
                 <tr><th>Implantação (pagamento único)</th><th class="r">Valor</th></tr>
                 <?php foreach ($onceItems as $i => $it): ?><tr<?= $alt($i) ?>><td><?= $e($it['description']) ?></td><td class="r"><?= $brl($it['amount']) ?></td></tr><?php endforeach; ?>
                 <tr class="total"><td class="lbl">Total da implantação</td><td class="r"><?= $brl($totals['once']) ?></td></tr>
@@ -383,7 +385,7 @@ foreach ($scopePages as [$title, $tag, $list, $foot]):
         <?php if ($hasMonthly): ?>
         <?php if ($hasOnce): ?><td width="2%"></td><?php endif; ?>
         <td width="<?= $hasOnce ? '49%' : '100%' ?>" style="vertical-align:top;">
-            <table class="grid">
+            <table class="grid" id="invest-monthly">
                 <tr><th>Serviço mensal</th><th class="r">Valor mensal</th></tr>
                 <?php foreach ($monthItems as $i => $it): ?><tr<?= $alt($i) ?>><td><?= $e($it['description']) ?></td><td class="r"><?= $brl($it['amount']) ?></td></tr><?php endforeach; ?>
                 <tr class="total"><td class="lbl">Total da mensalidade</td><td class="r"><?= $brl($totals['monthly']) ?></td></tr>
@@ -391,38 +393,21 @@ foreach ($scopePages as [$title, $tag, $list, $foot]):
         </td>
         <?php endif; ?>
     </tr></table>
-
-    <?php if ($items): ?>
-    <p class="sub" style="margin-top:6mm;">Detalhamento por serviço</p>
-    <table class="grid">
-        <tr><th>Serviço</th><th>Cobrança</th><th class="r">Quantidade</th><th class="r">Horas</th><th class="r">Valor unitário</th><th class="r">Total</th></tr>
-        <?php foreach ($items as $i => $it):
-            $q = (float)($it['quantity'] ?? 1) ?: 1;
-            $perHour = (float)($it['hours'] ?? 0) > 0 && (float)($it['hourly_rate'] ?? 0) > 0;
-            $unit = $perHour ? (float)$it['hourly_rate'] : (float)$it['amount'] / $q;
-            $isMonthly = ($it['billing'] ?? 'once') === 'monthly';
-        ?>
-        <tr<?= $alt($i) ?>>
-            <td><?= $e($it['description']) ?></td>
-            <td><?= $isMonthly ? 'Mensal' : 'Pagamento único' ?></td>
-            <td class="r"><?= $num($it['quantity'] ?? 1) ?></td>
-            <td class="r"><?= $num($it['hours']) ?></td>
-            <td class="r"><?= $brl($unit) ?><?= $perHour ? '/h' : '' ?></td>
-            <td class="r"><?= $brl($it['amount']) ?><?= $isMonthly ? '/mês' : '' ?></td>
-        </tr>
-        <?php endforeach; ?>
-        <?php
-        $comm = $commercial ?? null;
-        $yearGross = $hasMonthly ? $totals['year'] : $totals['once'];
-        $yearNet = $comm ? ($hasMonthly ? $comm['year']['net'] : $comm['once']['net']) : $yearGross;
-        $yearDisc = round($yearGross - $yearNet, 2);
-        ?>
+    <?php
+    $comm = $commercial ?? null;
+    $yearGross = $hasMonthly ? $totals['year'] : $totals['once'];
+    $yearNet = $comm ? ($hasMonthly ? $comm['year']['net'] : $comm['once']['net']) : $yearGross;
+    $yearDisc = round($yearGross - $yearNet, 2);
+    ?>
+    <?php // Só os totais (sem repetir os serviços): primeiro ano com mensalidade e/ou desconto. ?>
+    <?php if ($hasMonthly || $yearDisc > 0.004): ?>
+    <table class="grid" id="invest-total" style="margin-top:5mm;">
         <?php if ($yearDisc > 0.004): ?>
-        <tr><td class="lbl" colspan="5">Subtotal</td><td class="r"><?= $brl($yearGross) ?></td></tr>
-        <tr class="hi"><td colspan="5">Desconto comercial</td><td class="r">- <?= $brl($yearDisc) ?></td></tr>
-        <tr class="total"><td class="lbl" colspan="5"><?= $hasMonthly ? 'Investimento no primeiro ano com desconto (implantação + 12 mensalidades)' : 'Total da implantação com desconto' ?></td><td class="r"><?= $brl($yearNet) ?></td></tr>
+        <tr><td class="lbl">Subtotal</td><td class="r"><?= $brl($yearGross) ?></td></tr>
+        <tr class="hi"><td>Desconto comercial</td><td class="r">- <?= $brl($yearDisc) ?></td></tr>
+        <tr class="total"><td class="lbl"><?= $hasMonthly ? 'Investimento no primeiro ano com desconto (implantação + 12 mensalidades)' : 'Total da implantação com desconto' ?></td><td class="r"><?= $brl($yearNet) ?></td></tr>
         <?php else: ?>
-        <tr class="total"><td class="lbl" colspan="5"><?= $hasMonthly ? 'Investimento no primeiro ano (implantação + 12 mensalidades)' : 'Total da implantação' ?></td><td class="r"><?= $brl($yearGross) ?></td></tr>
+        <tr class="total"><td class="lbl">Investimento no primeiro ano (implantação + 12 mensalidades)</td><td class="r"><?= $brl($yearGross) ?></td></tr>
         <?php endif; ?>
     </table>
     <?php endif; ?>
