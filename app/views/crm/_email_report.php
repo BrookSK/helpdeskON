@@ -38,8 +38,10 @@ $periodUrl = fn($key) => baseUrl('crm/dashboard?period=' . $key) . '#email-repor
 
     <?php if (empty($emailModuleReady)): ?>
     <div class="alert alert-warning small"><i class="bi bi-exclamation-triangle"></i> O módulo de follow-up ainda não foi ativado no banco. Rode a migration <code>065_followup_sequences_module.sql</code> para começar a registrar métricas de e-mail.</div>
+    <?php require APP_PATH . '/views/crm/_whatsapp_report.php'; ?>
     <?php elseif (!$rep): ?>
     <div class="alert alert-danger small"><i class="bi bi-exclamation-triangle"></i> Não foi possível montar o relatório de e-mails agora. Tente de novo; se continuar, veja o log do servidor (emailDashboard).</div>
+    <?php require APP_PATH . '/views/crm/_whatsapp_report.php'; ?>
     <?php else: ?>
 
     <!-- Totais do período -->
@@ -75,6 +77,9 @@ $periodUrl = fn($key) => baseUrl('crm/dashboard?period=' . $key) . '#email-repor
             <small class="text-muted"><?= $qty($t['seq_started'], 'entrou', 'entraram') ?> em sequência</small>
         </div></div>
     </div>
+
+    <!-- WhatsApp no mesmo período, logo abaixo dos cards de e-mail -->
+    <?php require APP_PATH . '/views/crm/_whatsapp_report.php'; ?>
 
     <!-- Destaques -->
     <div class="row row-cols-1 row-cols-md-3 g-2 mb-3" id="email-leaders">
@@ -247,6 +252,7 @@ $periodUrl = fn($key) => baseUrl('crm/dashboard?period=' . $key) . '#email-repor
             <li>"Qual e-mail" junta todos os envios do mesmo bloco da sequência, mesmo com o nome do lead no assunto. Só disputa "mais aberto/respondido" o e-mail com pelo menos <?= EmailReportRules::MIN_SAMPLE ?> envios.</li>
             <li>Campanha: a campanha da Prospecção Automática que colocou o lead na sequência.</li>
             <li>Leads adicionados: leads novos criados no CRM no dia (Apollo, importação ou manual).</li>
+            <li>WhatsApp: mensagens para leads em conversas individuais (grupos e avisos internos do sistema não contam). "Pela sequência" é o envio automático; "pela equipe" é o chat ou o celular. "Responderam" são os leads que mandaram mensagem depois de receber uma no período. "Total de mensagens" soma e-mails e WhatsApp enviados.</li>
             <li>Desde o início: <strong data-metric="all_time"><?= $num($rep['all_time']['sent'] ?? 0) ?></strong> e-mails registrados<?= !empty($rep['all_time']['first_at']) ? ' (o primeiro em ' . date('d/m/Y', strtotime($rep['all_time']['first_at'])) . ')' : '' ?>.<?php if (!empty($t['untracked'])): ?> Neste período houve também <strong data-metric="untracked"><?= $num($t['untracked']) ?></strong> envios sem rastreio (respostas digitadas na Caixa de Entrada), que aparecem em Enviados mas não entram nas taxas nem no total.<?php endif; ?></li>
         </ul>
     </details>

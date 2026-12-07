@@ -50,6 +50,17 @@ try {
         $seqId = (int) $db->insert('email_sequences', ['name' => "E2E Seq Relatório {$u}", 'graph' => json_encode($graph, JSON_UNESCAPED_UNICODE), 'is_active' => 0, 'created_by' => $adminId]);
         $campId = (int) $db->insert('apollo_campaigns', ['name' => "E2E Campanha Relatório {$u}", 'is_active' => 0, 'sequence_id' => $seqId, 'created_by' => $adminId]);
 
+        // WhatsApp dos mesmos leads (cards de WhatsApp do dashboard)
+        $instId = (int) $db->insert('whatsapp_instances', [
+            'instance_name' => "e2e_rep_{$u}", 'api_url' => 'http://127.0.0.1:1', 'api_key' => 'x', 'connection_status' => 'open',
+        ]);
+        $wa = function (int $cid, int $fromMe, string $at, ?string $sender) use ($db, $instId) {
+            $db->insert('whatsapp_messages', [
+                'instance_id' => $instId, 'contact_id' => $cid, 'remote_jid' => "e2erep{$cid}@s.whatsapp.net", 'message_id' => uniqid('e2erep_'),
+                'from_me' => $fromMe, 'message_type' => 'text', 'message_text' => 'Olá', 'sender_name' => $sender, 'timestamp' => $at,
+            ]);
+        };
+
         $contacts = [];
         foreach (['Ana', 'Bia', 'Caio', 'Duda', 'Eva', 'Fabi'] as $i => $n) {
             $cid = (int) $db->insert('whatsapp_contacts', [
@@ -73,9 +84,22 @@ try {
             if ($i === 5) $db->insert('email_events', ['message_id' => $m1, 'contact_id' => $cid, 'event_type' => 'bounce']);
             // Dia 2: E-mail 2 (follow-up) para 5 (todos abrem, Bia responde)
             if ($i < 5) $mail('e2', D2 . ' 09:0' . $i . ':00', ['first_open_at' => D2 . ' 10:00:00'] + ($i === 1 ? ['replied_at' => D2 . ' 11:00:00'] : []));
+
+            // WhatsApp: Ana..Duda pela sequência; Eva pela equipe; Fabi só aviso interno + falha.
+            // Ana responde no dia 1, Bia no dia 2; Caio recebe um follow-up no dia 2.
+            if ($i < 4) $wa($cid, 1, D1 . ' 09:1' . $i . ':00', 'Prospecção');
+            if ($i === 4) $wa($cid, 1, D1 . ' 10:00:00', 'E2E Equipe');
+            if ($i === 5) {
+                $wa($cid, 1, D1 . ' 10:30:00', 'Sistema');
+                $db->insert('sequence_executions', ['participant_id' => $pid, 'node_id' => 'wa', 'node_type' => 'whatsapp', 'attempt' => 1,
+                    'result' => 'failed', 'detail' => 'Número sem WhatsApp', 'executed_at' => D1 . ' 10:30:00']);
+            }
+            if ($i === 0) $wa($cid, 0, D1 . ' 13:00:00', null);
+            if ($i === 1) $wa($cid, 0, D2 . ' 08:30:00', null);
+            if ($i === 2) $wa($cid, 1, D2 . ' 09:30:00', 'Prospecção');
         }
 
-        echo json_encode(['u' => $u, 'd1' => D1, 'd2' => D2, 'sequenceId' => $seqId, 'campaignId' => $campId, 'accountId' => $accountId,
+        echo json_encode(['u' => $u, 'd1' => D1, 'd2' => D2, 'sequenceId' => $seqId, 'campaignId' => $campId, 'accountId' => $accountId, 'instanceId' => $instId,
             'contacts' => $contacts, 'admin' => ['id' => $adminId, 'email' => $email, 'password' => $password]], JSON_UNESCAPED_UNICODE);
         exit(0);
     }
@@ -85,7 +109,7 @@ try {
         if (!is_array($data) || empty($data['admin']['id'])) throw new RuntimeException('json inválido');
         foreach ($data['contacts'] ?? [] as $cid) {
             $cid = (int) $cid;
-            foreach (['email_events', 'email_messages', 'lead_timeline', 'apollo_prospecting_log', 'sequence_participants'] as $t) {
+            foreach (['email_events', 'email_messages', 'whatsapp_messages', 'lead_timeline', 'apollo_prospecting_log', 'sequence_participants'] as $t) {
                 try { $db->query("DELETE FROM {$t} WHERE contact_id = ?", [$cid]); } catch (Throwable $e) {}
             }
             $db->delete('whatsapp_contacts', 'id = ?', [$cid]);
@@ -93,6 +117,7 @@ try {
         if (!empty($data['campaignId'])) $db->delete('apollo_campaigns', 'id = ?', [(int) $data['campaignId']]);
         if (!empty($data['sequenceId'])) $db->delete('email_sequences', 'id = ?', [(int) $data['sequenceId']]);
         if (!empty($data['accountId'])) $db->delete('email_accounts', 'id = ?', [(int) $data['accountId']]);
+        if (!empty($data['instanceId'])) $db->delete('whatsapp_instances', 'id = ?', [(int) $data['instanceId']]);
         $adminId = (int) $data['admin']['id'];
         foreach (['notifications', 'user_activity_log', 'user_login_history', 'activity_logs'] as $t) {
             try { $db->delete($t, 'user_id = ?', [$adminId]); } catch (Throwable $e) {}

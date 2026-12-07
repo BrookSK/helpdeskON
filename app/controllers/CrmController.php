@@ -1612,7 +1612,16 @@ class CrmController extends Controller
             }
         }
 
+        // WhatsApp no mesmo período (cards ao lado dos de e-mail).
+        $whatsappReport = null;
+        try {
+            $whatsappReport = (new WhatsappReport())->build($period['start'], $period['end'], (int) ($emailReport['totals']['sent'] ?? 0));
+        } catch (\Throwable $e) {
+            Logger::error('whatsappDashboard falhou', ['error' => $e->getMessage()]);
+        }
+
         $this->view('crm/dashboard', [
+            'whatsappReport' => $whatsappReport,
             'user' => $user, 'stats' => $stats, 'trend' => $trend,
             'emailTrend' => $emailTrend,
             'emailModuleReady' => $emailModuleReady, 'abResults' => $abResults,

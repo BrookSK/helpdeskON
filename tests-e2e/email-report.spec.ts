@@ -90,6 +90,36 @@ test.describe('desktop', () => {
     await page.screenshot({ path: testInfo.outputPath('relatorio-emails.png'), fullPage: true });
   });
 
+  test('cards de WhatsApp e total de mensagens no mesmo período', async ({ page }) => {
+    await login(page);
+    await page.goto(reportUrl());
+    const wa = (key: string) => page.locator(`#whatsapp-totals [data-metric="${key}"]`);
+    await expect(page.locator('#whatsapp-report')).toContainText('10/04/2031 a 11/04/2031');
+    // 5 pela sequência (4 no dia 1 + follow-up do Caio) + 1 da equipe; aviso interno não conta
+    await expect(wa('sent')).toHaveText('6');
+    await expect(page.locator('#whatsapp-totals')).toContainText('5 pela sequência · 1 pela equipe');
+    await expect(wa('reached')).toHaveText('5');
+    await expect(wa('replied')).toHaveText('2');
+    await expect(page.locator('#whatsapp-totals')).toContainText('40% de resposta');
+    await expect(wa('received')).toHaveText('2');
+    await expect(wa('failed')).toHaveText('1');
+    await expect(wa('all_sent')).toHaveText('17');
+    await expect(page.locator('#whatsapp-totals')).toContainText('11 e-mails + 6 WhatsApp');
+
+    // O WhatsApp fica logo abaixo dos cards de e-mail
+    const emailBottom = await page.locator('#email-totals').evaluate(el => el.getBoundingClientRect().bottom);
+    const waTop = await page.locator('#whatsapp-report').evaluate(el => el.getBoundingClientRect().top);
+    const leadersTop = await page.locator('#email-leaders').evaluate(el => el.getBoundingClientRect().top);
+    expect(waTop).toBeGreaterThanOrEqual(emailBottom);
+    expect(waTop).toBeLessThan(leadersTop);
+
+    // Só o dia 2: follow-up do Caio + resposta da Bia
+    await page.goto(`/crm/dashboard?period=custom&start=${fx.d2}&end=${fx.d2}`);
+    await expect(wa('sent')).toHaveText('1');
+    await expect(wa('received')).toHaveText('1');
+    await expect(wa('failed')).toHaveText('0');
+  });
+
   test('trocar o período pelos botões e pelas datas', async ({ page }) => {
     await login(page);
     await page.goto(reportUrl());

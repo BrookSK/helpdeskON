@@ -81,6 +81,7 @@
 
     <!-- Métricas de E-mail (prospecção + sequências): relatório do período -->
     <?php require APP_PATH . '/views/crm/_email_report.php'; ?>
+
     <?php if (true): ?>
 
     <?php if (!empty($emailModuleReady)): ?>
