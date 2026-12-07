@@ -120,6 +120,35 @@ final class CommercialDashboardRules
         return array_values(array_unique(array_map(fn($r) => (int) ($r['user_id'] ?? 0), $rows)));
     }
 
+    /**
+     * Largura (0–100%) da barrinha de uma linha do painel: o valor da linha em relação
+     * ao número principal do painel (ex.: realizadas sobre o total de reuniões).
+     */
+    public static function barPercent($value, $base): int
+    {
+        $v = max(0, (float) $value);
+        $b = (float) $base;
+        if ($b <= 0) return 0;
+        return (int) min(100, round($v * 100 / $b));
+    }
+
+    /** Taxa de resposta do WhatsApp: responderam ÷ (responderam + sem resposta), em %. */
+    public static function replyRate($replied, $noReply): float
+    {
+        $r = max(0, (int) $replied);
+        $base = $r + max(0, (int) $noReply);
+        return $base > 0 ? round($r * 100 / $base, 1) : 0.0;
+    }
+
+    /** Rótulo do atalho de período que bate com as datas escolhidas (ou null). */
+    public static function activePreset(array $presets, string $start, string $end): ?string
+    {
+        foreach ($presets as $label => $range) {
+            if (($range[0] ?? null) === $start && ($range[1] ?? null) === $end) return (string) $label;
+        }
+        return null;
+    }
+
     /** Atalhos de período do filtro: [rótulo => [início, fim]]. */
     public static function periodPresets(?string $today = null): array
     {

@@ -18,113 +18,170 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
 ?>
 
 <div class="main-content">
-    <!-- Header -->
-    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <?php
+    // Cabeçalho: período e quem está sendo visto (igual ao filtro).
+    $who = 'Equipe comercial';
+    foreach (($comerciais ?? []) as $c) if ((string) $filterUserId !== '' && (int) $filterUserId === (int) $c['id']) $who = $c['name'];
+    if ($who === 'Equipe comercial' && !empty($includeTeam)) $who = 'Equipe comercial + administradores';
+    $fmtDate = fn($d) => $d ? date('d/m/Y', strtotime($d)) : '';
+    $presets = $periodPresets ?? [];
+    $activePreset = CommercialDashboardRules::activePreset($presets, (string) $startDate, (string) $endDate);
+    $bar = fn($v, $base) => CommercialDashboardRules::barPercent($v, $base);
+    $waRate = CommercialDashboardRules::replyRate($totals['contacts_replied'], $totals['contacts_no_reply']);
+    $pctTxt = fn($v) => rtrim(rtrim(number_format((float) $v, 1, ',', ''), '0'), ',') . '%';
+    // Linha de painel: rótulo (+ explicação), barrinha opcional e valor.
+    $panelRow = function (string $label, $value, ?int $barPct = null, ?string $sub = null, string $metric = '', string $subClass = '') {
+        $m = $metric !== '' ? ' data-metric="' . escape($metric) . '"' : '';
+        echo '<div class="cd-row"><div class="cd-row-l"><div class="cd-row-t">' . escape($label) . '</div>'
+            . ($sub !== null ? '<div class="cd-row-s ' . $subClass . '">' . $sub . '</div>' : '') . '</div>'
+            . ($barPct !== null ? '<div class="cd-bar" aria-hidden="true"><span style="width:' . $barPct . '%"></span></div>' : '')
+            . '<div class="cd-row-v' . ((string) $value === '0' || (string) $value === '0%' ? ' is-zero' : '') . '"' . $m . '>' . escape((string) $value) . '</div></div>';
+    };
+    ?>
+
+    <!-- Cabeçalho -->
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
         <div>
-            <h5 class="mb-0 fw-semibold"><i class="bi bi-bar-chart-line"></i> Dashboard Comercial</h5>
-            <small class="text-muted">Performance de reuniões e contatos</small>
+            <h4 class="cd-title mb-0">Dashboard Comercial</h4>
+            <div class="cd-subtitle" id="cd-subtitle"><?= escape($fmtDate($startDate) . ' a ' . $fmtDate($endDate)) ?> · <?= escape($who) ?></div>
         </div>
-        <a href="<?= baseUrl('agenda') ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left"></i> Agenda</a>
+        <a href="<?= baseUrl('agenda') ?>" class="btn btn-sm btn-outline-secondary bg-white"><i class="bi bi-arrow-left"></i> Agenda</a>
     </div>
 
     <!-- Filtros -->
-    <div class="card mb-3">
-        <div class="card-body py-2 px-3">
-            <form method="GET" class="d-flex flex-wrap align-items-end gap-3">
-                <div>
-                    <label class="form-label small mb-0">Início</label>
-                    <input type="date" name="start" class="form-control form-control-sm" value="<?= escape($startDate) ?>">
-                </div>
-                <div>
-                    <label class="form-label small mb-0">Fim</label>
-                    <input type="date" name="end" class="form-control form-control-sm" value="<?= escape($endDate) ?>">
-                </div>
-                <?php if ($isAdmin): ?>
-                <div>
-                    <label class="form-label small mb-0">Usuário</label>
-                    <select name="user_id" class="form-select form-select-sm">
-                        <option value="">Equipe comercial</option>
-                        <?php foreach ($comerciais as $c): ?>
-                        <option value="<?= $c['id'] ?>" <?= $filterUserId == $c['id'] ? 'selected' : '' ?>><?= escape($c['name']) ?> (<?= roleLabel($c['role']) ?>)</option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-                <div class="form-check mb-1">
-                    <input class="form-check-input" type="checkbox" name="incluir_equipe" value="1" id="incEquipe" <?= !empty($includeTeam) ? 'checked' : '' ?>>
-                    <label class="form-check-label small" for="incEquipe">Incluir administradores</label>
-                </div>
-                <?php endif; ?>
-                <div>
-                    <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-funnel"></i> Filtrar</button>
-                </div>
-            </form>
-            <div class="d-flex flex-wrap gap-1 mt-2">
-                <?php foreach (($periodPresets ?? []) as $label => $range): ?>
-                <a class="btn btn-sm btn-outline-secondary py-0 px-2" style="font-size:.75rem"
+    <form method="GET" class="cd-filters mb-3" id="cd-filters">
+        <div class="d-flex flex-wrap align-items-center gap-2">
+            <div class="cd-seg" role="group" aria-label="Período">
+                <?php foreach ($presets as $label => $range): ?>
+                <a class="<?= $activePreset === $label ? 'active' : '' ?>" data-preset="<?= escape($label) ?>"
                    href="?<?= escape(http_build_query(array_filter(['start' => $range[0], 'end' => $range[1], 'user_id' => $filterUserId ?: null, 'incluir_equipe' => !empty($includeTeam) ? 1 : null]))) ?>"><?= escape($label) ?></a>
                 <?php endforeach; ?>
             </div>
+            <input type="date" name="start" class="form-control form-control-sm cd-input" value="<?= escape($startDate) ?>" aria-label="Início">
+            <input type="date" name="end" class="form-control form-control-sm cd-input" value="<?= escape($endDate) ?>" aria-label="Fim">
+            <?php if ($isAdmin): ?>
+            <select name="user_id" class="form-select form-select-sm cd-input" aria-label="Pessoa">
+                <option value="">Equipe comercial</option>
+                <?php foreach ($comerciais as $c): ?>
+                <option value="<?= $c['id'] ?>" <?= $filterUserId == $c['id'] ? 'selected' : '' ?>><?= escape($c['name']) ?> (<?= roleLabel($c['role']) ?>)</option>
+                <?php endforeach; ?>
+            </select>
+            <?php endif; ?>
         </div>
-    </div>
+        <div class="d-flex flex-wrap align-items-center gap-3 mt-2">
+            <?php if ($isAdmin): ?>
+            <div class="form-check mb-0">
+                <input class="form-check-input" type="checkbox" name="incluir_equipe" value="1" id="incEquipe" <?= !empty($includeTeam) ? 'checked' : '' ?>>
+                <label class="form-check-label small" for="incEquipe">Incluir administradores</label>
+            </div>
+            <?php endif; ?>
+            <button type="submit" class="btn btn-sm btn-primary px-3 fw-semibold">Filtrar</button>
+        </div>
+    </form>
 
-    <!-- Métricas -->
-    <div class="row g-2 mb-3">
-        <div class="col-6 col-md-3"><div class="mc" style="border-color:#1565c0"><span class="mc-v" style="color:#1565c0"><?= $totals['total_meetings'] ?></span><span class="mc-l">Reuniões</span></div></div>
-        <div class="col-6 col-md-3"><div class="mc" style="border-color:#2e7d32"><span class="mc-v" style="color:#2e7d32"><?= $totals['realizada'] ?></span><span class="mc-l">Realizadas</span></div></div>
-        <div class="col-6 col-md-3"><div class="mc" style="border-color:#6a1b9a"><span class="mc-v" style="color:#6a1b9a"><?= $totals['convertida'] ?></span><span class="mc-l">Convertidas</span></div></div>
-        <div class="col-6 col-md-3"><div class="mc" style="border-color:#00897b"><span class="mc-v" style="color:#00897b"><?= $conversionRate ?>%</span><span class="mc-l">Taxa Conversão</span></div></div>
-    </div>
-    <div class="row g-2 mb-3">
-        <div class="col-6 col-md-3"><div class="mc" style="border-color:#e65100"><span class="mc-v" style="color:#e65100"><?= $totals['remarcada'] ?></span><span class="mc-l">Remarcadas</span></div></div>
-        <div class="col-6 col-md-3"><div class="mc" style="border-color:#c62828"><span class="mc-v" style="color:#c62828"><?= $totals['cancelada'] ?></span><span class="mc-l">Canceladas</span></div></div>
-        <div class="col-6 col-md-3"><div class="mc" style="border-color:#455a64"><span class="mc-v" style="color:#455a64"><?= $totals['contacts_contacted'] ?></span><span class="mc-l">Contatos Alcançados</span></div></div>
-        <div class="col-6 col-md-3"><div class="mc" style="border-color:#455a64"><span class="mc-v" style="color:#455a64"><?= $totals['unique_contacts'] ?></span><span class="mc-l">Contatos Únicos</span></div></div>
-    </div>
+    <!-- Painéis -->
+    <div class="row g-3 mb-3">
+        <!-- Reuniões -->
+        <div class="col-lg-6">
+            <section class="cd-panel" id="panel-meetings">
+                <header class="cd-head">
+                    <div><h6 class="cd-h">Reuniões</h6><div class="cd-src">Fonte: Agenda</div></div>
+                    <button type="button" class="cd-toggle" data-bs-toggle="collapse" data-bs-target="#panel-meetings-body" aria-expanded="true" aria-label="Recolher"><i class="bi bi-chevron-down"></i></button>
+                </header>
+                <div class="collapse show" id="panel-meetings-body">
+                    <div class="cd-hero"><span class="cd-hero-v" data-metric="total_meetings"><?= $fmt($totals['total_meetings']) ?></span><span class="cd-hero-u">reuniões</span></div>
+                    <?php
+                    $base = $totals['total_meetings'];
+                    $panelRow('Realizadas', $fmt($totals['realizada']), $bar($totals['realizada'], $base), null, 'realizada');
+                    $panelRow('Convertidas', $fmt($totals['convertida']), $bar($totals['convertida'], $base), null, 'convertida');
+                    $panelRow('Taxa de conversão', $pctTxt($conversionRate), null, null, 'conversion_rate');
+                    $panelRow('Remarcadas', $fmt($totals['remarcada']), $bar($totals['remarcada'], $base), null, 'remarcada');
+                    $panelRow('Canceladas', $fmt($totals['cancelada']), $bar($totals['cancelada'], $base), null, 'cancelada');
+                    $panelRow('Contatos alcançados', $fmt($totals['contacts_contacted']), $bar($totals['contacts_contacted'], $base), null, 'contacts_contacted');
+                    $panelRow('Contatos únicos', $fmt($totals['unique_contacts']), $bar($totals['unique_contacts'], $base), null, 'unique_contacts');
+                    ?>
+                </div>
+            </section>
+        </div>
 
-    <!-- Prospecção: mesmos números do Dashboard CRM, Sequências e Prospecção automática -->
-    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
-        <h6 class="mb-0 small fw-semibold text-uppercase text-muted"><i class="bi bi-funnel"></i> Prospecção e e-mails</h6>
-        <a href="<?= escape($crmCheckUrl ?? baseUrl('crm/dashboard')) ?>" class="small" id="crm-check-link"><i class="bi bi-box-arrow-up-right"></i> Conferir no Dashboard CRM (mesmo período)</a>
-    </div>
-    <div class="row g-2 mb-1" id="prosp-totals">
-        <div class="col-6 col-md"><div class="mc" style="border-color:#ef6c00"><span class="mc-v" style="color:#ef6c00" data-metric="leads_captured"><?= $fmt($totals['leads_captured']) ?></span><span class="mc-l"><i class="bi bi-robot"></i> Leads captados</span><span class="mc-sub">Pela Prospecção automática</span></div></div>
-        <div class="col-6 col-md"><div class="mc" style="border-color:#5e35b1"><span class="mc-v" style="color:#5e35b1" data-metric="seq_enrolled"><?= $fmt($totals['seq_enrolled']) ?></span><span class="mc-l"><i class="bi bi-diagram-3"></i> Entraram em sequência</span><span class="mc-sub">Inscrições nas Sequências</span></div></div>
-        <div class="col-6 col-md"><div class="mc" style="border-color:#455a64"><span class="mc-v" style="color:#455a64" data-metric="leads_new"><?= $fmt($totals['leads_new']) ?></span><span class="mc-l"><i class="bi bi-person-plus"></i> Leads adicionados</span><span class="mc-sub">Todas as origens</span></div></div>
-        <div class="col-6 col-md"><div class="mc" style="border-color:#e65100"><span class="mc-v" style="color:#e65100" data-metric="emails_sent"><?= $fmt($totals['emails_sent']) ?></span><span class="mc-l"><i class="bi bi-envelope"></i> E-mails enviados</span>
-            <span class="mc-sub" data-metric="emails_breakdown"><?= $fmt($totals['emails_sent_sequence']) ?> por sequência · <?= $fmt($totals['emails_sent_manual']) ?> manuais<?= $totals['emails_untracked'] ? ' · +' . $fmt($totals['emails_untracked']) . ' sem rastreio' : '' ?></span></div></div>
-        <div class="col-6 col-md"><div class="mc" style="border-color:#2e7d32"><span class="mc-v" style="color:#2e7d32" data-metric="emails_replied"><?= $fmt($totals['emails_replied']) ?></span><span class="mc-l"><i class="bi bi-reply"></i> E-mails respondidos</span><span class="mc-sub"><?= $fmt($totals['emails_failed']) ?> falharam no envio</span></div></div>
-    </div>
-    <details class="small text-muted mb-3" id="prosp-help">
-        <summary class="text-primary" style="cursor:pointer;">De onde vêm estes números (e como conferir nas outras telas)</summary>
-        <ul class="mb-0 ps-3 mt-1">
-            <li><strong>Leads captados</strong>: leads diferentes que as campanhas da Prospecção automática colocaram numa sequência no período. Com "Todo o período" é a soma do "Campanha: N no total" das campanhas.</li>
-            <li><strong>Entraram em sequência</strong>: inscrições de leads nas sequências no período. Com "Todo o período" é a soma do "N leads" dos cartões da tela Sequências. É o mesmo "entraram em sequência" do Dashboard CRM.</li>
-            <li><strong>Leads adicionados</strong> e <strong>E-mails enviados/respondidos</strong>: mesmos números do relatório de e-mails do Dashboard CRM. "Por sequência" é o que a Prospecção automática mostra em "E-mails enviados" para os mesmos dias.</li>
-            <li>Quem recebe cada número é o responsável do lead. Administradores e leads sem responsável ficam na linha "Outros" da tabela, para a soma fechar com as outras telas.</li>
-            <li>Os totais só batem com o mesmo período nas duas telas. O relatório do Dashboard CRM vai até 366 dias.</li>
-        </ul>
-    </details>
+        <!-- Prospecção e e-mails: mesmos números do Dashboard CRM, Sequências e Prospecção automática -->
+        <div class="col-lg-6">
+            <section class="cd-panel" id="panel-prospecting">
+                <header class="cd-head">
+                    <div><h6 class="cd-h">Prospecção e e-mails</h6><div class="cd-src">A fonte de cada número está abaixo dele</div></div>
+                    <button type="button" class="cd-toggle" data-bs-toggle="collapse" data-bs-target="#panel-prospecting-body" aria-expanded="true" aria-label="Recolher"><i class="bi bi-chevron-down"></i></button>
+                </header>
+                <div class="collapse show" id="panel-prospecting-body">
+                    <div id="prosp-totals">
+                        <div class="cd-hero"><span class="cd-hero-v" data-metric="leads_captured"><?= $fmt($totals['leads_captured']) ?></span><span class="cd-hero-u">leads captados</span><span class="cd-hero-n">· Pela Prospecção automática</span></div>
+                        <?php
+                        $panelRow('Entraram em sequência', $fmt($totals['seq_enrolled']), null, 'Inscrições nas Sequências', 'seq_enrolled');
+                        $panelRow('Leads adicionados', $fmt($totals['leads_new']), null, 'Todas as origens', 'leads_new');
+                        $breakdown = '<span data-metric="emails_breakdown">' . escape($fmt($totals['emails_sent_sequence']) . ' por sequência · ' . $fmt($totals['emails_sent_manual']) . ' manuais'
+                            . ($totals['emails_untracked'] ? ' · +' . $fmt($totals['emails_untracked']) . ' sem rastreio' : '')) . '</span>';
+                        $panelRow('E-mails enviados', $fmt($totals['emails_sent']), null, $breakdown, 'emails_sent');
+                        $panelRow('E-mails respondidos', $fmt($totals['emails_replied']), null, escape($fmt($totals['emails_failed']) . ' falharam no envio'), 'emails_replied', $totals['emails_failed'] ? 'text-danger' : '');
+                        ?>
+                    </div>
+                    <a href="<?= escape($crmCheckUrl ?? baseUrl('crm/dashboard')) ?>" class="cd-link" id="crm-check-link">Conferir no Dashboard CRM (mesmo período) <i class="bi bi-box-arrow-up-right"></i></a>
+                    <details class="small text-muted mt-2" id="prosp-help">
+                        <summary>De onde vêm estes números</summary>
+                        <ul class="mb-0 ps-3 mt-1">
+                            <li><strong>Leads captados</strong>: leads diferentes que as campanhas da Prospecção automática colocaram numa sequência no período. Com "Todo o período" é a soma do "Campanha: N no total" das campanhas.</li>
+                            <li><strong>Entraram em sequência</strong>: inscrições de leads nas sequências no período. Com "Todo o período" é a soma do "N leads" dos cartões da tela Sequências. É o mesmo "entraram em sequência" do Dashboard CRM.</li>
+                            <li><strong>Leads adicionados</strong> e <strong>E-mails enviados/respondidos</strong>: mesmos números do relatório de e-mails do Dashboard CRM. "Por sequência" é o que a Prospecção automática mostra em "E-mails enviados" para os mesmos dias.</li>
+                            <li>Quem recebe cada número é o responsável do lead. Administradores e leads sem responsável ficam na linha "Outros" da tabela, para a soma fechar com as outras telas.</li>
+                            <li>Os totais só batem com o mesmo período nas duas telas. O relatório do Dashboard CRM vai até 366 dias.</li>
+                        </ul>
+                    </details>
+                </div>
+            </section>
+        </div>
 
-    <!-- WhatsApp -->
-    <div class="row g-2 mb-3">
-        <div class="col-6 col-md-3"><div class="mc" style="border-color:#1976d2"><span class="mc-v" style="color:#1976d2"><?= $fmt($totals['messages_sent']) ?></span><span class="mc-l"><i class="bi bi-whatsapp"></i> Mensagens Enviadas</span></div></div>
-        <div class="col-6 col-md-3"><div class="mc" style="border-color:#7b1fa2"><span class="mc-v" style="color:#7b1fa2"><?= $fmt($totals['messages_received']) ?></span><span class="mc-l">Mensagens Recebidas</span></div></div>
-        <div class="col-6 col-md-3"><div class="mc" style="border-color:#2e7d32"><span class="mc-v" style="color:#2e7d32"><?= $totals['contacts_replied'] ?></span><span class="mc-l">Responderam</span></div></div>
-        <div class="col-6 col-md-3"><div class="mc" style="border-color:#c62828"><span class="mc-v" style="color:#c62828"><?= $totals['contacts_no_reply'] ?></span><span class="mc-l">Sem Resposta</span></div></div>
-    </div>
+        <!-- Mensagens (WhatsApp) -->
+        <div class="col-lg-6">
+            <section class="cd-panel" id="panel-messages">
+                <header class="cd-head">
+                    <div><h6 class="cd-h">Mensagens</h6><div class="cd-src">Fonte: WhatsApp</div></div>
+                    <button type="button" class="cd-toggle" data-bs-toggle="collapse" data-bs-target="#panel-messages-body" aria-expanded="true" aria-label="Recolher"><i class="bi bi-chevron-down"></i></button>
+                </header>
+                <div class="collapse show" id="panel-messages-body">
+                    <div class="cd-hero"><span class="cd-hero-v" data-metric="messages_sent"><?= $fmt($totals['messages_sent']) ?></span><span class="cd-hero-u">enviadas</span></div>
+                    <?php
+                    $base = $totals['messages_sent'];
+                    $panelRow('Recebidas', $fmt($totals['messages_received']), $bar($totals['messages_received'], $base), null, 'messages_received');
+                    $panelRow('Responderam', $fmt($totals['contacts_replied']), $bar($totals['contacts_replied'], $base), null, 'contacts_replied');
+                    $panelRow('Sem resposta', $fmt($totals['contacts_no_reply']), $bar($totals['contacts_no_reply'], $base), null, 'contacts_no_reply');
+                    $panelRow('Taxa de resposta', $pctTxt($waRate), null,
+                        escape('Calculado: ' . $fmt($totals['contacts_replied']) . ' ÷ (' . $fmt($totals['contacts_replied']) . ' + ' . $fmt($totals['contacts_no_reply']) . ')'), 'wa_reply_rate');
+                    ?>
+                </div>
+            </section>
+        </div>
 
-    <!-- Fechamento -->
-    <div class="row g-2 mb-3">
-        <div class="col-6 col-md-4"><div class="mc" style="border-color:#2e7d32"><span class="mc-v" style="color:#2e7d32"><?= $totals['closed_self'] ?></span><span class="mc-l"><i class="bi bi-trophy"></i> Fechou Próprio</span><span class="mc-sub">Trouxe o lead e fechou</span></div></div>
-        <div class="col-6 col-md-4"><div class="mc" style="border-color:#1565c0"><span class="mc-v" style="color:#1565c0"><?= $totals['closed_by_others'] ?></span><span class="mc-l"><i class="bi bi-people"></i> Outro Fechou</span><span class="mc-sub">Trouxe o lead, outro fechou</span></div></div>
-        <div class="col-6 col-md-4"><div class="mc" style="border-color:#7b1fa2"><span class="mc-v" style="color:#7b1fa2"><?= $totals['closed_for_others'] ?></span><span class="mc-l"><i class="bi bi-hand-thumbs-up"></i> Fechou por Outros</span><span class="mc-sub">Fechou leads de outra pessoa</span></div></div>
+        <!-- Fechamentos -->
+        <div class="col-lg-6">
+            <section class="cd-panel" id="panel-closings">
+                <header class="cd-head">
+                    <div><h6 class="cd-h">Fechamentos</h6><div class="cd-src">Fonte: Leads fechados</div></div>
+                    <button type="button" class="cd-toggle" data-bs-toggle="collapse" data-bs-target="#panel-closings-body" aria-expanded="true" aria-label="Recolher"><i class="bi bi-chevron-down"></i></button>
+                </header>
+                <div class="collapse show" id="panel-closings-body">
+                    <div class="cd-hero"><span class="cd-hero-v<?= (int) $totals['closed_self'] === 0 ? ' is-zero' : '' ?>" data-metric="closed_self"><?= $fmt($totals['closed_self']) ?></span><span class="cd-hero-u">fechou próprio</span><span class="cd-hero-n">· Trouxe o lead e fechou</span></div>
+                    <?php
+                    $panelRow('Outro fechou', $fmt($totals['closed_by_others']), null, 'Trouxe o lead, outro fechou', 'closed_by_others');
+                    $panelRow('Fechou por outros', $fmt($totals['closed_for_others']), null, 'Fechou leads de outra pessoa', 'closed_for_others');
+                    ?>
+                </div>
+            </section>
+        </div>
     </div>
 
     <!-- Tabela comparativa -->
     <?php if (count($tableRows) > 0): ?>
-    <div class="card mb-4">
-        <div class="card-header bg-white d-flex justify-content-between align-items-center">
-            <h6 class="mb-0 fw-semibold"><i class="bi bi-people"></i> Comparativo por Pessoa</h6>
+    <div class="card cd-card mb-4">
+        <div class="card-header bg-white d-flex justify-content-between align-items-center py-3">
+            <h6 class="cd-h"><i class="bi bi-people"></i> Comparativo por pessoa</h6>
         </div>
         <div class="card-body p-0">
             <div class="table-responsive">
@@ -189,16 +246,16 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
     <!-- Gráficos -->
     <div class="row g-3">
         <div class="col-lg-8">
-            <div class="card h-100">
-                <div class="card-header bg-white"><h6 class="mb-0">Evolução Mensal de Reuniões</h6></div>
+            <div class="card cd-card h-100">
+                <div class="card-header py-3"><h6 class="cd-h">Evolução mensal de reuniões</h6></div>
                 <div class="card-body">
                     <canvas id="trendChart" style="max-height:300px;"></canvas>
                 </div>
             </div>
         </div>
         <div class="col-lg-4">
-            <div class="card h-100">
-                <div class="card-header bg-white"><h6 class="mb-0">Distribuição de Status</h6></div>
+            <div class="card cd-card h-100">
+                <div class="card-header py-3"><h6 class="cd-h">Distribuição de status</h6></div>
                 <div class="card-body d-flex align-items-center justify-content-center">
                     <canvas id="pieChart" style="max-height:280px;"></canvas>
                 </div>
@@ -208,13 +265,43 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
 </div>
 
 <style>
-.mc { background: #fff; border-left: 4px solid #ddd; border-radius: 6px; padding: 10px 14px; box-shadow: 0 1px 3px rgba(0,0,0,0.04); height: 100%; }
-.mc-v { display: block; font-size: 1.3rem; font-weight: 700; line-height: 1.2; }
-.mc-l { display: block; font-size: 0.7rem; color: #555; font-weight: 600; text-transform: uppercase; letter-spacing: .2px; margin-top: 2px; }
-.mc-sub { display: block; font-size: 0.6rem; color: #999; margin-top: 1px; }
-.stat-card { border-left: 4px solid #ddd; padding: 12px 16px; }
-.stat-label { font-size: 0.72rem; color: #667; font-weight: 600; text-transform: uppercase; letter-spacing: .3px; margin-bottom: 2px; }
-.stat-value { font-size: 1.4rem; font-weight: 700; }
+/* Dashboard Comercial: painéis por fonte, números em destaque e linhas limpas. */
+.cd-title { font-weight: 700; color: #1f2937; letter-spacing: -.2px; }
+.cd-subtitle { font-size: .82rem; color: #6b7280; margin-top: 2px; }
+.cd-filters .cd-input { width: auto; min-width: 150px; height: 38px; border-radius: 8px; }
+.cd-seg { display: inline-flex; flex-wrap: wrap; background: #e9edf2; border-radius: 10px; padding: 3px; gap: 2px; }
+.cd-seg a { font-size: .78rem; font-weight: 600; color: #4b5563; text-decoration: none; padding: 7px 12px; border-radius: 8px; white-space: nowrap; }
+.cd-seg a:hover { color: #111827; }
+.cd-seg a.active { background: #fff; color: #0f766e; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.cd-panel { background: #fff; border: 1px solid #e5e8ec; border-radius: 14px; padding: 18px 20px 14px; height: 100%; box-shadow: 0 1px 2px rgba(16,24,40,.03); }
+.cd-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.cd-h { margin: 0; font-weight: 700; color: #1f2937; font-size: .98rem; }
+.cd-src { font-size: .72rem; color: #6b7280; }
+.cd-toggle { border: 0; background: transparent; color: #6b7280; padding: 2px 6px; border-radius: 6px; }
+.cd-toggle:hover { background: #f3f4f6; }
+.cd-toggle i { display: inline-block; transition: transform .15s; }
+.cd-toggle.collapsed i { transform: rotate(-90deg); }
+.cd-hero { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; padding: 12px 0 14px; border-bottom: 1px solid #eef0f3; }
+.cd-hero-v { font-size: 2.3rem; font-weight: 800; color: #1f2937; line-height: 1; }
+.cd-hero-v.is-zero { color: #9ca3af; }
+.cd-hero-u { font-size: .95rem; color: #374151; font-weight: 500; }
+.cd-hero-n { font-size: .72rem; color: #6b7280; }
+.cd-row { display: flex; align-items: center; gap: 14px; padding: 10px 0; border-bottom: 1px solid #eef0f3; }
+.cd-row:last-child { border-bottom: 0; }
+.cd-row-l { flex: 1; min-width: 0; }
+.cd-row-t { font-size: .86rem; color: #374151; }
+.cd-row-s { font-size: .7rem; color: #6b7280; }
+.cd-bar { width: 64px; height: 5px; background: #e5e7eb; border-radius: 99px; overflow: hidden; flex-shrink: 0; }
+.cd-bar span { display: block; height: 100%; background: #0f766e; border-radius: 99px; }
+.cd-row-v { min-width: 48px; text-align: right; font-weight: 700; font-size: 1.02rem; color: #1f2937; font-variant-numeric: tabular-nums; }
+.cd-row-v.is-zero { color: #9ca3af; }
+.cd-link { display: inline-block; margin-top: 10px; font-size: .78rem; font-weight: 600; color: #0f5e9c; }
+.cd-card { border: 1px solid #e5e8ec; border-radius: 14px; overflow: hidden; }
+.cd-card .card-header { background: #fff; border-bottom: 1px solid #eef0f3; }
+@media (max-width: 575.98px) {
+    .cd-filters .cd-input { min-width: 0; flex: 1 1 140px; }
+    .cd-hero-v { font-size: 2rem; }
+}
 </style>
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>

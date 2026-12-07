@@ -140,4 +140,30 @@ class CommercialDashboardRulesTest extends TestCase
         $this->assertSame(['2026-11-16', '2026-12-15'], $p['Últimos 30 dias']);
         $this->assertSame(['2000-01-01', '2026-12-15'], $p['Todo o período']);
     }
+
+    public function testAtalhoAtivoBateComAsDatas(): void
+    {
+        $p = CommercialDashboardRules::periodPresets('2026-12-15');
+        $this->assertSame('Mês atual', CommercialDashboardRules::activePreset($p, '2026-12-01', '2026-12-31'));
+        $this->assertSame('Últimos 30 dias', CommercialDashboardRules::activePreset($p, '2026-11-16', '2026-12-15'));
+        $this->assertNull(CommercialDashboardRules::activePreset($p, '2026-12-02', '2026-12-31'), 'datas soltas: nenhum atalho');
+    }
+
+    public function testBarraDoPainelEhOValorSobreONumeroPrincipal(): void
+    {
+        // Contatos alcançados 63 de 119 reuniões; recebidas 79 de 511 mensagens
+        $this->assertSame(53, CommercialDashboardRules::barPercent(63, 119));
+        $this->assertSame(15, CommercialDashboardRules::barPercent(79, 511));
+        $this->assertSame(0, CommercialDashboardRules::barPercent(5, 0), 'sem base: barra vazia');
+        $this->assertSame(100, CommercialDashboardRules::barPercent(300, 119), 'nunca passa de 100%');
+        $this->assertSame(0, CommercialDashboardRules::barPercent(-3, 10));
+    }
+
+    public function testTaxaDeRespostaDoWhatsapp(): void
+    {
+        // 17 ÷ (17 + 46) = 27%
+        $this->assertSame(27.0, CommercialDashboardRules::replyRate(17, 46));
+        $this->assertSame(0.0, CommercialDashboardRules::replyRate(0, 0));
+        $this->assertSame(100.0, CommercialDashboardRules::replyRate(4, 0));
+    }
 }

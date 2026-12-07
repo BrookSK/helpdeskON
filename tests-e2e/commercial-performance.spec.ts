@@ -75,6 +75,45 @@ test('mesmos números do Dashboard CRM no mesmo período (pelo link da tela)', a
   await expect(page.locator('#email-totals')).toContainText(`${enrolled} entraram em sequência`);
 });
 
+test('layout em painéis: Reuniões, Prospecção e e-mails, Mensagens e Fechamentos', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await login(page);
+  await page.goto(perfUrl());
+
+  const [y1, m1, d1] = fx.d1.split('-'); const [y2, m2, d2] = fx.d2.split('-');
+  await expect(page.locator('#cd-subtitle')).toHaveText(`${d1}/${m1}/${y1} a ${d2}/${m2}/${y2} · Equipe comercial`);
+
+  for (const [id, title, src] of [
+    ['panel-meetings', 'Reuniões', 'Fonte: Agenda'],
+    ['panel-prospecting', 'Prospecção e e-mails', 'A fonte de cada número está abaixo dele'],
+    ['panel-messages', 'Mensagens', 'Fonte: WhatsApp'],
+    ['panel-closings', 'Fechamentos', 'Fonte: Leads fechados'],
+  ]) {
+    const panel = page.locator(`#${id}`);
+    await expect(panel.locator('.cd-h')).toHaveText(title);
+    await expect(panel.locator('.cd-src')).toHaveText(src);
+  }
+  // Dois por linha no desktop
+  const top = async (id: string) => (await page.locator(`#${id}`).boundingBox())!.y;
+  expect(Math.abs(await top('panel-meetings') - await top('panel-prospecting'))).toBeLessThan(2);
+  expect(Math.abs(await top('panel-messages') - await top('panel-closings'))).toBeLessThan(2);
+  expect(await top('panel-messages')).toBeGreaterThan(await top('panel-meetings'));
+
+  // Taxa de resposta mostra a conta
+  await expect(page.locator('#panel-messages')).toContainText('Calculado:');
+
+  // Recolher e abrir um painel pela setinha
+  await page.locator('#panel-meetings .cd-toggle').click();
+  await expect(page.locator('#panel-meetings-body')).toBeHidden();
+  await page.locator('#panel-meetings .cd-toggle').click();
+  await expect(page.locator('#panel-meetings-body')).toBeVisible();
+
+  // Atalho de período fica marcado quando bate com as datas
+  await page.locator('.cd-seg a[data-preset="Mês atual"]').click();
+  await expect(page.locator('.cd-seg a[data-preset="Mês atual"]')).toHaveClass(/active/);
+  await page.screenshot({ path: testInfo.outputPath('dashboard-comercial-paineis.png'), fullPage: true });
+});
+
 test('filtrando a pessoa, só ela aparece e não há "Outros"', async ({ page }) => {
   await login(page);
   await page.goto(`${perfUrl()}&user_id=${fx.salesId}`);
