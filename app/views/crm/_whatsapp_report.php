@@ -1,48 +1,37 @@
 <?php
 /**
- * Dashboard CRM → números de WhatsApp do mesmo período do relatório de e-mails.
+ * Dashboard CRM → painel de WhatsApp do mesmo período do relatório de e-mails.
  * Espera: $period (EmailReportRules::period) e $whatsappReport (WhatsappReport::build) ou null.
+ * Usa o visual de layouts/_dashboard_panels.php (cdRow).
  */
+require_once APP_PATH . '/views/layouts/_dashboard_panels.php';
 $wa = $whatsappReport ?? null;
 $waNum = fn($v) => number_format((int) $v, 0, ',', '.');
 $waPct = fn($v) => rtrim(rtrim(number_format((float) $v, 1, ',', ''), '0'), ',') . '%';
 ?>
-<div id="whatsapp-report" class="mb-3">
-    <h6 class="mb-2 mt-2"><i class="bi bi-whatsapp"></i> WhatsApp <small class="text-muted fw-normal">· <?= escape($period['label']) ?> (mesmo período dos e-mails)</small></h6>
+<section class="cd-panel" id="whatsapp-report">
+    <header class="cd-head">
+        <div><h6 class="cd-h"><i class="bi bi-whatsapp"></i> WhatsApp</h6><div class="cd-src">Fonte: conversas com leads · <?= escape($period['label']) ?></div></div>
+        <button type="button" class="cd-toggle" data-bs-toggle="collapse" data-bs-target="#whatsapp-report-body" aria-expanded="true" aria-label="Recolher"><i class="bi bi-chevron-down"></i></button>
+    </header>
+    <div class="collapse show" id="whatsapp-report-body">
     <?php if (!$wa): ?>
-    <div class="alert alert-danger small mb-0"><i class="bi bi-exclamation-triangle"></i> Não foi possível montar os números de WhatsApp agora. Tente de novo; se continuar, veja o log do servidor (whatsappDashboard).</div>
+        <div class="alert alert-danger small mt-3 mb-0"><i class="bi bi-exclamation-triangle"></i> Não foi possível montar os números de WhatsApp agora. Tente de novo; se continuar, veja o log do servidor (whatsappDashboard).</div>
     <?php else: ?>
-    <div class="row row-cols-2 row-cols-md-3 row-cols-xl-6 g-2" id="whatsapp-totals">
-        <div class="col"><div class="card stat-card h-100" style="border-left-color:#25d366">
-            <div class="stat-label">WhatsApp enviados</div>
-            <div class="stat-value" style="color:#128c4a" data-metric="sent"><?= $waNum($wa['sent']) ?></div>
-            <small class="text-muted"><?= $waNum($wa['seq_sent']) ?> pela sequência · <?= $waNum($wa['team_sent']) ?> pela equipe</small>
-        </div></div>
-        <div class="col"><div class="card stat-card h-100" style="border-left-color:#1565c0">
-            <div class="stat-label">Leads alcançados</div>
-            <div class="stat-value" style="color:#1565c0" data-metric="reached"><?= $waNum($wa['reached']) ?></div>
-            <small class="text-muted">receberam WhatsApp</small>
-        </div></div>
-        <div class="col"><div class="card stat-card h-100" style="border-left-color:#2e7d32">
-            <div class="stat-label">Responderam</div>
-            <div class="stat-value" style="color:#2e7d32" data-metric="replied"><?= $waNum($wa['replied']) ?></div>
-            <small class="text-muted"><?= $waPct($wa['reply_rate']) ?> de resposta</small>
-        </div></div>
-        <div class="col"><div class="card stat-card h-100" style="border-left-color:#00897b">
-            <div class="stat-label">Mensagens recebidas</div>
-            <div class="stat-value" style="color:#00897b" data-metric="received"><?= $waNum($wa['received']) ?></div>
-            <small class="text-muted">dos leads</small>
-        </div></div>
-        <div class="col"><div class="card stat-card h-100" style="border-left-color:#c62828">
-            <div class="stat-label">Falhas no envio</div>
-            <div class="stat-value" style="color:#c62828" data-metric="failed"><?= $waNum($wa['failed']) ?></div>
-            <small class="text-muted">WhatsApp da sequência que não saiu</small>
-        </div></div>
-        <div class="col"><div class="card stat-card h-100" style="border-left-color:#455a64">
-            <div class="stat-label">Total de mensagens</div>
-            <div class="stat-value" style="color:#455a64" data-metric="all_sent"><?= $waNum($wa['all_sent']) ?></div>
-            <small class="text-muted"><?= $waNum($wa['emails_sent']) ?> e-mails + <?= $waNum($wa['sent']) ?> WhatsApp</small>
-        </div></div>
-    </div>
+        <div id="whatsapp-totals">
+            <div class="cd-hero">
+                <span class="cd-hero-v<?= (int) $wa['sent'] === 0 ? ' is-zero' : '' ?>" data-metric="sent"><?= $waNum($wa['sent']) ?></span><span class="cd-hero-u">enviados</span>
+                <span class="cd-hero-sub"><?= $waNum($wa['seq_sent']) ?> pela sequência · <?= $waNum($wa['team_sent']) ?> pela equipe</span>
+            </div>
+            <?php
+            $base = (int) $wa['sent'];
+            cdRow('Leads alcançados', $waNum($wa['reached']), CommercialDashboardRules::barPercent($wa['reached'], $base), 'Receberam WhatsApp', 'reached');
+            cdRow('Responderam', $waNum($wa['replied']), CommercialDashboardRules::barPercent($wa['replied'], $base), escape($waPct($wa['reply_rate']) . ' de resposta'), 'replied');
+            cdRow('Mensagens recebidas', $waNum($wa['received']), CommercialDashboardRules::barPercent($wa['received'], $base), 'Dos leads', 'received');
+            cdRow('Falhas no envio', $waNum($wa['failed']), null, 'WhatsApp da sequência que não saiu', 'failed', '', (int) $wa['failed'] > 0 ? 'text-danger' : '');
+            cdRow('Total de mensagens', $waNum($wa['all_sent']), null, escape($waNum($wa['emails_sent']) . ' e-mails + ' . $waNum($wa['sent']) . ' WhatsApp'), 'all_sent');
+            ?>
+        </div>
     <?php endif; ?>
-</div>
+    </div>
+</section>

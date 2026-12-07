@@ -21,91 +21,92 @@ $leader = $rep['leaders'] ?? [];
 $periodUrl = fn($key) => baseUrl('crm/dashboard?period=' . $key) . '#email-report';
 ?>
 <div id="email-report">
-    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2 mt-2">
-        <h6 class="mb-0"><i class="bi bi-envelope"></i> E-mails de Prospecção & Follow-up <small class="text-muted fw-normal">· <?= escape($period['label']) ?></small></h6>
-        <form method="GET" action="<?= baseUrl('crm/dashboard') ?>#email-report" class="d-flex flex-wrap align-items-center gap-1" id="email-period-form">
-            <div class="btn-group btn-group-sm flex-wrap" role="group" aria-label="Período">
-                <?php foreach (['today', 'yesterday', '7d', '30d', 'month'] as $k): ?>
-                <a class="btn btn-outline-secondary <?= $period['key'] === $k ? 'active' : '' ?>" href="<?= $periodUrl($k) ?>" data-period="<?= $k ?>"><?= escape(EmailReportRules::PERIODS[$k]) ?></a>
-                <?php endforeach; ?>
-            </div>
-            <input type="hidden" name="period" value="custom">
-            <input type="date" name="start" class="form-control form-control-sm" style="width:auto;" value="<?= escape($period['start']) ?>" aria-label="De">
-            <input type="date" name="end" class="form-control form-control-sm" style="width:auto;" value="<?= escape($period['end']) ?>" aria-label="Até">
-            <button type="submit" class="btn btn-sm btn-primary">Aplicar</button>
-        </form>
+    <?php require_once APP_PATH . '/views/layouts/_dashboard_panels.php'; ?>
+    <!-- Período (vale para e-mails e WhatsApp) -->
+    <div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mt-1 mb-2">
+        <div>
+            <div class="cd-section mb-0"><i class="bi bi-envelope"></i> E-mails e WhatsApp do período</div>
+            <div class="cd-subtitle">E-mails de Prospecção &amp; Follow-up · <?= escape($period['label']) ?></div>
+        </div>
     </div>
+    <form method="GET" action="<?= baseUrl('crm/dashboard') ?>#email-report" class="cd-filters d-flex flex-wrap align-items-center gap-2 mb-3" id="email-period-form">
+        <div class="cd-seg" role="group" aria-label="Período">
+            <?php foreach (['today', 'yesterday', '7d', '30d', 'month'] as $k): ?>
+            <a class="<?= $period['key'] === $k ? 'active' : '' ?>" href="<?= $periodUrl($k) ?>" data-period="<?= $k ?>"><?= escape(EmailReportRules::PERIODS[$k]) ?></a>
+            <?php endforeach; ?>
+        </div>
+        <input type="hidden" name="period" value="custom">
+        <input type="date" name="start" class="form-control form-control-sm cd-input" value="<?= escape($period['start']) ?>" aria-label="De">
+        <input type="date" name="end" class="form-control form-control-sm cd-input" value="<?= escape($period['end']) ?>" aria-label="Até">
+        <button type="submit" class="btn btn-sm btn-primary px-3 fw-semibold">Aplicar</button>
+    </form>
 
+    <?php if (empty($emailModuleReady) || !$rep): ?>
     <?php if (empty($emailModuleReady)): ?>
     <div class="alert alert-warning small"><i class="bi bi-exclamation-triangle"></i> O módulo de follow-up ainda não foi ativado no banco. Rode a migration <code>065_followup_sequences_module.sql</code> para começar a registrar métricas de e-mail.</div>
-    <?php require APP_PATH . '/views/crm/_whatsapp_report.php'; ?>
-    <?php elseif (!$rep): ?>
+    <?php else: ?>
     <div class="alert alert-danger small"><i class="bi bi-exclamation-triangle"></i> Não foi possível montar o relatório de e-mails agora. Tente de novo; se continuar, veja o log do servidor (emailDashboard).</div>
-    <?php require APP_PATH . '/views/crm/_whatsapp_report.php'; ?>
+    <?php endif; ?>
+    <div class="row g-3 mb-3"><div class="col-lg-6"><?php require APP_PATH . '/views/crm/_whatsapp_report.php'; ?></div></div>
     <?php else: ?>
 
-    <!-- Totais do período -->
-    <div class="row row-cols-2 row-cols-md-3 row-cols-xl-6 g-2 mb-2" id="email-totals">
-        <div class="col"><div class="card stat-card h-100" style="border-left-color:#1565c0">
-            <div class="stat-label">Enviados</div>
-            <div class="stat-value" style="color:#1565c0" data-metric="sent"><?= $num($t['sent']) ?></div>
-            <small class="text-muted"><?= $num($t['first']) ?> 1º contato · <?= $num($t['followups']) ?> follow-ups<?= $t['auto'] ? ' · ' . $num($t['auto']) . ' respostas automáticas' : '' ?><?= $t['manual'] ? ' · ' . $num($t['manual']) . ' manuais' : '' ?><?= $t['untracked'] ? ' · +' . $num($t['untracked']) . ' sem rastreio' : '' ?></small>
-        </div></div>
-        <div class="col"><div class="card stat-card h-100" style="border-left-color:#00897b">
-            <div class="stat-label">Abertos</div>
-            <div class="stat-value" style="color:#00897b" data-metric="opened"><?= $num($t['opened']) ?></div>
-            <small class="text-muted"><?= $pct($t['open_rate']) ?> de abertura</small>
-        </div></div>
-        <div class="col"><div class="card stat-card h-100" style="border-left-color:#7b1fa2">
-            <div class="stat-label">Clicados</div>
-            <div class="stat-value" style="color:#7b1fa2" data-metric="clicked"><?= $num($t['clicked']) ?></div>
-            <small class="text-muted"><?= $pct($t['click_rate']) ?> de clique</small>
-        </div></div>
-        <div class="col"><div class="card stat-card h-100" style="border-left-color:#2e7d32">
-            <div class="stat-label">Respondidos</div>
-            <div class="stat-value" style="color:#2e7d32" data-metric="replied"><?= $num($t['replied']) ?></div>
-            <small class="text-muted"><?= $pct($t['reply_rate']) ?> de resposta</small>
-        </div></div>
-        <div class="col"><div class="card stat-card h-100" style="border-left-color:#c62828">
-            <div class="stat-label">Inválidos</div>
-            <div class="stat-value" style="color:#c62828" data-metric="invalid"><?= $num($t['invalid']) ?></div>
-            <small class="text-muted"><?= $qty($t['bounced'], 'devolvido', 'devolvidos') ?> · <?= $qty($t['failed'], 'recusado', 'recusados') ?> no envio</small>
-        </div></div>
-        <div class="col"><div class="card stat-card h-100" style="border-left-color:#ef6c00">
-            <div class="stat-label">Leads adicionados</div>
-            <div class="stat-value" style="color:#ef6c00" data-metric="leads_new"><?= $num($t['leads_new']) ?></div>
-            <small class="text-muted"><?= $qty($t['seq_started'], 'entrou', 'entraram') ?> em sequência</small>
-        </div></div>
+    <!-- Totais do período: e-mails e WhatsApp lado a lado -->
+    <div class="row g-3 mb-3">
+        <div class="col-lg-6">
+            <section class="cd-panel" id="email-panel">
+                <header class="cd-head">
+                    <div><h6 class="cd-h"><i class="bi bi-envelope"></i> E-mails</h6><div class="cd-src">Fonte: envios de prospecção e follow-up · <?= escape($period['label']) ?></div></div>
+                    <button type="button" class="cd-toggle" data-bs-toggle="collapse" data-bs-target="#email-panel-body" aria-expanded="true" aria-label="Recolher"><i class="bi bi-chevron-down"></i></button>
+                </header>
+                <div class="collapse show" id="email-panel-body">
+                    <div id="email-totals">
+                        <div class="cd-hero">
+                            <span class="cd-hero-v<?= (int) $t['sent'] === 0 ? ' is-zero' : '' ?>" data-metric="sent"><?= $num($t['sent']) ?></span><span class="cd-hero-u">enviados</span>
+                            <span class="cd-hero-sub"><?= $num($t['first']) ?> 1º contato · <?= $num($t['followups']) ?> follow-ups<?= $t['auto'] ? ' · ' . $num($t['auto']) . ' respostas automáticas' : '' ?><?= $t['manual'] ? ' · ' . $num($t['manual']) . ' manuais' : '' ?><?= $t['untracked'] ? ' · +' . $num($t['untracked']) . ' sem rastreio' : '' ?></span>
+                        </div>
+                        <?php
+                        $eb = (int) $t['sent'];
+                        $bp = fn($v) => CommercialDashboardRules::barPercent($v, $eb);
+                        cdRow('Abertos', $num($t['opened']), $bp($t['opened']), escape($pct($t['open_rate']) . ' de abertura'), 'opened');
+                        cdRow('Clicados', $num($t['clicked']), $bp($t['clicked']), escape($pct($t['click_rate']) . ' de clique'), 'clicked');
+                        cdRow('Respondidos', $num($t['replied']), $bp($t['replied']), escape($pct($t['reply_rate']) . ' de resposta'), 'replied');
+                        cdRow('Inválidos', $num($t['invalid']), $bp($t['invalid']), escape($qty($t['bounced'], 'devolvido', 'devolvidos') . ' · ' . $qty($t['failed'], 'recusado', 'recusados') . ' no envio'), 'invalid', '', (int) $t['invalid'] > 0 ? 'text-danger' : '');
+                        cdRow('Leads adicionados', $num($t['leads_new']), null, escape($qty($t['seq_started'], 'entrou', 'entraram') . ' em sequência'), 'leads_new');
+                        ?>
+                    </div>
+                </div>
+            </section>
+        </div>
+        <div class="col-lg-6">
+            <?php require APP_PATH . '/views/crm/_whatsapp_report.php'; ?>
+        </div>
     </div>
 
-    <!-- WhatsApp no mesmo período, logo abaixo dos cards de e-mail -->
-    <?php require APP_PATH . '/views/crm/_whatsapp_report.php'; ?>
-
     <!-- Destaques -->
-    <div class="row row-cols-1 row-cols-md-3 g-2 mb-3" id="email-leaders">
+    <div class="row row-cols-1 row-cols-md-3 g-3 mb-3" id="email-leaders">
         <?php foreach ([
-            ['most_opened', 'Mais aberto', 'bi-eye', '#00897b', fn($r) => $pct($r['open_rate']) . ' abriram · ' . $qty($r['sent'], 'envio', 'envios')],
-            ['most_replied', 'Mais respondido', 'bi-reply', '#2e7d32', fn($r) => $qty($r['replied'], 'resposta', 'respostas') . ' (' . $pct($r['reply_rate']) . ') · ' . $qty($r['sent'], 'envio', 'envios')],
-            ['best_campaign', 'Campanha com mais resposta', 'bi-trophy', '#f9a825', fn($r) => $qty($r['replied'], 'resposta', 'respostas') . ' (' . $pct($r['reply_rate']) . ') · ' . $qty($r['sent'], 'e-mail', 'e-mails')],
-        ] as [$key, $label, $icon, $color, $sub]): $r = $leader[$key] ?? null; ?>
-        <div class="col"><div class="card stat-card h-100" style="border-left-color:<?= $color ?>" data-leader="<?= $key ?>">
-            <div class="stat-label"><i class="bi <?= $icon ?>"></i> <?= $label ?></div>
+            ['most_opened', 'Mais aberto', 'bi-eye', fn($r) => $pct($r['open_rate']) . ' abriram · ' . $qty($r['sent'], 'envio', 'envios')],
+            ['most_replied', 'Mais respondido', 'bi-reply', fn($r) => $qty($r['replied'], 'resposta', 'respostas') . ' (' . $pct($r['reply_rate']) . ') · ' . $qty($r['sent'], 'envio', 'envios')],
+            ['best_campaign', 'Campanha com mais resposta', 'bi-trophy', fn($r) => $qty($r['replied'], 'resposta', 'respostas') . ' (' . $pct($r['reply_rate']) . ') · ' . $qty($r['sent'], 'e-mail', 'e-mails')],
+        ] as [$key, $label, $icon, $sub]): $r = $leader[$key] ?? null; ?>
+        <div class="col"><section class="cd-panel cd-highlight" data-leader="<?= $key ?>">
+            <div class="cd-src mb-1"><i class="bi <?= $icon ?>"></i> <?= $label ?></div>
             <?php if ($r): $title = $key === 'best_campaign' ? $r['name'] : $r['subject']; ?>
-            <div class="fw-semibold text-truncate" style="font-size:0.85rem;" title="<?= escape($title) ?>"><?= escape($title) ?></div>
+            <div class="cd-hl-title text-truncate" title="<?= escape($title) ?>"><?= escape($title) ?></div>
             <?php if ($key !== 'best_campaign'): ?>
-            <small class="text-muted d-block text-truncate"><?= escape($r['sequence_name'] . ($r['step'] ? ' · E-mail ' . $r['step'] : '') . ($r['variant'] ? ' · variante ' . $r['variant'] : '')) ?></small>
+            <div class="cd-row-s text-truncate"><?= escape($r['sequence_name'] . ($r['step'] ? ' · E-mail ' . $r['step'] : '') . ($r['variant'] ? ' · variante ' . $r['variant'] : '')) ?></div>
             <?php endif; ?>
-            <small class="text-muted"><?= $sub($r) ?></small>
+            <div class="cd-row-s mt-1"><?= $sub($r) ?></div>
             <?php else: ?>
             <div class="text-muted small mt-1">Ainda sem dados no período.</div>
             <?php endif; ?>
-        </div></div>
+        </section></div>
         <?php endforeach; ?>
     </div>
 
     <!-- Dia a dia -->
-    <div class="card mb-3">
-        <div class="card-header bg-white py-2"><h6 class="mb-0 small fw-semibold"><i class="bi bi-calendar3"></i> Dia a dia</h6></div>
+    <div class="card cd-card mb-3">
+        <div class="card-header"><h6 class="cd-h"><i class="bi bi-calendar3"></i> Dia a dia</h6></div>
         <div class="card-body p-0">
             <div class="table-responsive" style="max-height:380px;">
                 <table class="table table-sm table-hover align-middle mb-0 text-nowrap" style="font-size:0.8rem;" id="email-daily">
@@ -143,8 +144,8 @@ $periodUrl = fn($key) => baseUrl('crm/dashboard?period=' . $key) . '#email-repor
     <div class="row g-3 mb-3">
         <!-- Por etapa -->
         <div class="col-12">
-            <div class="card h-100">
-                <div class="card-header bg-white py-2"><h6 class="mb-0 small fw-semibold"><i class="bi bi-list-ol"></i> Por etapa: primeiro contato e follow-ups</h6></div>
+            <div class="card cd-card h-100">
+                <div class="card-header"><h6 class="cd-h"><i class="bi bi-list-ol"></i> Por etapa: primeiro contato e follow-ups</h6></div>
                 <div class="card-body p-0">
                     <div class="table-responsive">
                         <table class="table table-sm align-middle mb-0 text-nowrap" style="font-size:0.8rem;" id="email-steps">
@@ -171,8 +172,8 @@ $periodUrl = fn($key) => baseUrl('crm/dashboard?period=' . $key) . '#email-repor
 
         <!-- Por campanha -->
         <div class="col-12">
-            <div class="card h-100">
-                <div class="card-header bg-white py-2"><h6 class="mb-0 small fw-semibold"><i class="bi bi-robot"></i> Por campanha (Prospecção Automática)</h6></div>
+            <div class="card cd-card h-100">
+                <div class="card-header"><h6 class="cd-h"><i class="bi bi-robot"></i> Por campanha (Prospecção Automática)</h6></div>
                 <div class="card-body p-0">
                     <div class="table-responsive">
                         <table class="table table-sm align-middle mb-0 text-nowrap" style="font-size:0.8rem;" id="email-campaigns">
@@ -202,8 +203,8 @@ $periodUrl = fn($key) => baseUrl('crm/dashboard?period=' . $key) . '#email-repor
     </div>
 
     <!-- Por e-mail -->
-    <div class="card mb-3">
-        <div class="card-header bg-white py-2"><h6 class="mb-0 small fw-semibold"><i class="bi bi-envelope-paper"></i> Por e-mail: qual é mais aberto e qual tem mais resposta</h6></div>
+    <div class="card cd-card mb-3">
+        <div class="card-header"><h6 class="cd-h"><i class="bi bi-envelope-paper"></i> Por e-mail: qual é mais aberto e qual tem mais resposta</h6></div>
         <div class="card-body p-0">
             <div class="table-responsive" style="max-height:420px;">
                 <table class="table table-sm table-hover align-middle mb-0" style="font-size:0.8rem;" id="email-ranking">

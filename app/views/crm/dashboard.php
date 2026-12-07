@@ -3,79 +3,58 @@
 <?php require APP_PATH . '/views/layouts/sidebar.php'; ?>
 
 <div class="main-content">
-    <div class="top-bar">
+    <?php
+    require_once APP_PATH . '/views/layouts/_dashboard_panels.php';
+    $n = fn($v) => number_format((int) $v, 0, ',', '.');
+    $money = fn($v) => 'R$ ' . number_format((float) $v, 2, ',', '.');
+    $ticket = $stats['converted'] > 0 ? $stats['converted_value'] / $stats['converted'] : 0;
+    $lb = fn($v) => CommercialDashboardRules::barPercent($v, $stats['total']);
+    ?>
+
+    <!-- Cabeçalho -->
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
         <div>
-            <h5 class="mb-0"><i class="bi bi-graph-up"></i> Dashboard CRM</h5>
-            <small class="text-muted">Visão geral dos leads</small>
+            <h4 class="cd-title mb-0">Dashboard CRM</h4>
+            <div class="cd-subtitle" id="cd-subtitle">Visão geral dos leads · e-mails e WhatsApp de <?= escape($period['label']) ?></div>
         </div>
-        <a href="<?= baseUrl('crm') ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left"></i> Boards</a>
+        <a href="<?= baseUrl('crm') ?>" class="btn btn-sm btn-outline-secondary bg-white"><i class="bi bi-arrow-left"></i> Boards</a>
     </div>
 
-    <!-- Contadores -->
-    <div class="row row-cols-2 row-cols-md-3 row-cols-lg-5 g-3 mb-3">
-        <div class="col">
-            <div class="card stat-card h-100" style="border-left-color:#2196f3">
-                <div class="stat-label">Leads no CRM</div>
-                <div class="stat-value" style="color:#2196f3"><?= $stats['total'] ?></div>
-            </div>
+    <!-- Leads e valores (todos os leads do CRM, sem filtro de período) -->
+    <div class="row g-3 mb-3">
+        <div class="col-lg-6">
+            <section class="cd-panel" id="panel-leads">
+                <header class="cd-head">
+                    <div><h6 class="cd-h">Leads</h6><div class="cd-src">Fonte: cards do CRM · todo o período</div></div>
+                    <button type="button" class="cd-toggle" data-bs-toggle="collapse" data-bs-target="#panel-leads-body" aria-expanded="true" aria-label="Recolher"><i class="bi bi-chevron-down"></i></button>
+                </header>
+                <div class="collapse show" id="panel-leads-body">
+                    <div class="cd-hero"><span class="cd-hero-v<?= (int) $stats['total'] === 0 ? ' is-zero' : '' ?>" data-metric="total"><?= $n($stats['total']) ?></span><span class="cd-hero-u">leads no CRM</span></div>
+                    <?php
+                    cdRow('Em aberto', $n($stats['open']), $lb($stats['open']), null, 'open');
+                    cdRow('Convertidos', $n($stats['converted']), $lb($stats['converted']), null, 'converted');
+                    cdRow('Perdidos', $n($stats['lost']), $lb($stats['lost']), null, 'lost');
+                    cdRow('Com etiqueta', $n($stats['with_label']), $lb($stats['with_label']), null, 'with_label');
+                    ?>
+                </div>
+            </section>
         </div>
-        <div class="col">
-            <div class="card stat-card h-100" style="border-left-color:#9c27b0">
-                <div class="stat-label">Com Etiqueta</div>
-                <div class="stat-value" style="color:#9c27b0"><?= $stats['with_label'] ?></div>
-            </div>
-        </div>
-        <div class="col">
-            <div class="card stat-card h-100" style="border-left-color:#ff9800">
-                <div class="stat-label">Em Aberto</div>
-                <div class="stat-value" style="color:#ff9800"><?= $stats['open'] ?></div>
-            </div>
-        </div>
-        <div class="col">
-            <div class="card stat-card h-100" style="border-left-color:#2e7d32">
-                <div class="stat-label">Convertidos</div>
-                <div class="stat-value" style="color:#2e7d32"><?= $stats['converted'] ?></div>
-            </div>
-        </div>
-        <div class="col">
-            <div class="card stat-card h-100" style="border-left-color:#c62828">
-                <div class="stat-label">Perdidos</div>
-                <div class="stat-value" style="color:#c62828"><?= $stats['lost'] ?></div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Valores -->
-    <div class="row row-cols-2 row-cols-md-3 row-cols-lg-5 g-3 mb-4">
-        <div class="col">
-            <div class="card stat-card h-100" style="border-left-color:#455a64">
-                <div class="stat-label">Valor Cotado (tudo)</div>
-                <div class="stat-value" style="color:#455a64;font-size:1.1rem;">R$ <?= number_format($stats['quoted_value'], 2, ',', '.') ?></div>
-            </div>
-        </div>
-        <div class="col">
-            <div class="card stat-card h-100" style="border-left-color:#2e7d32">
-                <div class="stat-label">Valor Convertido</div>
-                <div class="stat-value" style="color:#2e7d32;font-size:1.1rem;">R$ <?= number_format($stats['converted_value'], 2, ',', '.') ?></div>
-            </div>
-        </div>
-        <div class="col">
-            <div class="card stat-card h-100" style="border-left-color:#c62828">
-                <div class="stat-label">Valor Perdido</div>
-                <div class="stat-value" style="color:#c62828;font-size:1.1rem;">R$ <?= number_format($stats['lost_value'], 2, ',', '.') ?></div>
-            </div>
-        </div>
-        <div class="col">
-            <div class="card stat-card h-100" style="border-left-color:#7e57c2">
-                <div class="stat-label">Valor Recuperação/Agendado</div>
-                <div class="stat-value" style="color:#7e57c2;font-size:1.1rem;">R$ <?= number_format($stats['recovery_value'], 2, ',', '.') ?></div>
-            </div>
-        </div>
-        <div class="col">
-            <div class="card stat-card h-100" style="border-left-color:#00BFA6">
-                <div class="stat-label">Ticket Médio (convertido)</div>
-                <div class="stat-value" style="color:#00997D;font-size:1.1rem;">R$ <?= number_format($stats['converted'] > 0 ? $stats['converted_value'] / $stats['converted'] : 0, 2, ',', '.') ?></div>
-            </div>
+        <div class="col-lg-6">
+            <section class="cd-panel" id="panel-values">
+                <header class="cd-head">
+                    <div><h6 class="cd-h">Valores</h6><div class="cd-src">Fonte: valor dos cards do CRM · todo o período</div></div>
+                    <button type="button" class="cd-toggle" data-bs-toggle="collapse" data-bs-target="#panel-values-body" aria-expanded="true" aria-label="Recolher"><i class="bi bi-chevron-down"></i></button>
+                </header>
+                <div class="collapse show" id="panel-values-body">
+                    <div class="cd-hero"><span class="cd-hero-v is-money<?= (float) $stats['quoted_value'] == 0 ? ' is-zero' : '' ?>" data-metric="quoted_value"><?= escape($money($stats['quoted_value'])) ?></span><span class="cd-hero-u">cotado</span><span class="cd-hero-n">· Soma de todos os cards</span></div>
+                    <?php
+                    cdRow('Valor convertido', $money($stats['converted_value']), null, null, 'converted_value');
+                    cdRow('Valor perdido', $money($stats['lost_value']), null, null, 'lost_value');
+                    cdRow('Valor recuperação/agendado', $money($stats['recovery_value']), null, null, 'recovery_value');
+                    cdRow('Ticket médio', $money($ticket), null, 'Valor convertido ÷ leads convertidos', 'ticket');
+                    ?>
+                </div>
+            </section>
         </div>
     </div>
 
@@ -85,14 +64,14 @@
     <?php if (true): ?>
 
     <?php if (!empty($emailModuleReady)): ?>
-    <div class="card mb-4">
-        <div class="card-header bg-white"><h6 class="mb-0">E-mails: enviados x abertos x respondidos (6 meses)</h6></div>
+    <div class="card cd-card mb-4">
+        <div class="card-header"><h6 class="cd-h">E-mails: enviados x abertos x respondidos (6 meses)</h6></div>
         <div class="card-body"><canvas id="emailTrendChart" style="max-height:260px;"></canvas></div>
     </div>
 
     <?php if (!empty($abResults)): ?>
-    <div class="card mb-4">
-        <div class="card-header bg-white"><h6 class="mb-0"><i class="bi bi-shuffle"></i> Testes A/B — qual mensagem converte mais</h6></div>
+    <div class="card cd-card mb-4">
+        <div class="card-header"><h6 class="cd-h"><i class="bi bi-shuffle"></i> Testes A/B — qual mensagem converte mais</h6></div>
         <div class="card-body p-0">
             <div class="table-responsive">
                 <table class="table table-sm align-middle mb-0" style="font-size:0.82rem;">
@@ -126,16 +105,16 @@
     <!-- Gráficos -->
     <div class="row g-3">
         <div class="col-lg-4">
-            <div class="card h-100">
-                <div class="card-header bg-white"><h6 class="mb-0">Distribuição dos Leads</h6></div>
+            <div class="card cd-card h-100">
+                <div class="card-header"><h6 class="cd-h">Distribuição dos Leads</h6></div>
                 <div class="card-body d-flex align-items-center justify-content-center">
                     <canvas id="pieChart" style="max-height:280px;"></canvas>
                 </div>
             </div>
         </div>
         <div class="col-lg-8">
-            <div class="card h-100">
-                <div class="card-header bg-white"><h6 class="mb-0">Evolução (últimos 6 meses)</h6></div>
+            <div class="card cd-card h-100">
+                <div class="card-header"><h6 class="cd-h">Evolução (últimos 6 meses)</h6></div>
                 <div class="card-body">
                     <canvas id="trendChart" style="max-height:280px;"></canvas>
                 </div>

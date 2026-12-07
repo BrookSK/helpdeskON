@@ -29,14 +29,8 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
     $bar = fn($v, $base) => CommercialDashboardRules::barPercent($v, $base);
     $waRate = CommercialDashboardRules::replyRate($totals['contacts_replied'], $totals['contacts_no_reply']);
     $pctTxt = fn($v) => rtrim(rtrim(number_format((float) $v, 1, ',', ''), '0'), ',') . '%';
-    // Linha de painel: rótulo (+ explicação), barrinha opcional e valor.
-    $panelRow = function (string $label, $value, ?int $barPct = null, ?string $sub = null, string $metric = '', string $subClass = '') {
-        $m = $metric !== '' ? ' data-metric="' . escape($metric) . '"' : '';
-        echo '<div class="cd-row"><div class="cd-row-l"><div class="cd-row-t">' . escape($label) . '</div>'
-            . ($sub !== null ? '<div class="cd-row-s ' . $subClass . '">' . $sub . '</div>' : '') . '</div>'
-            . ($barPct !== null ? '<div class="cd-bar" aria-hidden="true"><span style="width:' . $barPct . '%"></span></div>' : '')
-            . '<div class="cd-row-v' . ((string) $value === '0' || (string) $value === '0%' ? ' is-zero' : '') . '"' . $m . '>' . escape((string) $value) . '</div></div>';
-    };
+    // Visual e linha padrão dos painéis (compartilhado com o Dashboard CRM).
+    require_once APP_PATH . '/views/layouts/_dashboard_panels.php';
     ?>
 
     <!-- Cabeçalho -->
@@ -92,13 +86,13 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
                     <div class="cd-hero"><span class="cd-hero-v" data-metric="total_meetings"><?= $fmt($totals['total_meetings']) ?></span><span class="cd-hero-u">reuniões</span></div>
                     <?php
                     $base = $totals['total_meetings'];
-                    $panelRow('Realizadas', $fmt($totals['realizada']), $bar($totals['realizada'], $base), null, 'realizada');
-                    $panelRow('Convertidas', $fmt($totals['convertida']), $bar($totals['convertida'], $base), null, 'convertida');
-                    $panelRow('Taxa de conversão', $pctTxt($conversionRate), null, null, 'conversion_rate');
-                    $panelRow('Remarcadas', $fmt($totals['remarcada']), $bar($totals['remarcada'], $base), null, 'remarcada');
-                    $panelRow('Canceladas', $fmt($totals['cancelada']), $bar($totals['cancelada'], $base), null, 'cancelada');
-                    $panelRow('Contatos alcançados', $fmt($totals['contacts_contacted']), $bar($totals['contacts_contacted'], $base), null, 'contacts_contacted');
-                    $panelRow('Contatos únicos', $fmt($totals['unique_contacts']), $bar($totals['unique_contacts'], $base), null, 'unique_contacts');
+                    cdRow('Realizadas', $fmt($totals['realizada']), $bar($totals['realizada'], $base), null, 'realizada');
+                    cdRow('Convertidas', $fmt($totals['convertida']), $bar($totals['convertida'], $base), null, 'convertida');
+                    cdRow('Taxa de conversão', $pctTxt($conversionRate), null, null, 'conversion_rate');
+                    cdRow('Remarcadas', $fmt($totals['remarcada']), $bar($totals['remarcada'], $base), null, 'remarcada');
+                    cdRow('Canceladas', $fmt($totals['cancelada']), $bar($totals['cancelada'], $base), null, 'cancelada');
+                    cdRow('Contatos alcançados', $fmt($totals['contacts_contacted']), $bar($totals['contacts_contacted'], $base), null, 'contacts_contacted');
+                    cdRow('Contatos únicos', $fmt($totals['unique_contacts']), $bar($totals['unique_contacts'], $base), null, 'unique_contacts');
                     ?>
                 </div>
             </section>
@@ -115,12 +109,12 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
                     <div id="prosp-totals">
                         <div class="cd-hero"><span class="cd-hero-v" data-metric="leads_captured"><?= $fmt($totals['leads_captured']) ?></span><span class="cd-hero-u">leads captados</span><span class="cd-hero-n">· Pela Prospecção automática</span></div>
                         <?php
-                        $panelRow('Entraram em sequência', $fmt($totals['seq_enrolled']), null, 'Inscrições nas Sequências', 'seq_enrolled');
-                        $panelRow('Leads adicionados', $fmt($totals['leads_new']), null, 'Todas as origens', 'leads_new');
+                        cdRow('Entraram em sequência', $fmt($totals['seq_enrolled']), null, 'Inscrições nas Sequências', 'seq_enrolled');
+                        cdRow('Leads adicionados', $fmt($totals['leads_new']), null, 'Todas as origens', 'leads_new');
                         $breakdown = '<span data-metric="emails_breakdown">' . escape($fmt($totals['emails_sent_sequence']) . ' por sequência · ' . $fmt($totals['emails_sent_manual']) . ' manuais'
                             . ($totals['emails_untracked'] ? ' · +' . $fmt($totals['emails_untracked']) . ' sem rastreio' : '')) . '</span>';
-                        $panelRow('E-mails enviados', $fmt($totals['emails_sent']), null, $breakdown, 'emails_sent');
-                        $panelRow('E-mails respondidos', $fmt($totals['emails_replied']), null, escape($fmt($totals['emails_failed']) . ' falharam no envio'), 'emails_replied', $totals['emails_failed'] ? 'text-danger' : '');
+                        cdRow('E-mails enviados', $fmt($totals['emails_sent']), null, $breakdown, 'emails_sent');
+                        cdRow('E-mails respondidos', $fmt($totals['emails_replied']), null, escape($fmt($totals['emails_failed']) . ' falharam no envio'), 'emails_replied', $totals['emails_failed'] ? 'text-danger' : '');
                         ?>
                     </div>
                     <a href="<?= escape($crmCheckUrl ?? baseUrl('crm/dashboard')) ?>" class="cd-link" id="crm-check-link">Conferir no Dashboard CRM (mesmo período) <i class="bi bi-box-arrow-up-right"></i></a>
@@ -149,10 +143,10 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
                     <div class="cd-hero"><span class="cd-hero-v" data-metric="messages_sent"><?= $fmt($totals['messages_sent']) ?></span><span class="cd-hero-u">enviadas</span></div>
                     <?php
                     $base = $totals['messages_sent'];
-                    $panelRow('Recebidas', $fmt($totals['messages_received']), $bar($totals['messages_received'], $base), null, 'messages_received');
-                    $panelRow('Responderam', $fmt($totals['contacts_replied']), $bar($totals['contacts_replied'], $base), null, 'contacts_replied');
-                    $panelRow('Sem resposta', $fmt($totals['contacts_no_reply']), $bar($totals['contacts_no_reply'], $base), null, 'contacts_no_reply');
-                    $panelRow('Taxa de resposta', $pctTxt($waRate), null,
+                    cdRow('Recebidas', $fmt($totals['messages_received']), $bar($totals['messages_received'], $base), null, 'messages_received');
+                    cdRow('Responderam', $fmt($totals['contacts_replied']), $bar($totals['contacts_replied'], $base), null, 'contacts_replied');
+                    cdRow('Sem resposta', $fmt($totals['contacts_no_reply']), $bar($totals['contacts_no_reply'], $base), null, 'contacts_no_reply');
+                    cdRow('Taxa de resposta', $pctTxt($waRate), null,
                         escape('Calculado: ' . $fmt($totals['contacts_replied']) . ' ÷ (' . $fmt($totals['contacts_replied']) . ' + ' . $fmt($totals['contacts_no_reply']) . ')'), 'wa_reply_rate');
                     ?>
                 </div>
@@ -169,8 +163,8 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
                 <div class="collapse show" id="panel-closings-body">
                     <div class="cd-hero"><span class="cd-hero-v<?= (int) $totals['closed_self'] === 0 ? ' is-zero' : '' ?>" data-metric="closed_self"><?= $fmt($totals['closed_self']) ?></span><span class="cd-hero-u">fechou próprio</span><span class="cd-hero-n">· Trouxe o lead e fechou</span></div>
                     <?php
-                    $panelRow('Outro fechou', $fmt($totals['closed_by_others']), null, 'Trouxe o lead, outro fechou', 'closed_by_others');
-                    $panelRow('Fechou por outros', $fmt($totals['closed_for_others']), null, 'Fechou leads de outra pessoa', 'closed_for_others');
+                    cdRow('Outro fechou', $fmt($totals['closed_by_others']), null, 'Trouxe o lead, outro fechou', 'closed_by_others');
+                    cdRow('Fechou por outros', $fmt($totals['closed_for_others']), null, 'Fechou leads de outra pessoa', 'closed_for_others');
                     ?>
                 </div>
             </section>
@@ -264,45 +258,6 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
     </div>
 </div>
 
-<style>
-/* Dashboard Comercial: painéis por fonte, números em destaque e linhas limpas. */
-.cd-title { font-weight: 700; color: #1f2937; letter-spacing: -.2px; }
-.cd-subtitle { font-size: .82rem; color: #6b7280; margin-top: 2px; }
-.cd-filters .cd-input { width: auto; min-width: 150px; height: 38px; border-radius: 8px; }
-.cd-seg { display: inline-flex; flex-wrap: wrap; background: #e9edf2; border-radius: 10px; padding: 3px; gap: 2px; }
-.cd-seg a { font-size: .78rem; font-weight: 600; color: #4b5563; text-decoration: none; padding: 7px 12px; border-radius: 8px; white-space: nowrap; }
-.cd-seg a:hover { color: #111827; }
-.cd-seg a.active { background: #fff; color: #0f766e; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
-.cd-panel { background: #fff; border: 1px solid #e5e8ec; border-radius: 14px; padding: 18px 20px 14px; height: 100%; box-shadow: 0 1px 2px rgba(16,24,40,.03); }
-.cd-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
-.cd-h { margin: 0; font-weight: 700; color: #1f2937; font-size: .98rem; }
-.cd-src { font-size: .72rem; color: #6b7280; }
-.cd-toggle { border: 0; background: transparent; color: #6b7280; padding: 2px 6px; border-radius: 6px; }
-.cd-toggle:hover { background: #f3f4f6; }
-.cd-toggle i { display: inline-block; transition: transform .15s; }
-.cd-toggle.collapsed i { transform: rotate(-90deg); }
-.cd-hero { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; padding: 12px 0 14px; border-bottom: 1px solid #eef0f3; }
-.cd-hero-v { font-size: 2.3rem; font-weight: 800; color: #1f2937; line-height: 1; }
-.cd-hero-v.is-zero { color: #9ca3af; }
-.cd-hero-u { font-size: .95rem; color: #374151; font-weight: 500; }
-.cd-hero-n { font-size: .72rem; color: #6b7280; }
-.cd-row { display: flex; align-items: center; gap: 14px; padding: 10px 0; border-bottom: 1px solid #eef0f3; }
-.cd-row:last-child { border-bottom: 0; }
-.cd-row-l { flex: 1; min-width: 0; }
-.cd-row-t { font-size: .86rem; color: #374151; }
-.cd-row-s { font-size: .7rem; color: #6b7280; }
-.cd-bar { width: 64px; height: 5px; background: #e5e7eb; border-radius: 99px; overflow: hidden; flex-shrink: 0; }
-.cd-bar span { display: block; height: 100%; background: #0f766e; border-radius: 99px; }
-.cd-row-v { min-width: 48px; text-align: right; font-weight: 700; font-size: 1.02rem; color: #1f2937; font-variant-numeric: tabular-nums; }
-.cd-row-v.is-zero { color: #9ca3af; }
-.cd-link { display: inline-block; margin-top: 10px; font-size: .78rem; font-weight: 600; color: #0f5e9c; }
-.cd-card { border: 1px solid #e5e8ec; border-radius: 14px; overflow: hidden; }
-.cd-card .card-header { background: #fff; border-bottom: 1px solid #eef0f3; }
-@media (max-width: 575.98px) {
-    .cd-filters .cd-input { min-width: 0; flex: 1 1 140px; }
-    .cd-hero-v { font-size: 2rem; }
-}
-</style>
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
