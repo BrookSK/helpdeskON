@@ -37,16 +37,44 @@ class SequenceEngine
      */
     private $emailBuffer = [];
 
-    public function __construct()
+    /** Quem envia o e-mail de fato (EmailMessageService; nos testes, um dublê com send(array): array). */
+    private $emailSender;
+
+    /**
+     * Falha de envio de e-mail segura o lead no mesmo e-mail e agenda o reenvio
+     * (EmailSendRetryRules). Desligado no modo teste/etapa isolada: lá só registra.
+     */
+    private $retryEmailFailures = true;
+
+    /** Erro do último envio de e-mail que falhou (para quem chamou o flushEmail). */
+    private $lastEmailError = null;
+
+    /** Contas que bateram no limite/erro de conta NESTA passada: não tenta de novo agora. [accountId => erro] */
+    private $blockedEmailAccounts = [];
+
+    /** Contas com reenvio pendente (falha de conta): [accountId => horário do último reenvio agendado]. */
+    private $emailRetryGate = [];
+
+    /** Tipos de nó que produzem e-mail agrupado (podem ficar no mesmo envio). */
+    private const EMAIL_GROUP_TYPES = ['send', 'schedule', 'reply', 'ai_agent'];
+
+    public function __construct($emailSender = null)
     {
         $this->db = Database::getInstance();
+        $this->emailSender = $emailSender;
+    }
+
+    private function emailSender()
+    {
+        if ($this->emailSender === null) $this->emailSender = new EmailMessageService();
+        return $this->emailSender;
     }
 
     /**
      * Enfileira um e-mail no buffer do participante (agrupa envios consecutivos).
      * Retorna true (o envio real acontece no flushEmail).
      */
-    private function bufferEmail($participant, $account, $to, $subject, $bodyHtml, $nodeId, $variant = null)
+    private function bufferEmail($participant, $account, $to, $subject, $bodyHtml, $nodeId, $variant = null, bool $fromSendNode = false)
     {
         $pid = $participant['id'];
         if (!isset($this->emailBuffer[$pid])) {
@@ -58,8 +86,11 @@ class SequenceEngine
                 'parts' => [],
                 'nodes' => [],
                 'variant' => $variant,
+                // Só e-mail de blocos "Enviar e-mail" pode ser refeito voltando o lead ao bloco.
+                'retryable' => true,
             ];
         }
+        if (!$fromSendNode) $this->emailBuffer[$pid]['retryable'] = false;
         if ($subject !== null && trim($subject) !== '') $this->emailBuffer[$pid]['subjects'][] = $subject;
         if ($variant && empty($this->emailBuffer[$pid]['variant'])) $this->emailBuffer[$pid]['variant'] = $variant;
         $this->emailBuffer[$pid]['parts'][] = $bodyHtml;
@@ -70,19 +101,30 @@ class SequenceEngine
     /**
      * Envia o e-mail agrupado do participante (se houver) e limpa o buffer.
      * Um único e-mail com todas as partes acumuladas na passada atual.
+     *
+     * @return string 'none' (nada a enviar) | 'sent' | 'held' (não saiu: o lead voltou
+     *                para este e-mail e o reenvio foi agendado — NÃO pode seguir o fluxo)
+     *                | 'failed' (falha definitiva registrada; o fluxo segue)
      */
-    private function flushEmail($participantId)
+    private function flushEmail($participantId, bool $isolated = false): string
     {
-        if (empty($this->emailBuffer[$participantId])) return;
+        $this->lastEmailError = null;
+        if (empty($this->emailBuffer[$participantId])) return 'none';
         $buf = $this->emailBuffer[$participantId];
         unset($this->emailBuffer[$participantId]);
-        if (empty($buf['parts'])) return;
+        if (empty($buf['parts'])) return 'none';
 
         $subject = $buf['subjects'][0] ?? 'ON Solutions Brasil';
         $body = implode("\n", $buf['parts']); // partes já são blocos HTML (<p>...)
+        $accountId = (int) ($buf['account']['id'] ?? 0);
+
+        // A conta já bateu no limite nesta passada: nem tenta (seria uma falha por lead).
+        if (!$isolated && $this->retryEmailFailures && !empty($buf['retryable']) && $accountId && isset($this->blockedEmailAccounts[$accountId])) {
+            return $this->handleEmailFailure((int) $participantId, $buf, $this->blockedEmailAccounts[$accountId]);
+        }
 
         try {
-            (new EmailMessageService())->send([
+            $res = $this->emailSender()->send([
                 'contact_id' => $buf['contact_id'],
                 'account' => $buf['account'],
                 'to' => $buf['to'],
@@ -94,7 +136,29 @@ class SequenceEngine
                 'ab_variant' => $buf['variant'],
                 'add_signature' => true,
             ]);
+        } catch (\Throwable $e) {
+            Logger::error('SequenceEngine flushEmail', ['participant' => $participantId, 'error' => $e->getMessage()]);
+            $res = ['success' => false, 'error' => 'Erro no envio: ' . $e->getMessage()];
+        }
 
+        if (empty($res['success'])) {
+            $error = (string) ($res['error'] ?? 'Falha no envio');
+            $this->lastEmailError = $error;
+            // Etapa isolada (reexecução manual): quem chamou registra o resultado.
+            if ($isolated) return 'failed';
+            if (empty($buf['retryable'])) {
+                // E-mail de resposta/agendamento/IA: o bloco não é refeito (evita repetir a ação).
+                Logger::warning('SequenceEngine e-mail de resposta não enviado', ['participant' => $participantId, 'error' => $error]);
+                return 'failed';
+            }
+            if (!$this->retryEmailFailures) {
+                $this->markEmailNodes((int) $participantId, $buf['nodes'], 'failed', $error);
+                return 'failed';
+            }
+            return $this->handleEmailFailure((int) $participantId, $buf, $error);
+        }
+
+        try {
             // Analytics (Camada 1): registra a mensagem enviada + garante o outcome.
             try {
                 $part = $this->db->fetch("SELECT * FROM sequence_participants WHERE id = ?", [$participantId]);
@@ -112,7 +176,133 @@ class SequenceEngine
                 if ($part) $an->markStage($part, 'sent');
             } catch (\Throwable $e) { /* nunca quebra o envio */ }
         } catch (\Throwable $e) {
-            Logger::error('SequenceEngine flushEmail', ['participant' => $participantId, 'error' => $e->getMessage()]);
+            Logger::error('SequenceEngine flushEmail analytics', ['participant' => $participantId, 'error' => $e->getMessage()]);
+        }
+        return 'sent';
+    }
+
+    /**
+     * E-mail da sequência não saiu: decide (EmailSendRetryRules) entre reenviar o MESMO
+     * e-mail depois (o lead volta para o 1º bloco do envio e não avança), parar o lead
+     * com falha visível (tentativas esgotadas) ou seguir o fluxo (falha definitiva).
+     */
+    private function handleEmailFailure(int $participantId, array $buf, string $error): string
+    {
+        $firstNode = $buf['nodes'][0];
+        $accountId = (int) ($buf['account']['id'] ?? 0);
+        $retries = $this->emailRetryCount($participantId, $firstNode);
+        $d = EmailSendRetryRules::decide($error, $retries);
+        if ($d['account_wide'] && $accountId) $this->blockedEmailAccounts[$accountId] = $error;
+
+        if ($d['action'] === EmailSendRetryRules::ACTION_RETRY) {
+            $this->db->update('sequence_participants', [
+                'current_node' => $firstNode,
+                'next_run_at' => date('Y-m-d H:i:s', time() + $d['delay_minutes'] * 60),
+            ], 'id = ?', [$participantId]);
+            $this->markEmailNodes($participantId, $buf['nodes'], 'retry', EmailSendRetryRules::retryLabel($retries + 1, $d['delay_minutes'], $error));
+            Logger::warning('SequenceEngine e-mail não enviado: reenvio agendado', [
+                'participant' => $participantId, 'node' => $firstNode, 'attempt' => $retries + 1, 'error' => $error,
+            ]);
+            return 'held';
+        }
+
+        if ($d['action'] === EmailSendRetryRules::ACTION_GIVE_UP) {
+            $this->db->update('sequence_participants', [
+                'current_node' => $firstNode, 'status' => 'failed', 'stop_reason' => 'email_failed', 'next_run_at' => null,
+            ], 'id = ?', [$participantId]);
+            $this->markEmailNodes($participantId, $buf['nodes'], 'failed', 'E-mail não enviado após ' . $retries . ' tentativas: ' . $error);
+            try {
+                (new LeadTimelineService())->add((int) $buf['contact_id'], 'note',
+                    'Sequência parada: o e-mail não pôde ser enviado após ' . $retries . ' tentativas (' . $error . ').');
+            } catch (\Throwable $e) { /* só registro */ }
+            return 'held';
+        }
+
+        // Definitiva (destinatário inválido) ou bloqueada por regra: registra e segue.
+        $this->markEmailNodes($participantId, $buf['nodes'], 'failed', $error);
+        return 'failed';
+    }
+
+    /**
+     * Corrige o registro dos blocos de e-mail do envio: o passo grava 'done' ao montar
+     * o e-mail; se ele não saiu, o registro passa a dizer o que aconteceu de verdade.
+     */
+    private function markEmailNodes(int $participantId, array $nodeIds, string $result, string $detail): void
+    {
+        foreach (array_unique($nodeIds) as $nodeId) {
+            $row = $this->db->fetch(
+                "SELECT id, result FROM sequence_executions WHERE participant_id = ? AND node_id = ? ORDER BY id DESC LIMIT 1",
+                [$participantId, $nodeId]
+            );
+            if ($row && $row['result'] === 'done') {
+                $this->db->update('sequence_executions', ['result' => $result, 'detail' => $detail], 'id = ?', [(int) $row['id']]);
+            } else {
+                $this->logExec($participantId, $nodeId, 'send', $result, $detail);
+            }
+        }
+    }
+
+    /** Reenvios já agendados deste bloco de e-mail para o lead (desde o último "refazer"). */
+    private function emailRetryCount(int $participantId, string $nodeId): int
+    {
+        $r = $this->db->fetch(
+            "SELECT COUNT(*) t FROM sequence_executions
+             WHERE participant_id = ? AND node_id = ? AND result = 'retry'
+               AND id > COALESCE((SELECT MAX(r.id) FROM sequence_executions r WHERE r.participant_id = ? AND r.result = 'requeued'), 0)",
+            [$participantId, $nodeId, $participantId]
+        );
+        return (int) ($r['t'] ?? 0);
+    }
+
+    /** SQL: o participante (alias sp) está parado num e-mail esperando reenvio. */
+    private static function emailRetrySql(string $alias = 'sp'): string
+    {
+        return "EXISTS (SELECT 1 FROM sequence_executions ex
+                        WHERE ex.id = (SELECT MAX(ex2.id) FROM sequence_executions ex2
+                                       WHERE ex2.participant_id = {$alias}.id AND ex2.node_id = {$alias}.current_node)
+                          AND ex.result = 'retry' AND ex.node_type = 'send')";
+    }
+
+    private function isEmailRetryPending(array $participant): bool
+    {
+        if (empty($participant['current_node'])) return false;
+        $r = $this->db->fetch(
+            "SELECT result, node_type FROM sequence_executions WHERE participant_id = ? AND node_id = ? ORDER BY id DESC LIMIT 1",
+            [(int) $participant['id'], $participant['current_node']]
+        );
+        return $r && $r['result'] === 'retry' && $r['node_type'] === 'send';
+    }
+
+    /**
+     * Contas com reenvio pendente por limite/erro da CONTA (não de um destinatário):
+     * enquanto esses e-mails não saem, os envios novos da conta esperam (prioridade
+     * dos que falharam). Guarda o horário do último reenvio agendado de cada conta.
+     */
+    private function loadEmailRetryGate(): void
+    {
+        $this->emailRetryGate = [];
+        try {
+            $rows = $this->db->fetchAll(
+                "SELECT sp.next_run_at, s.email_account_id,
+                        (SELECT ex.detail FROM sequence_executions ex WHERE ex.participant_id = sp.id AND ex.node_id = sp.current_node ORDER BY ex.id DESC LIMIT 1) AS detail
+                 FROM sequence_participants sp
+                 JOIN email_sequences s ON s.id = sp.sequence_id
+                 WHERE sp.status = 'active' AND s.is_active = 1 AND sp.next_run_at IS NOT NULL AND " . self::emailRetrySql('sp')
+            );
+        } catch (\Throwable $e) { return; }
+        $accounts = [];
+        foreach ($rows as $r) {
+            if (!EmailSendRetryRules::classify((string) $r['detail'])['account_wide']) continue;
+            $key = (string) ($r['email_account_id'] ?? '');
+            if (!array_key_exists($key, $accounts)) {
+                $acc = $this->resolveAccount($r['email_account_id']);
+                $accounts[$key] = (int) ($acc['id'] ?? 0);
+            }
+            $accId = $accounts[$key];
+            if (!$accId) continue;
+            // O ÚLTIMO reenvio pendente da conta: os novos só saem depois de todos eles.
+            $ts = strtotime($r['next_run_at']);
+            if (!isset($this->emailRetryGate[$accId]) || $ts > $this->emailRetryGate[$accId]) $this->emailRetryGate[$accId] = $ts;
         }
     }
 
@@ -685,12 +875,16 @@ class SequenceEngine
             $seqFilter = ' AND sp.sequence_id = ?';
             $params[] = (int) $sequenceId;
         }
+        // E-mails que falharam vão na frente: são reenviados antes de qualquer envio novo
+        // (o lead recebe tudo e na ordem da sequência). Ver EmailSendRetryRules.
+        $this->blockedEmailAccounts = [];
+        $this->loadEmailRetryGate();
         $due = $this->db->fetchAll(
             "SELECT sp.* FROM sequence_participants sp
              JOIN email_sequences s ON s.id = sp.sequence_id
              WHERE sp.status = 'active' AND s.is_active = 1
                AND sp.next_run_at IS NOT NULL AND sp.next_run_at <= ?" . $seqFilter . "
-             ORDER BY sp.next_run_at ASC
+             ORDER BY " . self::emailRetrySql('sp') . " DESC, sp.next_run_at ASC
              LIMIT " . (int) $maxBatch,
             $params
         );
@@ -773,6 +967,9 @@ class SequenceEngine
 
         $steps = [];
         $sentByAccount = [];
+        // Teste: falha de e-mail só é registrada (não segura o lead nem agenda reenvio).
+        $prevRetry = $this->retryEmailFailures;
+        $this->retryEmailFailures = false;
         // Resolve o start do grafo para rotular o primeiro passo corretamente
         $seqRow = $this->db->fetch("SELECT graph FROM email_sequences WHERE id = ?", [$p['sequence_id']]);
         $graph0 = json_decode($seqRow['graph'] ?? '{}', true);
@@ -794,6 +991,7 @@ class SequenceEngine
         }
         // Envia o e-mail agrupado da passada de teste, se houver.
         $this->flushEmail($participantId);
+        $this->retryEmailFailures = $prevRetry;
         $final = $this->db->fetch("SELECT status, stop_reason, ab_variant FROM sequence_participants WHERE id = ?", [$participantId]);
         return ['success' => true, 'steps' => $steps, 'final' => $final];
     }
@@ -826,6 +1024,10 @@ class SequenceEngine
             switch ($type) {
                 case 'send':
                     $r = $this->doSend($participant, $seq, $node, true); // testMode: ignora janela/limite
+                    // doSend só monta o e-mail; envia agora e registra o resultado REAL do envio.
+                    if ($r === true && $this->flushEmail($participantId, true) === 'failed') {
+                        $r = 'Erro no envio: ' . ($this->lastEmailError ?? 'falha no envio');
+                    }
                     $result = ($r === true) ? 'done' : 'failed';
                     $detail = is_string($r) ? $r : null;
                     break;
@@ -939,6 +1141,13 @@ class SequenceEngine
         $type = $node['type'];
         $contactId = $participant['contact_id'];
 
+        // O e-mail montado nos blocos anteriores sai ANTES do próximo bloco que não é
+        // e-mail (espera, WhatsApp, etiqueta, fim...). Se não saiu, o lead volta para o
+        // e-mail e este bloco não roda: nada da sequência acontece fora de ordem.
+        if (!in_array($type, self::EMAIL_GROUP_TYPES, true) && !empty($this->emailBuffer[$participant['id']])) {
+            if ($this->flushEmail($participant['id']) === 'held') return 'skipped';
+        }
+
         switch ($type) {
             case 'send':
                 // Canal ausente no lead: pula o bloco (não finaliza a sequência).
@@ -954,6 +1163,7 @@ class SequenceEngine
                     // horário/fim de semana — a ação é intencional do usuário. O cron
                     // (manualForce=false) mantém a janela como sempre.
                     if (!$manualForce && !$this->withinWindow($seq)) { $this->reschedule($participant, $this->nextWindowStart($seq)); return 'skipped'; }
+                    if ($this->deferForEmailRetries($participant, $seq, $nodeId)) return 'skipped';
                     $key = $seq['id'];
                     $sentByAccount[$key] = ($sentByAccount[$key] ?? 0);
                     if ($this->sentToday($seq['id']) + $sentByAccount[$key] >= (int) $seq['daily_limit']) {
@@ -965,8 +1175,10 @@ class SequenceEngine
                 $sendResult = $this->doSend($participant, $seq, $node, $testMode);
                 // Se o envio abortou por config (sem conta/e-mail) fora do teste, o
                 // participante já foi finalizado; no teste seguimos para ver o fluxo.
-                $this->advance($participant, $node['next'] ?? null, $nodes);
+                // Registra ANTES de avançar: se o avanço encerrar a sequência, o e-mail sai
+                // ali (finish) e, se falhar, corrige este registro.
                 $this->logExec($participant['id'], $nodeId, $type, $sendResult === true ? 'done' : 'failed', is_string($sendResult) ? $sendResult : null);
+                $this->advance($participant, $node['next'] ?? null, $nodes);
                 return 'sent';
 
             case 'reveal_phone':
@@ -1306,7 +1518,7 @@ class SequenceEngine
 
         // Agrupa e-mails consecutivos num único envio (flush ao fim da passada).
         // A assinatura é aplicada uma vez no flush (add_signature no send final).
-        $this->bufferEmail($participant, $account, $contact['lead_email'], $subject, $body, $node['id'], $variant);
+        $this->bufferEmail($participant, $account, $contact['lead_email'], $subject, $body, $node['id'], $variant, true);
         return true;
     }
 
@@ -1398,36 +1610,18 @@ class SequenceEngine
                 return 'Instância padrão de WhatsApp indisponível';
             }
 
-            // Mesmo caminho do envio manual (que funciona): usa o remote_jid do lead
-            // quando for um JID válido; caso contrário monta a partir do telefone.
-            $existingJid = $ctxRow['remote_jid'] ?? '';
-            $isRealJid = $existingJid && stripos($existingJid, 'lead_') === false && strpos($existingJid, '@') !== false;
-            $jid = $isRealJid ? $existingJid : $api->normalizeJid($api->normalizeNumber($contact['phone']));
-
-            // Resolve o JID REAL no WhatsApp (corrige o 9º dígito de números BR e
-            // evita HTTP 400 ao enviar para um JID que o WhatsApp não reconhece).
-            // Igual ao fluxo de "nova conversa" que funciona.
-            $checkedExists = null; // null = não foi possível checar; true/false = resultado
-            try {
-                $phoneOnly = $api->extractPhone($jid);
-                $check = $api->checkIsWhatsapp([$phoneOnly]);
-                if (is_array($check)) {
-                    foreach ($check as $item) {
-                        // Casa o retorno com o número consultado (quando informado)
-                        if (array_key_exists('exists', $item)) $checkedExists = !empty($item['exists']);
-                        if (!empty($item['exists']) && !empty($item['jid'])) {
-                            $jid = $api->normalizeJid($item['jid']);
-                            $checkedExists = true;
-                            break;
-                        }
-                    }
-                }
-            } catch (\Throwable $e) { /* segue com o jid normalizado */ }
+            // Para qual número enviar: telefone do lead (com 55 e com/sem o 9) e o JID
+            // guardado, conferidos no WhatsApp. Ver resolveWhatsappTarget().
+            $existingJid = (string) ($ctxRow['remote_jid'] ?? '');
+            $isRealJid = $existingJid !== '' && !preg_match('/^(lead_|manual_)/i', $existingJid) && strpos($existingJid, '@') !== false;
+            $target = $this->resolveWhatsappTarget($api, $existingJid, $contact['phone'] ?? null);
+            $jid = $target['jid'];
+            $checkedExists = $target['exists'];
 
             // Número não tem WhatsApp: não adianta enviar (a Evolution devolve HTTP 400).
             // Registra e falha com mensagem clara, sem gerar erro cru de API.
             if ($checkedExists === false) {
-                $onlyDigits = preg_replace('/\D/', '', (string) $contact['phone']);
+                $onlyDigits = implode(' / ', $target['checked']) ?: preg_replace('/\D/', '', (string) $contact['phone']);
                 $msgFail = 'Número sem WhatsApp: ' . $onlyDigits . ' não possui conta no WhatsApp.';
                 (new LeadTimelineService())->add($contactId, 'note', 'WhatsApp da sequência não enviado: ' . $msgFail, ['channel' => 'whatsapp']);
                 return $msgFail;
@@ -1508,6 +1702,60 @@ class SequenceEngine
     }
 
     /** Confirma (ao vivo) se a instância está conectada; atualiza o cache. */
+    /**
+     * Para qual JID enviar o WhatsApp do lead, conferido no WhatsApp.
+     *
+     * Consulta o TELEFONE do lead (é o que o operador corrige) e o número do JID guardado,
+     * os dois com o código do país e com/sem o 9 (WhatsappNumberRules). Antes, um lead de
+     * planilha ficava com o JID "11917552726@s.whatsapp.net" (sem o 55); esse JID era usado
+     * como estava e o WhatsApp respondia "não existe" para um número válido.
+     * JID que não é de telefone (ex.: @lid de conversa real) e lead sem telefone: usa o JID.
+     *
+     * @return array{jid:string, exists:?bool, checked:string[]} exists: null = não deu para conferir
+     */
+    private function resolveWhatsappTarget($api, string $existingJid, ?string $phone): array
+    {
+        $synthetic = $existingJid === '' || preg_match('/^(lead_|manual_)/i', $existingJid);
+        $phoneJid = !$synthetic && preg_match('/@s\.whatsapp\.net$/i', $existingJid);
+
+        $numbers = [];
+        foreach ([$phone, $phoneJid ? $api->extractPhone($existingJid) : null] as $raw) {
+            foreach (WhatsappNumberRules::candidates(WhatsappNumberRules::normalize($raw)) as $n) $numbers[] = $n;
+        }
+        $numbers = array_values(array_unique($numbers));
+
+        if (!$numbers) {
+            // Sem número de telefone para conferir: comportamento anterior (JID como está).
+            $jid = $existingJid;
+            $exists = null;
+            try {
+                $check = $api->checkIsWhatsapp([$api->extractPhone($jid)]);
+                foreach (is_array($check) ? $check : [] as $item) {
+                    if (!is_array($item)) continue;
+                    if (array_key_exists('exists', $item)) $exists = !empty($item['exists']);
+                    if (!empty($item['exists']) && !empty($item['jid'])) return ['jid' => $api->normalizeJid($item['jid']), 'exists' => true, 'checked' => []];
+                }
+            } catch (\Throwable $e) { /* segue com o JID */ }
+            return ['jid' => $jid, 'exists' => $exists, 'checked' => []];
+        }
+
+        $exists = null;
+        try {
+            $check = $api->checkIsWhatsapp($numbers);
+            $answered = false;
+            foreach (is_array($check) ? $check : [] as $item) {
+                if (!is_array($item) || !array_key_exists('exists', $item)) continue;
+                $answered = true;
+                // O WhatsApp devolve o JID real (resolve o 9º dígito): é para ele que vai.
+                if (!empty($item['exists']) && !empty($item['jid'])) {
+                    return ['jid' => $api->normalizeJid($item['jid']), 'exists' => true, 'checked' => $numbers];
+                }
+            }
+            if ($answered) $exists = false; // conferiu TODAS as formas e nenhuma existe
+        } catch (\Throwable $e) { /* não conferiu: tenta enviar para a forma principal */ }
+        return ['jid' => $api->normalizeJid($numbers[0]), 'exists' => $exists, 'checked' => $numbers];
+    }
+
     private function isInstanceConnected($instanceId)
     {
         $inst = $this->db->fetch("SELECT * FROM whatsapp_instances WHERE id = ?", [$instanceId]);
@@ -2285,22 +2533,12 @@ class SequenceEngine
             $api = EvolutionApi::fromInstance($instanceId);
             if (!$api) return 'Instância indisponível.';
 
-            $ctxRow = $this->db->fetch("SELECT remote_jid FROM whatsapp_contacts WHERE id = ?", [$contactId]);
-            $existingJid = $ctxRow['remote_jid'] ?? '';
-            $isRealJid = $existingJid && stripos($existingJid, 'lead_') === false && strpos($existingJid, '@') !== false;
-            $jid = $isRealJid ? $existingJid : $api->normalizeJid($api->normalizeNumber($contact['phone']));
-
-            $checkedExists = null;
-            try {
-                $check = $api->checkIsWhatsapp([$api->extractPhone($jid)]);
-                if (is_array($check)) {
-                    foreach ($check as $item) {
-                        if (array_key_exists('exists', $item)) $checkedExists = !empty($item['exists']);
-                        if (!empty($item['exists']) && !empty($item['jid'])) { $jid = $api->normalizeJid($item['jid']); $checkedExists = true; break; }
-                    }
-                }
-            } catch (\Throwable $e) {}
-            if ($checkedExists === false) return 'Número sem WhatsApp.';
+            $ctxRow = $this->db->fetch("SELECT remote_jid, phone FROM whatsapp_contacts WHERE id = ?", [$contactId]);
+            $existingJid = (string) ($ctxRow['remote_jid'] ?? '');
+            $isRealJid = $existingJid !== '' && !preg_match('/^(lead_|manual_)/i', $existingJid) && strpos($existingJid, '@') !== false;
+            $target = $this->resolveWhatsappTarget($api, $existingJid, $contact['phone'] ?? ($ctxRow['phone'] ?? null));
+            $jid = $target['jid'];
+            if ($target['exists'] === false) return 'Número sem WhatsApp: ' . implode(' / ', $target['checked']) . ' não possui conta no WhatsApp.';
 
             // Mesma regra do doWhatsapp: a conversa fica na conta que envia.
             $this->bindContactToInstance((int) $contactId, $instanceId, $jid);
@@ -2825,6 +3063,38 @@ class SequenceEngine
         ], 'id = ?', [$participant['id']]);
     }
 
+    /**
+     * Prioridade dos e-mails que falharam: um e-mail NOVO não sai por uma conta que
+     * está no limite nesta passada, nem antes dos reenvios pendentes dessa conta.
+     * O próprio lead em reenvio passa (é a vez dele). true = reagendado, não envia agora.
+     */
+    private function deferForEmailRetries(array $participant, array $seq, string $nodeId): bool
+    {
+        $account = $this->resolveAccount($seq['email_account_id'] ?? null);
+        $accId = (int) ($account['id'] ?? 0);
+        if (!$accId) return false; // sem conta: doSend trata
+        $isRetry = $this->isEmailRetryPending($participant);
+
+        if (isset($this->blockedEmailAccounts[$accId])) {
+            $this->reschedule($participant, date('Y-m-d H:i:s', time() + EmailSendRetryRules::RATE_LIMIT_MINUTES * 60));
+            // Quem já está em reenvio mantém o registro de reenvio (e a prioridade).
+            if (!$isRetry) {
+                $this->logExec($participant['id'], $nodeId, 'send', 'skipped',
+                    EmailSendRetryRules::ACCOUNT_WAIT_LABEL . ': reagendado. ' . $this->blockedEmailAccounts[$accId]);
+            }
+            return true;
+        }
+        $gate = $this->emailRetryGate[$accId] ?? null;
+        if (!$isRetry && $gate !== null && $gate > time()) {
+            // Sai logo depois dos reenvios (eles vêm primeiro na fila da passada).
+            $this->reschedule($participant, date('Y-m-d H:i:s', $gate + 60));
+            $this->logExec($participant['id'], $nodeId, 'send', 'skipped',
+                'Aguardando o reenvio dos e-mails que falharam nesta conta: reagendado para ' . date('d/m H:i', $gate + 60) . '.');
+            return true;
+        }
+        return false;
+    }
+
     private function reschedule($participant, $when)
     {
         $this->db->update('sequence_participants', ['next_run_at' => $when], 'id = ?', [$participant['id']]);
@@ -2972,10 +3242,12 @@ class SequenceEngine
                     [$pid]
                 );
             } else {
+                // Volta ao PRIMEIRO WhatsApp que não saiu: a mensagem 1 sai antes da 2
+                // (antes voltava ao último e o lead recebia fora de ordem).
                 $ex = $this->db->fetch(
                     "SELECT e.node_id FROM sequence_executions e
                      WHERE e.participant_id = ? AND e.node_type = 'whatsapp' AND e.result IN ('failed', 'retry') AND {$after}
-                     ORDER BY e.id DESC LIMIT 1",
+                     ORDER BY e.id ASC LIMIT 1",
                     [$pid]
                 );
             }
@@ -3012,9 +3284,28 @@ class SequenceEngine
                AND NOT EXISTS (SELECT 1 FROM sequence_executions d WHERE d.participant_id = sp.id AND d.node_type = 'whatsapp' AND d.result = 'done')",
             [$contactId]
         );
-        if (!$ids) return 0;
-        $r = $this->requeueWhatsapp(array_map(fn($x) => (int) $x['id'], $ids), 'phone', 'O telefone chegou depois: WhatsApp refeito automaticamente.');
-        return $r['requeued'];
+        $total = 0;
+        if ($ids) {
+            $r = $this->requeueWhatsapp(array_map(fn($x) => (int) $x['id'], $ids), 'phone', 'O telefone chegou depois: WhatsApp refeito automaticamente.');
+            $total += $r['requeued'];
+        }
+
+        // Telefone corrigido de quem deu "Número sem WhatsApp": tenta de novo com o número novo
+        // (é o que a tela orienta: corrigir o número e tentar de novo).
+        $noWa = $this->db->fetchAll(
+            "SELECT sp.id FROM sequence_participants sp
+             JOIN email_sequences s ON s.id = sp.sequence_id
+             WHERE sp.contact_id = ? AND sp.status = 'active' AND s.is_active = 1
+               AND EXISTS (SELECT 1 FROM sequence_executions e WHERE e.participant_id = sp.id AND e.node_type = 'whatsapp'
+                           AND e.result = 'failed' AND e.detail LIKE 'N_mero sem WhatsApp%' AND {$after})
+               AND NOT EXISTS (SELECT 1 FROM sequence_executions d WHERE d.participant_id = sp.id AND d.node_type = 'whatsapp' AND d.result = 'done')",
+            [$contactId]
+        );
+        if ($noWa) {
+            $r = $this->requeueWhatsapp(array_map(fn($x) => (int) $x['id'], $noWa), 'retry', 'O telefone foi corrigido: WhatsApp refeito automaticamente.');
+            $total += $r['requeued'];
+        }
+        return $total;
     }
 
     public function removeFromSequence($contactId, $sequenceId, $reason = 'removed')
@@ -3051,6 +3342,11 @@ class SequenceEngine
 
     private function finish($participant, $reason)
     {
+        // Último e-mail da sequência ainda no buffer: sai antes de encerrar. Se não saiu,
+        // o lead volta para ele (não encerra, não vira "Sem Resposta" sem ter recebido).
+        if ($reason === 'completed' && !empty($this->emailBuffer[$participant['id']])) {
+            if ($this->flushEmail($participant['id']) === 'held') return;
+        }
         $this->db->update('sequence_participants', [
             'status' => 'finished', 'stop_reason' => $reason,
             'finished_at' => date('Y-m-d H:i:s'), 'next_run_at' => null,
@@ -3527,6 +3823,7 @@ class SequenceEngine
         if ($type === 'send') {
             if ($result === 'done') return 'E-mail enviado';
             if ($result === 'failed') return 'Falha ao enviar e-mail';
+            if ($result === 'retry') return 'Não enviado: reenvio agendado (prioridade)';
         }
         if ($type === 'whatsapp') {
             if ($result === 'done') return 'WhatsApp enviado';
@@ -3620,6 +3917,19 @@ class SequenceEngine
             // AGUARDANDO — independentemente do tipo do nó atual (um 'wait' pode já
             // ter avançado o current_node para a próxima etapa e mesmo assim estar
             // dentro do tempo de espera). Prioriza esse aviso.
+            // WhatsApp que não saiu e o fluxo seguiu (falha definitiva): avisa na linha do
+            // lead, senão a tela mostra só "Aguardando" e parece que está tudo certo.
+            $waFail = null;
+            foreach ($history as $h) {
+                if (($h['type'] ?? '') !== 'whatsapp') continue;
+                if (($h['result'] ?? '') === 'failed') $waFail = $waFail ?? $h;
+                if (in_array($h['result'] ?? '', ['done', 'requeued'], true)) $waFail = null;
+            }
+            if ($waFail && empty($tailFails)) {
+                $alerts[] = ['level' => 'warning', 'text' => 'O WhatsApp "' . $waFail['step'] . '" não saiu'
+                    . (!empty($waFail['detail']) ? ' (' . $waFail['detail'] . ')' : '')
+                    . ' e a sequência seguiu para a próxima etapa.'];
+            }
             if ($waitUntil) {
                 $alerts[] = ['level' => 'info', 'text' => 'Aguardando o tempo configurado. Próxima execução prevista para ' . $waitUntil . '.'];
             } elseif ($type === 'condition') {

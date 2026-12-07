@@ -26,6 +26,9 @@ $sequences = $sequences ?? [];
 $labels = $labels ?? [];
 $owners = $owners ?? [];
 $sel = fn($a, $b) => ((string) $a === (string) $b) ? 'selected' : '';
+$leadView = $leadView ?? (!empty($showArchived) ? 'archived' : 'active');
+// Parâmetro de URL da aba atual (mantido ao filtrar, paginar e limpar).
+$viewParam = $leadView === 'archived' ? ['archived' => 1] : ($leadView === 'unsubscribed' ? ['unsubscribed' => 1] : []);
 ?>
 
 <div class="main-content">
@@ -40,20 +43,26 @@ $sel = fn($a, $b) => ((string) $a === (string) $b) ? 'selected' : '';
         </div>
     </div>
 
-    <!-- Abas: Ativos / Arquivados -->
+    <!-- Abas: Ativos / Descadastrados / Arquivados -->
     <?php
         $qs = LeadListRules::toQuery($ui);
         $activeUrl = baseUrl('crm/leads') . ($qs ? '?' . http_build_query($qs) : '');
+        $unsubUrl = baseUrl('crm/leads') . '?' . http_build_query($qs + ['unsubscribed' => 1]);
         $archivedUrl = baseUrl('crm/leads') . '?' . http_build_query($qs + ['archived' => 1]);
     ?>
-    <ul class="nav nav-pills mb-3" style="font-size:0.85rem;">
+    <ul class="nav nav-pills mb-3" style="font-size:0.85rem;" id="leads-tabs">
         <li class="nav-item">
-            <a class="nav-link <?= empty($showArchived) ? 'active' : '' ?>" href="<?= $activeUrl ?>">
+            <a class="nav-link <?= $leadView === 'active' ? 'active' : '' ?>" href="<?= $activeUrl ?>" id="tab-active">
                 <i class="bi bi-person-lines-fill"></i> Ativos
             </a>
         </li>
         <li class="nav-item">
-            <a class="nav-link <?= !empty($showArchived) ? 'active' : '' ?>" href="<?= $archivedUrl ?>">
+            <a class="nav-link <?= $leadView === 'unsubscribed' ? 'active' : '' ?>" href="<?= $unsubUrl ?>" id="tab-unsubscribed" title="Leads que pediram para não receber mensagens. Não recebem envios automáticos e não contam como ativos.">
+                <i class="bi bi-envelope-slash"></i> Descadastrados
+            </a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link <?= $leadView === 'archived' ? 'active' : '' ?>" href="<?= $archivedUrl ?>" id="tab-archived">
                 <i class="bi bi-archive"></i> Arquivados
             </a>
         </li>
@@ -63,7 +72,7 @@ $sel = fn($a, $b) => ((string) $a === (string) $b) ? 'selected' : '';
     <div class="card mb-3">
         <div class="card-body py-2 px-3">
             <form method="GET" action="<?= baseUrl('crm/leads') ?>" class="row g-2 align-items-end" id="leads-filter-form">
-                <?php if (!empty($showArchived)): ?><input type="hidden" name="archived" value="1"><?php endif; ?>
+                <?php foreach ($viewParam as $k => $v): ?><input type="hidden" name="<?= $k ?>" value="<?= (int) $v ?>"><?php endforeach; ?>
                 <div class="col-12 col-md">
                     <label class="form-label small fw-medium mb-1">Buscar</label>
                     <input type="text" name="q" class="form-control form-control-sm" placeholder="Nome, telefone ou e-mail..." value="<?= escape($ui['search']) ?>">
@@ -163,7 +172,7 @@ $sel = fn($a, $b) => ((string) $a === (string) $b) ? 'selected' : '';
                 <?php endif; ?>
                 <div class="col-12 col-md-auto">
                     <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-search"></i> Filtrar</button>
-                    <a href="<?= baseUrl('crm/leads') . (!empty($showArchived) ? '?archived=1' : '') ?>" class="btn btn-sm btn-outline-secondary" id="btn-clear-filters">Limpar</a>
+                    <a href="<?= baseUrl('crm/leads') . ($viewParam ? '?' . http_build_query($viewParam) : '') ?>" class="btn btn-sm btn-outline-secondary" id="btn-clear-filters">Limpar</a>
                 </div>
             </form>
         </div>
@@ -353,8 +362,8 @@ $sel = fn($a, $b) => ((string) $a === (string) $b) ? 'selected' : '';
         </div>
     </div>
     <?php if ($pg['pages'] > 1):
-        $pageUrl = function ($p) use ($ui, $showArchived) {
-            $q = LeadListRules::toQuery($ui) + (!empty($showArchived) ? ['archived' => 1] : []);
+        $pageUrl = function ($p) use ($ui, $viewParam) {
+            $q = LeadListRules::toQuery($ui) + $viewParam;
             if ($p > 1) $q['page'] = $p;
             return baseUrl('crm/leads') . ($q ? '?' . http_build_query($q) : '');
         };
@@ -383,6 +392,7 @@ const BASE = '<?= baseUrl('') ?>';
 // ===== Seleção e ações em massa =====
 const LEADS_TOTAL = <?= (int) $total ?>;
 const LEADS_ARCHIVED = <?= !empty($showArchived) ? 'true' : 'false' ?>;
+const LEADS_UNSUBSCRIBED = <?= $leadView === 'unsubscribed' ? 'true' : 'false' ?>;
 const LEADS_FILTER = <?= json_encode(LeadListRules::toQuery($ui), JSON_UNESCAPED_UNICODE) ?>;
 const BULK_MAX = <?= (int) LeadListRules::BULK_MAX ?>;
 const CSRF_TOKEN = '<?= csrf_token() ?>';
@@ -449,6 +459,7 @@ function runBulk(action, extra, confirmText, btn) {
     fd.append('action', action);
     fd.append('csrf_token', CSRF_TOKEN);
     if (LEADS_ARCHIVED) fd.append('archived', '1');
+    if (LEADS_UNSUBSCRIBED) fd.append('unsubscribed', '1');
     if (bulkAllFiltered) {
         fd.append('all_filtered', '1');
         Object.keys(LEADS_FILTER).forEach(k => fd.append(k, LEADS_FILTER[k]));

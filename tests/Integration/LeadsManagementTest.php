@@ -162,6 +162,41 @@ final class LeadsManagementTest extends TestCase
         $this->assertSame(['E'], $this->letters(['archived' => 1]));
     }
 
+    public function testDescadastradosSaemDosAtivosEFicamNaAbaPropria(): void
+    {
+        // I: descadastrado (ex.: clicou em "descadastrar" no e-mail), do comercial, com card no CRM
+        $this->c['I'] = $this->contact('I', ['phone' => '5511900000009', 'lead_email' => "i_{$this->u}@example.test", 'assigned_to' => $this->me, 'unsubscribed' => 1]);
+        $this->card('I', 'Novo');
+        // J: descadastrado e arquivado (estado deixado pela migration 162)
+        $this->c['J'] = $this->contact('J', ['phone' => '5511900000010', 'assigned_to' => $this->me, 'unsubscribed' => 1, 'crm_archived' => 1]);
+
+        $this->assertSame(['A', 'B', 'C', 'D', 'F', 'G', 'H'], $this->letters([]), 'aba Ativos não traz descadastrados');
+        $this->assertSame(7, $this->contacts->countManagedLeads(['search' => $this->u]), 'contagem de ativos ignora descadastrados');
+        $this->assertSame(['I'], $this->letters(['unsubscribed' => 1]), 'aba Descadastrados: só os não arquivados');
+        $this->assertSame(1, $this->contacts->countManagedLeads(['search' => $this->u, 'unsubscribed' => 1]));
+        $this->assertSame(['E', 'J'], $this->letters(['archived' => 1]), 'Arquivados traz arquivados descadastrados ou não');
+        $this->assertSame(['E', 'J'], $this->letters(['archived' => 1, 'unsubscribed' => 1]), 'arquivados vence');
+
+        // Busca pelo e-mail na aba Ativos não acha; na aba Descadastrados acha
+        $this->assertSame([], $this->contacts->getManagedLeads(['search' => "i_{$this->u}@example"]));
+        $this->assertSame([$this->c['I']], array_map(fn($r) => (int)$r['id'], $this->contacts->getManagedLeads(['search' => "i_{$this->u}@example", 'unsubscribed' => 1])));
+
+        // Escopo do comercial e filtros continuam valendo dentro da aba
+        $this->assertSame(['I'], $this->letters(['unsubscribed' => 1, 'scope_user' => $this->me]));
+        $this->assertSame([], $this->letters(['unsubscribed' => 1, 'scope_user' => $this->other]));
+        $this->assertSame(['I'], $this->letters(['unsubscribed' => 1, 'column' => (string)$this->col['Novo']]));
+        $this->assertSame(['A'], $this->letters(['column' => (string)$this->col['Novo']]), 'filtro de etapa nos ativos não traz o descadastrado');
+
+        // Ação em massa sobre marcados respeita a aba: I marcado na aba Ativos é ignorado
+        $this->assertSame([], $this->contacts->getManagedLeadIds(['ids' => [$this->c['I']]]));
+        $this->assertSame([$this->c['I']], $this->contacts->getManagedLeadIds(['ids' => [$this->c['I']], 'unsubscribed' => 1]));
+
+        // Reativar (unsubscribed=0) devolve à aba Ativos
+        $this->db->update('whatsapp_contacts', ['unsubscribed' => 0], 'id = ?', [$this->c['I']]);
+        $this->assertSame(['A', 'B', 'C', 'D', 'F', 'G', 'H', 'I'], $this->letters([]));
+        $this->assertSame([], $this->letters(['unsubscribed' => 1]));
+    }
+
     public function testEscopoDoComercialInclueOsQueEleInscreveu(): void
     {
         $this->assertSame(['A', 'B', 'C', 'D', 'F'], $this->letters(['scope_user' => $this->me]), 'F é de outra pessoa mas foi inscrito por mim');

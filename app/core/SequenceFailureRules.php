@@ -35,9 +35,16 @@ final class SequenceFailureRules
         }
         if (strpos($d, 'sem whatsapp') !== false || strpos($d, 'não possui conta no whatsapp') !== false
             || strpos($d, 'nao possui conta no whatsapp') !== false || preg_match('/"exists"\s*:\s*false/', $d)) {
+            // O sistema consultou o número SEM o código do país (55): o WhatsApp responde
+            // "não existe" para um número válido. Falha do sistema (já corrigida), não do lead.
+            if (preg_match('/whatsapp:\s*(\d{8,})\b/', $d, $m) && WhatsappNumberRules::lacksCountryCode($m[1])) {
+                return self::make('no_country_code', self::KIND_TECH, 'Número consultado sem o código do país (55)',
+                    'O sistema perguntou ao WhatsApp pelo número sem o 55 na frente (comum em planilha) e o WhatsApp respondeu que ele não existe. O número do lead pode estar certo.',
+                    'O sistema já consulta com o 55. Use "Tentar de novo": o WhatsApp sai na ordem da sequência, começando pela mensagem que falhou.', true);
+            }
             return self::make('no_whatsapp', self::KIND_LEAD, 'Número sem WhatsApp',
                 'O número cadastrado não tem conta no WhatsApp (ou está errado, sem o 9 ou com o DDD trocado).',
-                'Não é falha do sistema. Confira o número do lead (Meus Leads > lápis) e corrija, ou fale com ele por ligação ou e-mail. Se corrigir o número, use "Tentar de novo".', false);
+                'Não é falha do sistema. Confira o número do lead (Meus Leads > lápis) e corrija, ou fale com ele por ligação ou e-mail. Ao salvar o número corrigido, o WhatsApp é refeito sozinho, a partir da mensagem que falhou.', false);
         }
         if (strpos($d, 'lead sem telefone') !== false) {
             return self::make('no_phone', self::KIND_LEAD, 'Lead sem telefone',

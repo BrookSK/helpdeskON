@@ -19,9 +19,12 @@ class CrmCardMover
     }
 
     /**
+     * $beforeId/$afterId: vizinhos de onde o card foi solto no quadro (o card fica entre eles);
+     * sem vizinhos, $position é o índice na coluna (ver CrmBoard::moveCard).
+     *
      * @return array{ok:bool, error:?string, requires_closed_by:bool}
      */
-    public function move(int $cardId, int $columnId, int $position, ?int $closedBy, int $userId): array
+    public function move(int $cardId, int $columnId, int $position, ?int $closedBy, int $userId, ?int $beforeId = null, ?int $afterId = null): array
     {
         $newCol = $this->board->findColumn($columnId);
         $name = $newCol['name'] ?? '';
@@ -36,7 +39,7 @@ class CrmCardMover
             $card = $this->board->findCard($cardId);
             $prospectedBy = $card['assigned_to'] ?? $userId;
 
-            $this->board->moveCard($cardId, $columnId, $position);
+            $this->board->moveCard($cardId, $columnId, $position, $beforeId, $afterId);
 
             // Marcar como convertido com as informações de fechamento
             $this->board->updateCard($cardId, [
@@ -57,7 +60,7 @@ class CrmCardMover
         } elseif (CrmRules::isLostColumn($name)) {
             // Mover para a coluna "Perdido" marca o desfecho como perdido — antes
             // só o botão "Marcar como perdido" fazia isso, e o dashboard subcontava.
-            $this->board->moveCard($cardId, $columnId, $position);
+            $this->board->moveCard($cardId, $columnId, $position, $beforeId, $afterId);
             $this->board->updateCard($cardId, [
                 'lead_outcome' => 'lost',
                 'outcome_at' => date('Y-m-d H:i:s'),
@@ -82,7 +85,7 @@ class CrmCardMover
             // e voltou para uma coluna de funil aberto, reabre o desfecho para não
             // continuar contando como convertido/perdido no dashboard.
             $card = $this->board->findCard($cardId);
-            $this->board->moveCard($cardId, $columnId, $position);
+            $this->board->moveCard($cardId, $columnId, $position, $beforeId, $afterId);
             if (!empty($card) && ($card['lead_outcome'] ?? 'open') !== 'open') {
                 $this->board->updateCard($cardId, [
                     'lead_outcome' => 'open',

@@ -113,7 +113,9 @@ class LeadResolver
             ?: $this->db->fetch("SELECT id FROM whatsapp_instances LIMIT 1");
         if (!$instance) return null; // sem instância não é possível criar contato
 
-        $jid = ($phoneDigits ?: 'lead_' . uniqid()) . '@s.whatsapp.net';
+        // JID com o código do país (planilha costuma vir sem o 55; sem ele o WhatsApp
+        // responde que o número não existe).
+        $jid = (WhatsappNumberRules::normalize($phoneDigits) ?: 'lead_' . uniqid()) . '@s.whatsapp.net';
         $insert = [
             'instance_id' => $instance['id'],
             'remote_jid' => $jid,

@@ -72,6 +72,20 @@ final class LeadListRules
         ];
     }
 
+    /**
+     * Aba da lista. As três abas não se sobrepõem:
+     *   'active'       — não arquivados e não descadastrados (o que conta como lead ativo);
+     *   'unsubscribed' — não arquivados, descadastrados (unsubscribed=1);
+     *   'archived'     — arquivados no CRM (descadastrados ou não).
+     * "archived" vence se vierem os dois parâmetros.
+     */
+    public static function view(array $in): string
+    {
+        if (!empty($in['archived'])) return 'archived';
+        if (!empty($in['unsubscribed'])) return 'unsubscribed';
+        return 'active';
+    }
+
     /** Número inteiro positivo (como texto) ou uma das palavras permitidas; senão vazio. */
     private static function idOr(string $v, array $words): string
     {

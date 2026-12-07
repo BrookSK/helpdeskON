@@ -246,6 +246,9 @@ class LeadImportRules
 
             $email = mb_strtolower($get($row, 'email'), 'UTF-8');
             $phone = preg_replace('/\D/', '', $get($row, 'phone'));
+            // Código do país: se o número já tem o 55, fica como veio; se não tem, acrescenta
+            // (sem ele o WhatsApp responde que o número não existe).
+            if (strlen($phone) >= 8) $phone = WhatsappNumberRules::normalize($phone);
             $linkedin = $get($row, 'linkedin');
 
             if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) {

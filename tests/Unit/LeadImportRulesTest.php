@@ -20,7 +20,8 @@ final class LeadImportRulesTest extends TestCase
         $r = LeadImportRules::extract($rows);
         $this->assertCount(1, $r['leads']);
         $this->assertSame('Maria Souza', $r['leads'][0]['name']);
-        $this->assertSame('41999990000', $r['leads'][0]['phone']);
+        // Pedido do negócio: telefone sem o código do país ganha o 55 na importação.
+        $this->assertSame('5541999990000', $r['leads'][0]['phone']);
         $this->assertSame('Diretora Comercial', $r['leads'][0]['job_title']);
     }
 
@@ -76,6 +77,22 @@ final class LeadImportRulesTest extends TestCase
         $this->assertSame(5, $r['warnings'][0]['line']);
     }
 
+    public function testCodigoDoPaisSoEntraQuandoFalta(): void
+    {
+        $csv = "Nome;Telefone\n"
+             . "Com 55;+55 (11) 91755-2726\n"   // já tem: não muda
+             . "Sem 55;(11) 91755-2726\n"       // não tem: acrescenta
+             . "Fixo com 55;55 11 3222-1111\n"  // já tem (fixo, 12 dígitos)
+             . "DDD 55;(55) 99999-8888\n"        // 11 dígitos começando com 55 = DDD do RS: acrescenta
+             . "Zero;011 91755-2726\n"          // zero de discagem sai
+             . "Exterior;+351 912 345 678\n";   // outro país: fica como está
+        $r = LeadImportRules::extract(LeadImportRules::parseCsv($csv));
+        $this->assertSame(
+            ['5511917552726', '5511917552726', '551132221111', '5555999998888', '5511917552726', '351912345678'],
+            array_column($r['leads'], 'phone')
+        );
+    }
+
     public function testPlanilhaSemColunasObrigatorias(): void
     {
         $r = LeadImportRules::extract(LeadImportRules::parseCsv("Empresa;Cidade\nAcme;Curitiba\n"));
@@ -122,7 +139,7 @@ final class LeadImportRulesTest extends TestCase
             $this->assertCount(2, $r['leads']);
             $this->assertSame('Carla Dias', $r['leads'][0]['name']);
             $this->assertSame('Diretora', $r['leads'][0]['job_title']);
-            $this->assertSame('41977776666', $r['leads'][1]['phone']);
+            $this->assertSame('5541977776666', $r['leads'][1]['phone'], 'sem o 55 na planilha: acrescenta');
         } finally {
             @unlink($path);
         }

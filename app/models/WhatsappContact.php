@@ -169,7 +169,7 @@ class WhatsappContact
      *
      * $filters (todos opcionais; ver LeadListRules::parse):
      *   search, temperature, source, assigned_to (estrito), scope_user (atribuído OU inscrito por ele),
-     *   archived, channel, sequence ('any'|'none'|id), seq_status, wa, column ('none'|id),
+     *   archived, unsubscribed (sem 'archived': 1 = só descadastrados; vazio = só não descadastrados), channel, sequence ('any'|'none'|id), seq_status, wa, column ('none'|id),
      *   label ('none'|id), owner ('none'|id), limit, offset
      */
     public function getManagedLeads($filters = [])
@@ -247,7 +247,14 @@ class WhatsappContact
 
         // Arquivados no CRM (campo dedicado — não afeta o arquivamento do chat).
         // Por padrão só mostra ativos; com 'archived' mostra só os arquivados.
-        $w[] = !empty($filters['archived']) ? "c.crm_archived = 1" : "COALESCE(c.crm_archived, 0) = 0";
+        if (!empty($filters['archived'])) {
+            $w[] = "c.crm_archived = 1";
+        } else {
+            $w[] = "COALESCE(c.crm_archived, 0) = 0";
+            // Descadastrados (unsubscribed=1) não recebem envios automáticos, então não
+            // contam como leads ativos; ficam na aba própria ('unsubscribed').
+            $w[] = !empty($filters['unsubscribed']) ? "c.unsubscribed = 1" : "COALESCE(c.unsubscribed, 0) = 0";
+        }
 
         // Só estes leads (ação em massa sobre os marcados)
         if (!empty($filters['ids']) && is_array($filters['ids'])) {
@@ -409,7 +416,8 @@ class WhatsappContact
         if (!$instance) return null; // sem instância não é possível criar contato
 
         $digits = preg_replace('/\D/', '', (string) $phone);
-        $jid = ($digits !== '' ? $digits : 'manual_' . uniqid()) . '@s.whatsapp.net';
+        $waDigits = WhatsappNumberRules::normalize($digits); // com o 55 (o WhatsApp exige)
+        $jid = ($waDigits !== '' ? $waDigits : 'manual_' . uniqid()) . '@s.whatsapp.net';
 
         // Evita duplicar contato existente com o mesmo jid
         $existing = $this->findByJid($instance['id'], $jid);

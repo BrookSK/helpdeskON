@@ -53,6 +53,16 @@ class LeadListRulesTest extends TestCase
         $this->assertSame('', LeadListRules::parse(['column' => 'any'])['column'], 'coluna não tem "any"');
     }
 
+    public function testAbaDaLista(): void
+    {
+        $this->assertSame('active', LeadListRules::view([]));
+        $this->assertSame('active', LeadListRules::view(['archived' => '0', 'unsubscribed' => '']));
+        $this->assertSame('unsubscribed', LeadListRules::view(['unsubscribed' => '1']));
+        $this->assertSame('archived', LeadListRules::view(['archived' => '1']));
+        $this->assertSame('archived', LeadListRules::view(['archived' => '1', 'unsubscribed' => '1']), 'arquivados vence');
+        $this->assertArrayNotHasKey('unsubscribed', LeadListRules::toQuery(LeadListRules::parse(['unsubscribed' => '1'])), 'a aba não é filtro');
+    }
+
     public function testBuscaAceitaQouSearch(): void
     {
         $this->assertSame('ana', LeadListRules::parse(['q' => 'ana'])['search']);

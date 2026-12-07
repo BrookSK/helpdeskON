@@ -95,6 +95,7 @@ final class SequenceBuckets
             'manual' => 'Interrompido manualmente',
             'completed' => 'Terminou a sequência sem receber WhatsApp (foi para "Sem resposta" no CRM)',
             'error' => 'Erro durante a execução',
+            'email_failed' => 'E-mail não saiu após várias tentativas (veja o erro no histórico)',
         ];
         if ($reason !== null && $reason !== '' && isset($map[$reason])) return $map[$reason];
         if ($status === 'paused') return 'Pausado';
