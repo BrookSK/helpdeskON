@@ -668,20 +668,22 @@ class CrmBoard
     /**
      * Série temporal dos últimos N meses: leads convertidos e perdidos por mês.
      */
-    public function getMonthlyTrend($months = 6)
+    public function getMonthlyTrend($months = 6, ?int $ownerId = null)
     {
         $result = [];
         for ($i = $months - 1; $i >= 0; $i--) {
             $ym = date('Y-m', strtotime("-{$i} months"));
+            $p1 = [$ym];
             $converted = $this->db->fetch(
                 "SELECT COUNT(*) as t, COALESCE(SUM(value),0) as v FROM crm_cards
-                 WHERE lead_outcome = 'converted' AND DATE_FORMAT(outcome_at, '%Y-%m') = ?",
-                [$ym]
+                 WHERE lead_outcome = 'converted' AND DATE_FORMAT(outcome_at, '%Y-%m') = ?" . OwnerScope::ownerIs('assigned_to', $ownerId, $p1),
+                $p1
             );
+            $p2 = [$ym];
             $lost = $this->db->fetch(
                 "SELECT COUNT(*) as t FROM crm_cards
-                 WHERE lead_outcome = 'lost' AND DATE_FORMAT(outcome_at, '%Y-%m') = ?",
-                [$ym]
+                 WHERE lead_outcome = 'lost' AND DATE_FORMAT(outcome_at, '%Y-%m') = ?" . OwnerScope::ownerIs('assigned_to', $ownerId, $p2),
+                $p2
             );
             $result[] = [
                 'month' => $ym,
@@ -697,23 +699,26 @@ class CrmBoard
     /**
      * Estatísticas do CRM para o dashboard.
      */
-    public function getDashboardStats()
+    public function getDashboardStats(?int $ownerId = null)
     {
-        $total = $this->db->fetch("SELECT COUNT(*) as t FROM crm_cards")['t'] ?? 0;
-        $withLabel = $this->db->fetch("SELECT COUNT(*) as t FROM crm_cards WHERE label_id IS NOT NULL")['t'] ?? 0;
-        $converted = $this->db->fetch("SELECT COUNT(*) as t FROM crm_cards WHERE lead_outcome = 'converted'")['t'] ?? 0;
-        $lost = $this->db->fetch("SELECT COUNT(*) as t FROM crm_cards WHERE lead_outcome = 'lost'")['t'] ?? 0;
-        $open = $this->db->fetch("SELECT COUNT(*) as t FROM crm_cards WHERE lead_outcome = 'open'")['t'] ?? 0;
+        // Com pessoa escolhida: só os cards em que ela é a responsável.
+        $q = function (string $select, string $where = '1=1') use ($ownerId) {
+            $params = [];
+            $sql = "SELECT {$select} FROM crm_cards WHERE {$where}" . OwnerScope::ownerIs('assigned_to', $ownerId, $params);
+            return $this->db->fetch($sql, $params);
+        };
+        $total = $q('COUNT(*) as t')['t'] ?? 0;
+        $withLabel = $q('COUNT(*) as t', 'label_id IS NOT NULL')['t'] ?? 0;
+        $converted = $q('COUNT(*) as t', "lead_outcome = 'converted'")['t'] ?? 0;
+        $lost = $q('COUNT(*) as t', "lead_outcome = 'lost'")['t'] ?? 0;
+        $open = $q('COUNT(*) as t', "lead_outcome = 'open'")['t'] ?? 0;
 
         // Valores
-        $quotedValue = $this->db->fetch("SELECT COALESCE(SUM(value),0) as v FROM crm_cards")['v'] ?? 0;
-        $convertedValue = $this->db->fetch("SELECT COALESCE(SUM(value),0) as v FROM crm_cards WHERE lead_outcome = 'converted'")['v'] ?? 0;
-        $lostValue = $this->db->fetch("SELECT COALESCE(SUM(value),0) as v FROM crm_cards WHERE lead_outcome = 'lost'")['v'] ?? 0;
+        $quotedValue = $q('COALESCE(SUM(value),0) as v')['v'] ?? 0;
+        $convertedValue = $q('COALESCE(SUM(value),0) as v', "lead_outcome = 'converted'")['v'] ?? 0;
+        $lostValue = $q('COALESCE(SUM(value),0) as v', "lead_outcome = 'lost'")['v'] ?? 0;
         // Em recuperação ou agendado (follow-up definido), ainda em aberto
-        $recoveryValue = $this->db->fetch(
-            "SELECT COALESCE(SUM(value),0) as v FROM crm_cards
-             WHERE lead_outcome = 'open' AND (in_recovery = 1 OR follow_up_at IS NOT NULL)"
-        )['v'] ?? 0;
+        $recoveryValue = $q('COALESCE(SUM(value),0) as v', "lead_outcome = 'open' AND (in_recovery = 1 OR follow_up_at IS NOT NULL)")['v'] ?? 0;
 
         return [
             'total' => (int)$total,

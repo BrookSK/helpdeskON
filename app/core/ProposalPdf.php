@@ -32,7 +32,7 @@ class ProposalPdf
             return (string)ob_get_clean();
         })();
 
-        $client = trim((string)($data['proposal']['client_name'] ?? ''));
+        $client = trim(PdfTextRules::clean((string)($data['proposal']['client_name'] ?? '')));
         return PdfGenerator::fromDocument(
             $html, $public,
             self::chrome($client, $data['emblemPath'], count($data['modelPages']), self::monthYear(time())),

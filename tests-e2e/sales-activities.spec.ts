@@ -62,14 +62,12 @@ test.describe('desktop', () => {
 
     await login(page);
     await page.goto('/dashboard');
-    // Com o menu do CRM fechado, o contador aparece no próprio "CRM"
-    await expect(page.locator('#nav-crm-activities-badge')).toHaveText('2'); // resposta de hoje + ligação atrasada
+    // "Atividades do dia" saiu do menu (pedido do usuário): sem link e sem contador no CRM.
     await page.locator('.crm-caret').click();
-    const nav = page.locator('#nav-activities');
-    await expect(nav).toBeVisible();
-    await expect(nav).toContainText('Atividades do dia');
-    await expect(nav.locator('.badge')).toHaveText('2');
-    await nav.click();
+    await expect(page.locator('#nav-activities')).toHaveCount(0);
+    await expect(page.locator('#nav-crm-activities-badge')).toHaveCount(0);
+    // A tela continua no endereço
+    await page.goto('/activities');
     await expect(page).toHaveURL(/\/activities/);
 
     const today = page.locator('#act-group-today');
@@ -94,7 +92,6 @@ test.describe('desktop', () => {
     await item(page, title).getByRole('button', { name: 'Concluir' }).click();
     await expect(page.locator('#act-group-done .act-item', { hasText: title })).toBeVisible();
     expect(activities().find(a => a.source === 'sequence_reply').status).toBe('done');
-    await expect(page.locator('#nav-activities .badge')).toHaveText('1');
 
     await page.locator('#act-group-done .act-item', { hasText: title }).getByRole('button', { name: 'Reabrir' }).click();
     await expect(page.locator('#act-group-today .act-item', { hasText: title })).toBeVisible();

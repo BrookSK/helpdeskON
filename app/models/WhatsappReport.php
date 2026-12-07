@@ -14,13 +14,15 @@ class WhatsappReport
         $this->db = Database::getInstance();
     }
 
-    public function build(string $start, string $end, int $emailsSent = 0): array
+    /** @param int|null $ownerId só os leads em que a pessoa é a responsável (OwnerScope) */
+    public function build(string $start, string $end, int $emailsSent = 0, ?int $ownerId = null): array
     {
         $from = $start . ' 00:00:00';
         $to = $end . ' 23:59:59';
         $seq = WhatsappReportRules::SENDER_SEQUENCE;
         $sys = WhatsappReportRules::SENDER_SYSTEM;
 
+        $p1 = [$seq, $seq, $sys, $sys, $from, $to];
         $r = $this->db->fetch(
             "SELECT
                 SUM(m.from_me = 1 AND m.sender_name = ?) AS seq_sent,
@@ -29,29 +31,33 @@ class WhatsappReport
                 SUM(m.from_me = 0) AS received
              FROM whatsapp_messages m
              JOIN whatsapp_contacts c ON c.id = m.contact_id AND COALESCE(c.is_group, 0) = 0
-             WHERE m.timestamp BETWEEN ? AND ?",
-            [$seq, $seq, $sys, $sys, $from, $to]
+             WHERE m.timestamp BETWEEN ? AND ?" . OwnerScope::ownerIs('c.assigned_to', $ownerId, $p1),
+            $p1
         ) ?: [];
 
         // Leads alcançados no período que responderam depois da 1ª mensagem recebida nele.
+        $p2 = [$sys, $from, $to];
         $replied = $this->db->fetch(
             "SELECT COUNT(*) AS n FROM (
                 SELECT m.contact_id, MIN(m.timestamp) AS first_out
                 FROM whatsapp_messages m
                 JOIN whatsapp_contacts c ON c.id = m.contact_id AND COALESCE(c.is_group, 0) = 0
-                WHERE m.from_me = 1 AND COALESCE(m.sender_name, '') <> ? AND m.timestamp BETWEEN ? AND ?
+                WHERE m.from_me = 1 AND COALESCE(m.sender_name, '') <> ? AND m.timestamp BETWEEN ? AND ?" . OwnerScope::ownerIs('c.assigned_to', $ownerId, $p2) . "
                 GROUP BY m.contact_id
              ) o
              WHERE EXISTS (SELECT 1 FROM whatsapp_messages i WHERE i.contact_id = o.contact_id AND i.from_me = 0 AND i.timestamp > o.first_out)",
-            [$sys, $from, $to]
+            $p2
         );
 
         $failed = 0;
         try {
+            $p3 = [$from, $to];
             $f = $this->db->fetch(
-                "SELECT COUNT(*) AS n FROM sequence_executions
-                 WHERE node_type = 'whatsapp' AND result = 'failed' AND executed_at BETWEEN ? AND ?",
-                [$from, $to]
+                "SELECT COUNT(*) AS n FROM sequence_executions e
+                 JOIN sequence_participants sp ON sp.id = e.participant_id
+                 WHERE e.node_type = 'whatsapp' AND e.result = 'failed' AND e.executed_at BETWEEN ? AND ?"
+                . OwnerScope::contactIn('sp.contact_id', $ownerId, $p3),
+                $p3
             );
             $failed = (int) ($f['n'] ?? 0);
         } catch (\Throwable $e) { /* módulo de sequências ausente */ }

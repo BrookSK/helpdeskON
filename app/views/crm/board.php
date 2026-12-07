@@ -230,6 +230,7 @@
                     <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-card-briefing" type="button"><i class="bi bi-clipboard-data"></i> Briefing Comercial</button></li>
                     <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-card-engagement" type="button"><i class="bi bi-diagram-3"></i> Sequência e tags</button></li>
                     <li class="nav-item"><button class="nav-link" id="tab-card-emails-btn" data-bs-toggle="tab" data-bs-target="#tab-card-emails" type="button"><i class="bi bi-envelope"></i> E-mails <span class="badge rounded-pill bg-secondary" id="card-emails-count" style="display:none;"></span></button></li>
+                    <li class="nav-item"><button class="nav-link" id="tab-card-meetings-btn" data-bs-toggle="tab" data-bs-target="#tab-card-meetings" type="button"><i class="bi bi-calendar2-week"></i> Agendamentos <span class="badge rounded-pill bg-secondary" id="card-meetings-count" style="display:none;"></span></button></li>
                 </ul>
                 <div class="tab-content">
                 <div class="tab-pane fade show active" id="tab-card-details">
@@ -338,6 +339,17 @@
                 <div class="tab-pane fade" id="tab-card-emails">
                     <div id="card-emails-content">
                         <div class="text-muted small text-center py-4">Carregando e-mails...</div>
+                    </div>
+                </div>
+
+                <!-- Agendamentos: reuniões do lead, com o mesmo formulário da Agenda -->
+                <div class="tab-pane fade" id="tab-card-meetings">
+                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                        <div class="small text-muted">Reuniões deste lead na Agenda.</div>
+                        <button type="button" class="btn btn-sm btn-primary" id="card-meeting-new" onclick="cardScheduleMeeting()" style="display:none;"><i class="bi bi-calendar-plus"></i> Agendar reunião</button>
+                    </div>
+                    <div id="card-meetings-content">
+                        <div class="text-muted small text-center py-4">Carregando agendamentos...</div>
                     </div>
                 </div>
                 </div><!-- /tab-content -->
@@ -690,6 +702,7 @@ function openCardDetail(cardId) {
     .then(r => r.json())
     .then(data => {
         const card = data.card;
+        currentCard = card;
         // Título do lead = nome atual do contato do WhatsApp (se vinculado), senão o título do card
         const displayTitle = card.contact_name || card.title || '';
         const titleEl = document.getElementById('card-detail-title');
@@ -762,10 +775,95 @@ function openCardDetail(cardId) {
         renderLeadProfile(data.profile || {}, data.origin || null);
         prepareCardEmails(cardId, data.email_summary || null);
         loadLeadEngagement('card-engagement', card.contact_id || null);
+        loadCardMeetings(cardId);
 
-        new bootstrap.Modal(document.getElementById('cardDetailModal')).show();
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('cardDetailModal')).show();
     });
 }
+
+// =========================================
+// ABA AGENDAMENTOS DO CARD: reuniões do lead e "Agendar reunião" com o mesmo
+// formulário da Agenda (agenda/_modal.php). O card fecha enquanto o formulário está
+// aberto e volta sozinho, já com a lista atualizada.
+// =========================================
+let currentCard = null;
+let cardMeetingReturn = false; // reabrir o card quando o formulário de reunião fechar
+const MEETING_STATUS = { a_agendar: ['A agendar', 'bg-secondary'], agendada: ['Agendada', 'bg-primary'], confirmada: ['Confirmada', 'bg-info text-dark'],
+    realizada: ['Realizada', 'bg-success'], convertida: ['Convertida', 'bg-success'], remarcada: ['Remarcada', 'bg-warning text-dark'], cancelada: ['Cancelada', 'bg-danger'] };
+const MEETING_TYPE = { comercial: 'Comercial', operacional: 'Operacional', externo: 'Convite externo', interno: 'Interno' };
+
+function loadCardMeetings(cardId) {
+    const box = document.getElementById('card-meetings-content');
+    const badge = document.getElementById('card-meetings-count');
+    box.innerHTML = '<div class="text-muted small text-center py-4">Carregando agendamentos...</div>';
+    document.getElementById('card-meeting-new').style.display = 'none';
+    fetch(BASE + 'crm/cardMeetings/' + cardId, { headers: {'X-Requested-With': 'XMLHttpRequest'} })
+        .then(r => r.json())
+        .then(d => { if (currentCardId === cardId) renderCardMeetings(d); })
+        .catch(() => { box.innerHTML = '<div class="text-danger small text-center py-4">Não foi possível carregar os agendamentos.</div>'; if (badge) badge.style.display = 'none'; });
+}
+
+function renderCardMeetings(d) {
+    const box = document.getElementById('card-meetings-content');
+    const badge = document.getElementById('card-meetings-count');
+    const list = (d && d.meetings) || [];
+    const canSchedule = !!(d && d.can_schedule) && typeof openMeetingModalForContact === 'function';
+    if (badge) { badge.textContent = list.length; badge.style.display = list.length ? '' : 'none'; }
+    document.getElementById('card-meeting-new').style.display = (canSchedule && d.has_contact) ? '' : 'none';
+    if (!d || !d.success) { box.innerHTML = '<div class="text-danger small text-center py-4">' + ceEsc((d && d.error) || 'Não foi possível carregar os agendamentos.') + '</div>'; return; }
+    if (!d.has_contact) { box.innerHTML = '<div class="text-muted small text-center py-4">Este card não tem um lead vinculado, então não dá para agendar por aqui.</div>'; return; }
+    if (!list.length) {
+        box.innerHTML = '<div class="text-muted small text-center py-4">Nenhuma reunião com este lead ainda.' + (canSchedule ? ' Use "Agendar reunião".' : '') + '</div>';
+        return;
+    }
+    box.innerHTML = '<div class="list-group" id="card-meetings-list">' + list.map(m => {
+        const st = MEETING_STATUS[m.status] || [m.status || '—', 'bg-secondary'];
+        const when = m.meeting_at ? ceDate(m.meeting_at) : 'Sem data';
+        const tag = canSchedule ? 'button type="button"' : 'div';
+        const close = canSchedule ? 'button' : 'div';
+        return `<${tag} class="list-group-item list-group-item-action d-flex justify-content-between align-items-start gap-2" data-meeting-id="${m.id}" ${canSchedule ? `onclick="cardOpenMeeting(${parseInt(m.id, 10)})"` : ''}>
+            <div class="text-start">
+                <div class="fw-semibold small">${ceEsc(m.title || 'Reunião')}</div>
+                <div class="text-muted" style="font-size:0.75rem;"><i class="bi bi-clock"></i> ${when} · ${ceEsc(MEETING_TYPE[m.meeting_type] || m.meeting_type || '')}${m.assigned_name ? ' · ' + ceEsc(m.assigned_name) : ''}</div>
+                ${m.meet_link ? `<a href="${ceEsc(m.meet_link)}" target="_blank" rel="noopener" class="small" onclick="event.stopPropagation()"><i class="bi bi-camera-video"></i> Link da reunião</a>` : ''}
+            </div>
+            <span class="badge ${st[1]}">${ceEsc(st[0])}</span>
+        </${close}>`;
+    }).join('') + '</div>';
+}
+
+// Fecha o card, abre o formulário da Agenda e marca para o card voltar depois.
+function openMeetingFromCard(openFn) {
+    if (typeof openMeetingModal !== 'function') { alert('Você não tem acesso à Agenda.'); return; }
+    cardMeetingReturn = true;
+    const el = document.getElementById('cardDetailModal');
+    el.addEventListener('hidden.bs.modal', () => openFn(), { once: true });
+    bootstrap.Modal.getOrCreateInstance(el).hide();
+}
+function cardScheduleMeeting() {
+    if (!currentCard || !currentCard.contact_id) return;
+    const c = currentCard;
+    openMeetingFromCard(() => openMeetingModalForContact({
+        contact_id: c.contact_id, name: c.contact_name || c.title || '', email: c.lead_email || '',
+        phone: c.contact_phone || c.phone || '', assigned_to: c.assigned_to || null,
+    }));
+}
+function cardOpenMeeting(id) { openMeetingFromCard(() => openMeetingModal(id)); }
+
+// Salvou/excluiu no formulário: o próprio formulário fecha; aqui só não recarrega a página.
+window.onMeetingSaved = function () {};
+document.addEventListener('DOMContentLoaded', () => {
+    const mm = document.getElementById('meetingModal');
+    if (!mm) return;
+    mm.addEventListener('hidden.bs.modal', () => {
+        if (!cardMeetingReturn) return;
+        cardMeetingReturn = false;
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('cardDetailModal')).show();
+        const tabBtn = document.getElementById('tab-card-meetings-btn');
+        if (tabBtn) bootstrap.Tab.getOrCreateInstance(tabBtn).show();
+        if (currentCardId) loadCardMeetings(currentCardId);
+    });
+});
 
 // =========================================
 // ABA E-MAILS DO CARD: enviados, respostas do lead e nossas respostas
@@ -1222,4 +1320,14 @@ function formatTime(datetime) {
 <?php if (in_array($user['role'] ?? '', ['super_admin', 'comercial'], true)) { $importDefaultBoardId = (int) $board['id']; require APP_PATH . '/views/crm/_import_sheet_modal.php'; } ?>
 
 <?php require APP_PATH . '/views/crm/_lead_engagement.php'; ?>
+<?php
+// Formulário "Nova reunião" da Agenda (o mesmo arquivo), para a aba Agendamentos do card.
+if (!empty($meetingModal)) {
+    $team = $meetingModal['team'];
+    $leads = $meetingModal['leads'];
+    $companies = $meetingModal['companies'];
+    $participants = $meetingModal['participants'];
+    require APP_PATH . '/views/agenda/_modal.php';
+}
+?>
 <?php require APP_PATH . '/views/layouts/footer.php'; ?>

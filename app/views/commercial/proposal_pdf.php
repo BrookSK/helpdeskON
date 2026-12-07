@@ -3,7 +3,9 @@
 // no lugar de flex/grid e imagens/fontes por caminho local (dentro do chroot).
 // Segue docs/proposta-modelo.pdf. As páginas 1–5 são as imagens do próprio modelo;
 // cabeçalho, rodapé e "Pág. N" são desenhados pelo ProposalPdf.
-$e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
+// Todo texto passa por PdfTextRules: o que a Poppins não desenha (emoji, setas,
+// tabulação, espaços especiais da transcrição) quebrava a fonte do PDF inteiro.
+$e = fn($v) => htmlspecialchars(PdfTextRules::clean((string)$v), ENT_QUOTES, 'UTF-8');
 $brl = function ($v) {
     $v = (float)$v;
     $dec = abs($v - round($v)) > 0.004 ? 2 : 0;
@@ -114,6 +116,8 @@ $alt = fn($i) => $i % 2 ? ' class="alt"' : '';
     @page { size: A4 landscape; margin: 19mm 14.7mm 15mm 14.7mm; }
     body { font-family: 'Poppins', 'DejaVu Sans', sans-serif; font-size: 7.6pt; color: #1d2124; line-height: 1.25; margin: 0; }
     h1, h2, h3, p { margin: 0; }
+    /* Palavra longa (link, e-mail) quebra dentro da caixa em vez de vazar a página */
+    td, p, div { word-wrap: break-word; }
     .page { page-break-before: always; }
     .semi { font-family: 'PoppinsSemi', 'DejaVu Sans', sans-serif; }
     .bold { font-weight: bold; }
@@ -454,6 +458,9 @@ foreach ($scopePages as [$title, $tag, $list, $foot]):
     </p>
     <?php endif; ?>
     <?php endif; ?>
+    <?php if (!$hasMonthly): ?>
+    <p class="note">Novas demandas além do escopo contratado: sob orçamento.</p>
+    <?php endif; ?>
     <p class="note">As condições de pagamento estão na página de Condições de pagamento e rescisão.</p>
 </div>
 
@@ -641,13 +648,16 @@ if ($hasMonthly && $plans):
 </div>
 <?php endif; ?>
 
-<?php if ($hasMonthly || $hasOnce): ?>
+<?php
+// Os serviços pontuais contratados (com valor) já estão na página de Investimento.
+// Aqui ficam só as renovações e o que está fora do escopo; sem mensalidade, a nota
+// de fora do escopo vai para a página de Investimento e esta página não sai.
+if ($hasMonthly && $plans): ?>
 <div class="page">
     <table class="head"><tr>
-        <td><h2><?= $hasMonthly ? 'Renovações e serviços pontuais' : 'Serviços pontuais' ?></h2></td>
+        <td><h2>Renovações e serviços pontuais</h2></td>
         <td class="aside">Valores em reais</td>
     </tr></table>
-    <?php if ($hasMonthly && $plans): ?>
     <p class="sub">Renovações</p>
     <table class="grid">
         <tr><th>Renovação</th><th class="r">Mensalidade</th><th class="r">Desconto vs. 3 meses</th><th class="r">Prazo mínimo</th></tr>
@@ -661,16 +671,13 @@ if ($hasMonthly && $plans):
         <?php endforeach; ?>
     </table>
     <?php foreach ($paras($c('renewal_text')) as $p): ?><p style="margin-top:2.5mm;font-size:8pt;"><?= nl2br($e($p)) ?></p><?php endforeach; ?>
-    <?php endif; ?>
 
-    <p class="sub"<?= $hasMonthly ? ' style="margin-top:6mm;"' : '' ?>>Serviços pontuais</p>
+    <p class="sub" style="margin-top:6mm;">Serviços pontuais</p>
     <table class="grid">
         <tr><th>Serviço pontual</th><th class="r">Valor</th></tr>
-        <?php foreach ($onceItems as $i => $it): ?>
-        <tr<?= $alt($i) ?>><td><?= $e($it['description']) ?></td><td class="r"><?= $brl($it['amount']) ?></td></tr>
-        <?php endforeach; ?>
-        <tr<?= $alt(count($onceItems)) ?>><td>Novas demandas além do escopo contratado</td><td class="r">Sob orçamento</td></tr>
+        <tr><td>Novas demandas além do escopo contratado</td><td class="r">Sob orçamento</td></tr>
     </table>
+    <?php if ($hasOnce): ?><p class="note">Os serviços pontuais desta proposta e os seus valores estão na página de Investimento.</p><?php endif; ?>
 </div>
 <?php endif; ?>
 

@@ -106,12 +106,12 @@ test.describe('desktop', () => {
     await expect(wa('all_sent')).toHaveText('17');
     await expect(page.locator('#whatsapp-totals')).toContainText('11 e-mails + 6 WhatsApp');
 
-    // Layout em painéis: e-mails e WhatsApp lado a lado, antes dos destaques
+    // Layout em painéis: e-mails e WhatsApp lado a lado; os destaques ficam no topo, acima deles
     const emailTop = await page.locator('#email-panel').evaluate(el => el.getBoundingClientRect().top);
     const waTop = await page.locator('#whatsapp-report').evaluate(el => el.getBoundingClientRect().top);
     const leadersTop = await page.locator('#email-leaders').evaluate(el => el.getBoundingClientRect().top);
     expect(Math.abs(waTop - emailTop)).toBeLessThan(2);
-    expect(waTop).toBeLessThan(leadersTop);
+    expect(leadersTop).toBeLessThan(waTop);
 
     // Só o dia 2: follow-up do Caio + resposta da Bia
     await page.goto(`/crm/dashboard?period=custom&start=${fx.d2}&end=${fx.d2}`);
@@ -130,8 +130,14 @@ test.describe('desktop', () => {
       await expect(page.locator(`#${id} .cd-src`)).toContainText('Fonte:');
     }
     const top = async (id: string) => (await page.locator(`#${id}`).boundingBox())!.y;
+    // Ordem: filtro no topo → destaques (cards de resumo) → Leads/Valores → E-mails/WhatsApp
+    expect(await top('email-period-form')).toBeLessThan(await top('email-leaders'));
+    expect(await top('email-leaders')).toBeLessThan(await top('panel-leads'));
     expect(Math.abs(await top('panel-leads') - await top('panel-values'))).toBeLessThan(2);
     expect(await top('email-panel')).toBeGreaterThan(await top('panel-leads'));
+    await expect(page.locator('#email-period-note')).toContainText('Leads e Valores são de todo o período');
+    // Os 3 destaques continuam com o conteúdo do período
+    await expect(page.locator('#email-leaders [data-leader]')).toHaveCount(3);
 
     // Os números de leads e valores continuam lá (mesmos dados de antes)
     for (const key of ['total', 'open', 'converted', 'lost', 'with_label']) {

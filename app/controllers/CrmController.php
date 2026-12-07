@@ -134,6 +134,18 @@ class CrmController extends Controller
         foreach ($columns as $c) foreach ($c['cards'] as $cd) $allCards[] = $cd;
         $contactLabels = $this->contactLabelsFor($allCards);
 
+        // Aba Agendamentos do card: o mesmo formulário de reunião da Agenda (agenda/_modal.php),
+        // com os mesmos dados. Só para quem tem acesso à Agenda.
+        $meetingModal = null;
+        if (Permissions::canAccess($user['role'] ?? null, 'agenda')) {
+            $meetingModal = [
+                'team' => $userModel->getByRoles(['super_admin', 'comercial', 'marketing']),
+                'leads' => (new WhatsappContact())->getLeadsForSelect(),
+                'companies' => (new Company())->getAll(),
+                'participants' => $userModel->getGroupedByRole(['super_admin', 'attendant', 'developer', 'analyst', 'comercial', 'marketing', 'whatsapp_agent']),
+            ];
+        }
+
         $this->view('crm/board', [
             'user' => $user,
             'board' => $board,
@@ -141,6 +153,7 @@ class CrmController extends Controller
             'teamMembers' => $teamMembers,
             'labels' => $labels,
             'contactLabels' => $contactLabels,
+            'meetingModal' => $meetingModal,
         ]);
     }
 
@@ -191,6 +204,24 @@ class CrmController extends Controller
             'total' => $total,
             'has_more' => $offset + count($cards) < $total,
         ]);
+    }
+
+    /**
+     * API: reuniões do lead do card (aba Agendamentos). Agendar e editar usam o mesmo
+     * formulário e as mesmas rotas da Agenda.
+     * GET crm/cardMeetings/{cardId}
+     */
+    public function cardMeetings($cardId = null)
+    {
+        $this->requireRole(['super_admin', 'attendant', 'whatsapp_agent', 'comercial']);
+        $card = $cardId ? $this->boardModel->findCard((int) $cardId) : null;
+        if (!$card) $this->json(['success' => false, 'error' => 'Card não encontrado.'], 404);
+        $canSchedule = Permissions::canAccess($this->currentUser()['role'] ?? null, 'agenda');
+        if (empty($card['contact_id'])) {
+            $this->json(['success' => true, 'meetings' => [], 'can_schedule' => $canSchedule, 'has_contact' => false]);
+        }
+        $meetings = (new AgendaMeeting())->getForContact((int) $card['contact_id']);
+        $this->json(['success' => true, 'meetings' => $meetings, 'can_schedule' => $canSchedule, 'has_contact' => true]);
     }
 
     /**
@@ -1577,55 +1608,26 @@ class CrmController extends Controller
         $this->requireRole(['super_admin', 'attendant', 'whatsapp_agent', 'comercial']);
         $user = $this->currentUser();
 
+        // Pessoa escolhida no filtro (só o administrador escolhe): todos os números passam
+        // a ser dos leads em que ela é a responsável (OwnerScope), como no Dashboard Comercial.
+        $ownerId = CommercialDashboardRules::ownerFilter($_GET, $user['role'] ?? null);
+        $filterUsers = ($user['role'] ?? '') === 'super_admin'
+            ? (new User())->getByRoles(CommercialDashboardRules::FILTER_ROLES) : [];
+        $ownerName = null;
+        foreach ($filterUsers as $fu) if ((int) $fu['id'] === (int) $ownerId) $ownerName = $fu['name'];
+        if ($ownerId && $ownerName === null) $ownerId = null; // id que não é de usuário interno: ignora
+
         // Processa retomadas pendentes ao abrir o dashboard
         $this->boardModel->processFollowUps();
 
-        $stats = $this->boardModel->getDashboardStats();
-        $trend = $this->boardModel->getMonthlyTrend(6);
-
-        // Métricas de e-mail: relatório do período (EmailReport) + série de 6 meses.
-        // Sempre exibe a seção; se o módulo ainda não foi migrado, mostra o aviso.
-        $emailTrend = [];
-
-        // Detecta a existência da tabela de forma independente (não depende da query)
-        $emailModuleReady = false;
-        try {
-            $chk = Database::getInstance()->fetch(
-                "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'email_messages'"
-            );
-            $emailModuleReady = (bool) $chk;
-        } catch (\Throwable $e) { $emailModuleReady = false; }
-
-        $abResults = [];
-        // Relatório de e-mails do período (por dia, por etapa, por e-mail, por campanha).
+        // Leads, valores, e-mails e WhatsApp do período: mesmos dados que a
+        // Performance Comercial mostra (CrmDashboardReport).
         $period = EmailReportRules::period($_GET, time());
-        $emailReport = null;
-        if ($emailModuleReady) {
-            try {
-                $seqModel = new EmailSequence();
-                $emailTrend = $seqModel->emailMonthlyTrend(6);
-                $abResults = $seqModel->abResults();
-                $emailReport = (new EmailReport())->build($period['start'], $period['end']);
-            } catch (\Throwable $e) {
-                // Tabela existe mas a query falhou: loga e mantém zeros (não escondemos a seção)
-                Logger::error('emailDashboard falhou', ['error' => $e->getMessage()]);
-            }
-        }
+        $crm = (new CrmDashboardReport())->build($ownerId, $period);
 
-        // WhatsApp no mesmo período (cards ao lado dos de e-mail).
-        $whatsappReport = null;
-        try {
-            $whatsappReport = (new WhatsappReport())->build($period['start'], $period['end'], (int) ($emailReport['totals']['sent'] ?? 0));
-        } catch (\Throwable $e) {
-            Logger::error('whatsappDashboard falhou', ['error' => $e->getMessage()]);
-        }
-
-        $this->view('crm/dashboard', [
-            'whatsappReport' => $whatsappReport,
-            'user' => $user, 'stats' => $stats, 'trend' => $trend,
-            'emailTrend' => $emailTrend,
-            'emailModuleReady' => $emailModuleReady, 'abResults' => $abResults,
-            'period' => $period, 'emailReport' => $emailReport,
+        $this->view('crm/dashboard', $crm + [
+            'ownerId' => $ownerId, 'ownerName' => $ownerName, 'filterUsers' => $filterUsers,
+            'user' => $user,
         ]);
     }
 

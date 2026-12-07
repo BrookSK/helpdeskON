@@ -1,45 +1,13 @@
 <?php
 /**
- * Dashboard CRM → relatório de e-mails de prospecção do período.
- * Espera: $period (EmailReportRules::period) e $emailReport (EmailReport::build) ou null.
+ * Dashboard CRM → painéis de e-mail e WhatsApp e as tabelas do período.
+ * O filtro de período e os destaques ficam no topo da tela (_email_report_filter.php,
+ * _email_report_leaders.php). Espera: $period e $emailReport (ou null).
  */
-$rep = $emailReport ?? null;
-$t = $rep['totals'] ?? null;
-$pct = fn($v) => rtrim(rtrim(number_format((float) $v, 1, ',', ''), '0'), ',') . '%';
-$num = fn($v) => number_format((int) $v, 0, ',', '.');
-// "1 resposta" / "2 respostas"
-$qty = fn($v, $one, $many) => $num($v) . ' ' . ((int) $v === 1 ? $one : $many);
-$wd = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
-$dayLabel = function ($d) use ($wd) {
-    $ts = strtotime($d);
-    $lbl = $wd[(int) date('w', $ts)] . ', ' . date('d/m', $ts);
-    if ($d === date('Y-m-d')) $lbl = 'Hoje · ' . $lbl;
-    elseif ($d === date('Y-m-d', strtotime('-1 day'))) $lbl = 'Ontem · ' . $lbl;
-    return $lbl;
-};
-$leader = $rep['leaders'] ?? [];
-$periodUrl = fn($key) => baseUrl('crm/dashboard?period=' . $key) . '#email-report';
+require_once APP_PATH . '/views/crm/_email_report_vars.php';
+require_once APP_PATH . '/views/layouts/_dashboard_panels.php';
 ?>
 <div id="email-report">
-    <?php require_once APP_PATH . '/views/layouts/_dashboard_panels.php'; ?>
-    <!-- Período (vale para e-mails e WhatsApp) -->
-    <div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mt-1 mb-2">
-        <div>
-            <div class="cd-section mb-0"><i class="bi bi-envelope"></i> E-mails e WhatsApp do período</div>
-            <div class="cd-subtitle">E-mails de Prospecção &amp; Follow-up · <?= escape($period['label']) ?></div>
-        </div>
-    </div>
-    <form method="GET" action="<?= baseUrl('crm/dashboard') ?>#email-report" class="cd-filters d-flex flex-wrap align-items-center gap-2 mb-3" id="email-period-form">
-        <div class="cd-seg" role="group" aria-label="Período">
-            <?php foreach (['today', 'yesterday', '7d', '30d', 'month'] as $k): ?>
-            <a class="<?= $period['key'] === $k ? 'active' : '' ?>" href="<?= $periodUrl($k) ?>" data-period="<?= $k ?>"><?= escape(EmailReportRules::PERIODS[$k]) ?></a>
-            <?php endforeach; ?>
-        </div>
-        <input type="hidden" name="period" value="custom">
-        <input type="date" name="start" class="form-control form-control-sm cd-input" value="<?= escape($period['start']) ?>" aria-label="De">
-        <input type="date" name="end" class="form-control form-control-sm cd-input" value="<?= escape($period['end']) ?>" aria-label="Até">
-        <button type="submit" class="btn btn-sm btn-primary px-3 fw-semibold">Aplicar</button>
-    </form>
 
     <?php if (empty($emailModuleReady) || !$rep): ?>
     <?php if (empty($emailModuleReady)): ?>
@@ -82,27 +50,6 @@ $periodUrl = fn($key) => baseUrl('crm/dashboard?period=' . $key) . '#email-repor
         </div>
     </div>
 
-    <!-- Destaques -->
-    <div class="row row-cols-1 row-cols-md-3 g-3 mb-3" id="email-leaders">
-        <?php foreach ([
-            ['most_opened', 'Mais aberto', 'bi-eye', fn($r) => $pct($r['open_rate']) . ' abriram · ' . $qty($r['sent'], 'envio', 'envios')],
-            ['most_replied', 'Mais respondido', 'bi-reply', fn($r) => $qty($r['replied'], 'resposta', 'respostas') . ' (' . $pct($r['reply_rate']) . ') · ' . $qty($r['sent'], 'envio', 'envios')],
-            ['best_campaign', 'Campanha com mais resposta', 'bi-trophy', fn($r) => $qty($r['replied'], 'resposta', 'respostas') . ' (' . $pct($r['reply_rate']) . ') · ' . $qty($r['sent'], 'e-mail', 'e-mails')],
-        ] as [$key, $label, $icon, $sub]): $r = $leader[$key] ?? null; ?>
-        <div class="col"><section class="cd-panel cd-highlight" data-leader="<?= $key ?>">
-            <div class="cd-src mb-1"><i class="bi <?= $icon ?>"></i> <?= $label ?></div>
-            <?php if ($r): $title = $key === 'best_campaign' ? $r['name'] : $r['subject']; ?>
-            <div class="cd-hl-title text-truncate" title="<?= escape($title) ?>"><?= escape($title) ?></div>
-            <?php if ($key !== 'best_campaign'): ?>
-            <div class="cd-row-s text-truncate"><?= escape($r['sequence_name'] . ($r['step'] ? ' · E-mail ' . $r['step'] : '') . ($r['variant'] ? ' · variante ' . $r['variant'] : '')) ?></div>
-            <?php endif; ?>
-            <div class="cd-row-s mt-1"><?= $sub($r) ?></div>
-            <?php else: ?>
-            <div class="text-muted small mt-1">Ainda sem dados no período.</div>
-            <?php endif; ?>
-        </section></div>
-        <?php endforeach; ?>
-    </div>
 
     <!-- Dia a dia -->
     <div class="card cd-card mb-3">

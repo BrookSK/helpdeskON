@@ -54,10 +54,14 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
             <input type="date" name="start" class="form-control form-control-sm cd-input" value="<?= escape($startDate) ?>" aria-label="Início">
             <input type="date" name="end" class="form-control form-control-sm cd-input" value="<?= escape($endDate) ?>" aria-label="Fim">
             <?php if ($isAdmin): ?>
-            <select name="user_id" class="form-select form-select-sm cd-input" aria-label="Pessoa">
+            <select name="user_id" class="form-select form-select-sm cd-input" aria-label="Pessoa" id="cd-user">
                 <option value="">Equipe comercial</option>
-                <?php foreach ($comerciais as $c): ?>
-                <option value="<?= $c['id'] ?>" <?= $filterUserId == $c['id'] ? 'selected' : '' ?>><?= escape($c['name']) ?> (<?= roleLabel($c['role']) ?>)</option>
+                <?php foreach (CommercialDashboardRules::groupForFilter($comerciais) as $roleKey => $people): ?>
+                <optgroup label="<?= escape(roleLabel($roleKey)) ?>">
+                    <?php foreach ($people as $c): ?>
+                    <option value="<?= $c['id'] ?>" <?= $filterUserId == $c['id'] ? 'selected' : '' ?>><?= escape($c['name']) ?></option>
+                    <?php endforeach; ?>
+                </optgroup>
                 <?php endforeach; ?>
             </select>
             <?php endif; ?>
@@ -117,15 +121,15 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
                         cdRow('E-mails respondidos', $fmt($totals['emails_replied']), null, escape($fmt($totals['emails_failed']) . ' falharam no envio'), 'emails_replied', $totals['emails_failed'] ? 'text-danger' : '');
                         ?>
                     </div>
-                    <a href="<?= escape($crmCheckUrl ?? baseUrl('crm/dashboard')) ?>" class="cd-link" id="crm-check-link">Conferir no Dashboard CRM (mesmo período) <i class="bi bi-box-arrow-up-right"></i></a>
+                    <a href="#crm-section" class="cd-link" id="crm-check-link">Ver e-mails e WhatsApp em detalhe nesta tela <i class="bi bi-arrow-down"></i></a>
                     <details class="small text-muted mt-2" id="prosp-help">
                         <summary>De onde vêm estes números</summary>
                         <ul class="mb-0 ps-3 mt-1">
                             <li><strong>Leads captados</strong>: leads diferentes que as campanhas da Prospecção automática colocaram numa sequência no período. Com "Todo o período" é a soma do "Campanha: N no total" das campanhas.</li>
-                            <li><strong>Entraram em sequência</strong>: inscrições de leads nas sequências no período. Com "Todo o período" é a soma do "N leads" dos cartões da tela Sequências. É o mesmo "entraram em sequência" do Dashboard CRM.</li>
-                            <li><strong>Leads adicionados</strong> e <strong>E-mails enviados/respondidos</strong>: mesmos números do relatório de e-mails do Dashboard CRM. "Por sequência" é o que a Prospecção automática mostra em "E-mails enviados" para os mesmos dias.</li>
+                            <li><strong>Entraram em sequência</strong>: inscrições de leads nas sequências no período. Com "Todo o período" é a soma do "N leads" dos cartões da tela Sequências. É o mesmo "entraram em sequência" do painel E-mails, mais abaixo.</li>
+                            <li><strong>Leads adicionados</strong> e <strong>E-mails enviados/respondidos</strong>: mesmos números do painel E-mails, mais abaixo. "Por sequência" é o que a Prospecção automática mostra em "E-mails enviados" para os mesmos dias.</li>
                             <li>Quem recebe cada número é o responsável do lead. Administradores e leads sem responsável ficam na linha "Outros" da tabela, para a soma fechar com as outras telas.</li>
-                            <li>Os totais só batem com o mesmo período nas duas telas. O relatório do Dashboard CRM vai até 366 dias.</li>
+                            <li>O relatório de e-mails e WhatsApp mais abaixo vai até hoje e até 366 dias. Com um período maior (ex.: "Todo o período"), ele mostra só os últimos 366 dias e avisa no título.</li>
                         </ul>
                     </details>
                 </div>
@@ -243,7 +247,7 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
             <div class="card cd-card h-100">
                 <div class="card-header py-3"><h6 class="cd-h">Evolução mensal de reuniões</h6></div>
                 <div class="card-body">
-                    <canvas id="trendChart" style="max-height:300px;"></canvas>
+                    <canvas id="meetingTrendChart" style="max-height:300px;"></canvas>
                 </div>
             </div>
         </div>
@@ -251,20 +255,34 @@ $conversionRate = $conversionBase > 0 ? round(($totals['convertida'] / $conversi
             <div class="card cd-card h-100">
                 <div class="card-header py-3"><h6 class="cd-h">Distribuição de status</h6></div>
                 <div class="card-body d-flex align-items-center justify-content-center">
-                    <canvas id="pieChart" style="max-height:280px;"></canvas>
+                    <canvas id="meetingPieChart" style="max-height:280px;"></canvas>
                 </div>
             </div>
         </div>
     </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+
+    <!-- Blocos do Dashboard CRM (mesma pessoa; e-mails e WhatsApp no período do filtro) -->
+    <?php $crmPeriod = $crm['period']; ?>
+    <div class="mt-4 mb-3" id="crm-section">
+        <h5 class="cd-title mb-0">Leads, e-mails e WhatsApp</h5>
+        <div class="cd-subtitle" id="crm-section-note">Dados do CRM · e-mails e WhatsApp de <?= escape($crmPeriod['label']) ?> · Leads e Valores de todo o período<?php if (!empty($crmPeriod['clipped'])): ?> · <span class="text-warning-emphasis">O relatório de e-mails vai até <?= EmailReportRules::MAX_DAYS ?> dias: mostrando os últimos <?= EmailReportRules::MAX_DAYS ?> do período.</span><?php endif; ?></div>
+    </div>
+    <?php
+    // Escopo próprio: os blocos usam $trend, $stats etc. com o sentido do Dashboard CRM.
+    (function (array $crm) {
+        extract($crm);
+        require APP_PATH . '/views/crm/_dashboard_body.php';
+    })($crm);
+    ?>
 </div>
 
-
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
 const trendData = <?= json_encode($trend) ?>;
 
 // Gráfico temporal
-new Chart(document.getElementById('trendChart'), {
+new Chart(document.getElementById('meetingTrendChart'), {
     type: 'line',
     data: {
         labels: trendData.map(d => d.label),
@@ -307,7 +325,7 @@ new Chart(document.getElementById('trendChart'), {
 });
 
 // Gráfico de pizza
-new Chart(document.getElementById('pieChart'), {
+new Chart(document.getElementById('meetingPieChart'), {
     type: 'doughnut',
     data: {
         labels: ['Agendadas', 'Confirmadas', 'Realizadas', 'Convertidas', 'Remarcadas', 'Canceladas'],

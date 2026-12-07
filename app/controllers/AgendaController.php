@@ -1303,12 +1303,20 @@ class AgendaController extends Controller
             $filterUserId ? null : CommercialDashboardRules::visibleUserIds($tableData)
         );
 
+        // Blocos do Dashboard CRM nesta mesma tela (leads, valores, e-mails, WhatsApp),
+        // da mesma pessoa do filtro: os leads em que ela é a responsável (OwnerScope).
+        // Sem pessoa (admin vendo a equipe), são todos os leads, como no total com "Outros".
+        (new CrmBoard())->processFollowUps(); // como ao abrir o Dashboard CRM
+        $crmOwnerId = $filterUserId ? (int) $filterUserId : null;
+        $crmPeriod = CommercialDashboardRules::crmPeriod((string) $startDate, (string) $endDate, date('Y-m-d'));
+        $crm = (new CrmDashboardReport())->build($crmOwnerId, $crmPeriod);
+
         $this->view('agenda/dashboard', [
+            'crm' => $crm,
             'user' => $user,
             'tableData' => $tableData,
             'othersRow' => $othersRow,
             'totals' => $totals,
-            'crmCheckUrl' => baseUrl(CommercialDashboardRules::crmDashboardQuery($startDate, $endDate)),
             'trend' => $trend,
             'comerciais' => $comerciais,
             'startDate' => $startDate,
