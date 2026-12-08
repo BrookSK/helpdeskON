@@ -616,6 +616,8 @@ $networkInfo = [
         <?php if ($isAdmin): ?><a href="<?= baseUrl('settings') ?>" class="btn btn-primary mt-2">Conectar redes</a><?php endif; ?>
     </div>
     <?php endif; ?>
+
+    <?php require APP_PATH . '/views/buffer/_zernio_section.php'; ?>
 </div>
 
 <!-- Modals -->

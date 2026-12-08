@@ -9,7 +9,7 @@
  * 4) Grava snapshot de seguidores no histórico
  *
  * Recomendado rodar a cada 30 minutos ou 1 hora via cron:
- *   */30 * * * * php /caminho/para/helpdeskON/cron_sync_all.php >> /var/log/helpdesk_sync.log 2>&1
+ *   0,30 * * * * php /caminho/para/helpdeskON/cron_sync_all.php >> /var/log/helpdesk_sync.log 2>&1
  *
  * Também pode ser chamado via HTTP (protegido por token):
  *   GET https://seudominio.com/cron/syncAll?token=SEU_CRON_TOKEN
@@ -327,6 +327,20 @@ $log("   Resumo: Buffer({$stats['buffer_channels']} canais, {$stats['buffer_post
 if (!empty($errors)) {
     $log("   Avisos (" . count($errors) . "):");
     foreach ($errors as $e) $log("     - $e");
+}
+
+// ============================================================
+// 5) ZERNIO: status das publicações agendadas + métricas das contas
+// ============================================================
+try {
+    $zp = ZernioPublisher::syncStatuses();
+    $zm = ZernioController::syncAllMetrics();
+    $log("Zernio: {$zp['published']} publicados, {$zp['failed']} falhas; {$zm['updated']} contas com métricas");
+    foreach ($zm['errors'] as $e) $errors[] = 'Zernio ' . $e;
+    $stats['zernio_published'] = $zp['published'];
+    $stats['zernio_metrics'] = $zm['updated'];
+} catch (\Throwable $e) {
+    // Tabelas da Zernio ainda não existem (migration 183 pendente): ignora.
 }
 
 // Se chamado via HTTP, retorna JSON

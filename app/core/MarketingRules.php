@@ -14,7 +14,7 @@ class MarketingRules
     /** Status válidos, em ordem de fluxo. Fonte única (usada pelo controller e model). */
     public const STATUSES = [
         'rascunho', 'ideia', 'em_producao', 'aguardando_aprovacao',
-        'aprovado', 'agendado', 'publicado', 'rejeitado',
+        'aprovado', 'agendado', 'publicado', 'rejeitado', 'falhou', 'arquivado',
     ];
 
     /** Rótulos amigáveis para mensagens/notificações. */
@@ -27,10 +27,12 @@ class MarketingRules
         'agendado' => 'Agendado',
         'publicado' => 'Publicado',
         'rejeitado' => 'Rejeitado',
+        'falhou' => 'Falha ao publicar',
+        'arquivado' => 'Arquivado',
     ];
 
     /** Status que somente o admin pode definir (marketing não aprova/rejeita). */
-    public const ADMIN_ONLY_STATUSES = ['aprovado', 'rejeitado'];
+    public const ADMIN_ONLY_STATUSES = ['aprovado', 'rejeitado', 'falhou', 'arquivado'];
 
     /**
      * Status que exigem ao menos uma imagem anexada (para um não-admin sair de
@@ -102,6 +104,14 @@ class MarketingRules
     public static function canReturnToApproval(string $currentStatus): bool
     {
         return in_array($currentStatus, ['aprovado', 'agendado'], true);
+    }
+
+    /** Anexo de mídia publicável (imagem ou vídeo)? */
+    public static function isMediaAttachment(?string $fileName, ?string $fileType = null): bool
+    {
+        if (self::isImageAttachment($fileName, $fileType)) return true;
+        if ($fileType && strpos($fileType, 'video/') === 0) return true;
+        return (bool) ($fileName && preg_match('/\.(mp4|mov|m4v|webm|avi|mpe?g)$/i', $fileName));
     }
 
     /**

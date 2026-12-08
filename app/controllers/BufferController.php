@@ -155,7 +155,14 @@ class BufferController extends Controller
             'metaTokenExpired' => $this->isTokenExpired('meta'),
             'linkedinTokenExpired' => $this->isTokenExpired('linkedin'),
             'isAdmin' => ($user['role'] ?? '') === 'super_admin',
+            'zernioAccounts' => $this->zernioAccountsSafe(),
         ]);
+    }
+
+    /** Contas Zernio para o dashboard; vazio se a migration 183 ainda não foi aplicada. */
+    private function zernioAccountsSafe()
+    {
+        try { return (new ZernioAccount())->all(true); } catch (\Throwable $e) { return []; }
     }
 
     // API: dados do dashboard filtrados por métrica/post (JSON)

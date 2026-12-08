@@ -24,16 +24,36 @@
                         <input type="datetime-local" id="item-scheduled" class="form-control form-control-sm">
                         <small class="text-muted mkt-admin-only" style="display:none;">Datas podem ser alteradas pelo admin.</small>
                     </div>
+                    <?php if (!empty($zernioAccounts)): ?>
                     <div class="col-sm-6">
-                        <label class="form-label small fw-medium">Rede social</label>
-                        <select id="item-social" class="form-select form-select-sm">
-                            <option value="">Selecione</option>
-                            <?php foreach ($socialNetworks as $sn): ?>
-                            <option value="<?= escape($sn) ?>"><?= escape($sn) ?></option>
+                        <label class="form-label small fw-medium">Conta *</label>
+                        <select id="item-zernio" class="form-select form-select-sm">
+                            <option value="">Selecione a conta...</option>
+                            <?php foreach ($zernioAccounts as $za): ?>
+                            <option value="<?= $za['id'] ?>" data-approval="<?= $za['requires_approval'] ? 1 : 0 ?>"><?= escape(ucfirst($za['platform'])) ?> — <?= escape($za['display_name'] ?: $za['username']) ?> (<?= escape($za['connection_name']) ?>)</option>
                             <?php endforeach; ?>
                         </select>
+                        <small class="text-muted" id="item-zernio-hint"></small>
                     </div>
-                    <div class="col-sm-6" id="item-assigned-wrap">
+                    <div class="col-sm-6">
+                        <label class="form-label small fw-medium">Tipo de publicação *</label>
+                        <select id="item-post-type" class="form-select form-select-sm" onchange="updateTypeHint()">
+                            <option value="image">Post (1 imagem)</option>
+                            <option value="carousel">Carrossel (2 a 20 mídias)</option>
+                            <option value="video">Vídeo / Reels (1 vídeo)</option>
+                        </select>
+                        <small class="text-muted" id="item-type-hint"></small>
+                    </div>
+                    <input type="hidden" id="item-social" value="">
+                    <?php else: ?>
+                    <div class="col-12">
+                        <div class="alert alert-light border small py-2 mb-0"><i class="bi bi-info-circle"></i> Nenhuma conta Zernio conectada. <?= $isAdmin ? 'Use o botão "Contas Zernio" para conectar.' : 'Peça a um administrador para conectar as contas.' ?></div>
+                    </div>
+                    <input type="hidden" id="item-zernio" value="">
+                    <input type="hidden" id="item-post-type" value="image">
+                    <input type="hidden" id="item-social" value="">
+                    <?php endif; ?>
+                    <div class="col-sm-6 d-none" id="item-assigned-wrap">
                         <label class="form-label small fw-medium">Responsável</label>
                         <select id="item-assigned" class="form-select form-select-sm">
                             <option value="">Sem responsável</option>
@@ -43,7 +63,7 @@
                         </select>
                         <small class="text-muted mkt-marketing-only" style="display:none;">Você será o responsável por esta demanda.</small>
                     </div>
-                    <div class="col-sm-6" id="item-approver-wrap">
+                    <div class="col-sm-6 d-none" id="item-approver-wrap">
                         <label class="form-label small fw-medium">Aprovador</label>
                         <select id="item-approver" class="form-select form-select-sm">
                             <option value="">Selecione o aprovador...</option>
@@ -53,7 +73,7 @@
                         </select>
                         <small class="text-muted">Escolha um administrador. Ele recebe notificação de envio e de ajustes.</small>
                     </div>
-                    <div class="col-sm-6">
+                    <div class="col-sm-6 d-none">
                         <label class="form-label small fw-medium">Status</label>
                         <select id="item-status" class="form-select form-select-sm">
                             <option value="rascunho">Rascunho</option>
@@ -66,14 +86,15 @@
                             <option value="rejeitado" class="opt-reject">Rejeitado</option>
                         </select>
                     </div>
-                    <div class="col-12">
+                    <div class="col-12 d-none">
                         <label class="form-label small fw-medium">Briefing</label>
-                        <textarea id="item-briefing" class="form-control form-control-sm" rows="3" placeholder="Objetivo, público, referências..."></textarea>
+                        <textarea id="item-briefing" class="form-control form-control-sm" rows="3"></textarea>
                     </div>
                     <div class="col-12">
-                        <label class="form-label small fw-medium">Copy</label>
-                        <textarea id="item-copy" class="form-control form-control-sm" rows="4" placeholder="Texto do conteúdo..."></textarea>
+                        <label class="form-label small fw-medium">Legenda</label>
+                        <textarea id="item-copy" class="form-control form-control-sm" rows="5" placeholder="Legenda do post..."></textarea>
                     </div>
+                    <div class="col-12" id="item-zernio-status" style="display:none;"></div>
 
                     <!-- Agendar nas redes sociais (Buffer) — item aprovado -->
                     <div class="col-12" id="item-buffer-wrap" style="display:none;">
@@ -125,6 +146,7 @@
                     <button class="btn btn-sm btn-success" id="item-return-approval-btn" onclick="returnToApproval()" style="display:none;"><i class="bi bi-arrow-return-left"></i> Retornar para aprovações</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Fechar</button>
                     <!-- Salvar padrão (admin) -->
+                    <button class="btn btn-sm btn-warning" id="item-retry-btn" onclick="retryPublish()" style="display:none;"><i class="bi bi-arrow-repeat"></i> Tentar publicar novamente</button>
                     <button class="btn btn-sm btn-primary" id="item-save-btn" onclick="saveItem()"><i class="bi bi-check-lg"></i> Salvar</button>
                     <!-- Salvar (marketing): rascunho ou enviar para revisão -->
                     <button class="btn btn-sm btn-outline-secondary" id="item-save-draft-btn" onclick="saveItemAs('rascunho')" style="display:none;"><i class="bi bi-file-earmark"></i> Salvar como rascunho</button>
@@ -228,7 +250,10 @@ function resetItemForm() {
     currentItem = null;
     pendingFiles = [];
     ['item-id','item-holiday-id','item-title','item-scheduled','item-social','item-assigned','item-approver','item-briefing','item-copy'].forEach(f => { const el = document.getElementById(f); if (el) el.value = ''; });
-    document.getElementById('item-status').value = 'ideia';
+    document.getElementById('item-status').value = 'rascunho';
+    document.getElementById('item-post-type').value = 'image';
+    const zs = document.getElementById('item-zernio-status'); if (zs) { zs.style.display = 'none'; zs.innerHTML = ''; }
+    updateTypeHint(); updateZernioHint();
     const hw = document.getElementById('item-history-wrap'); if (hw) hw.style.display = 'none';
     document.getElementById('item-review-alert').style.display = 'none';
     document.getElementById('item-attachments-wrap').style.display = '';
@@ -248,7 +273,7 @@ function resetItemForm() {
     document.getElementById('item-file-btn').style.display = 'none';
     document.getElementById('item-file-hint').style.display = '';
     // Reabilita todos os campos (podem ter sido desabilitados numa edição anterior)
-    ['item-title','item-scheduled','item-social','item-assigned','item-approver','item-briefing','item-copy','item-status'].forEach(f => {
+    ['item-title','item-scheduled','item-social','item-zernio','item-post-type','item-assigned','item-approver','item-briefing','item-copy','item-status'].forEach(f => {
         const el = document.getElementById(f); if (el) el.disabled = false;
     });
     document.getElementById('item-file').parentElement.style.display = '';
@@ -323,6 +348,69 @@ function applyRoleUiForNew() {
         if (reviewBtn) reviewBtn.style.display = '';
     }
     toggleApproveOption();
+    applyActionButtons();
+}
+
+const TYPE_HINTS = {
+    image: 'Anexe 1 imagem.',
+    carousel: 'Anexe de 2 a 20 imagens/vídeos, na ordem desejada.',
+    video: 'Anexe 1 vídeo (no Instagram será publicado como Reels).'
+};
+function updateTypeHint() {
+    const h = document.getElementById('item-type-hint');
+    if (h) h.textContent = TYPE_HINTS[document.getElementById('item-post-type').value] || '';
+}
+function updateZernioHint() {
+    const sel = document.getElementById('item-zernio'), h = document.getElementById('item-zernio-hint');
+    if (!sel || !h || sel.tagName !== 'SELECT') return;
+    const opt = sel.options[sel.selectedIndex];
+    if (!opt || !opt.value) { h.textContent = ''; return; }
+    h.textContent = opt.dataset.approval === '1' ? 'Esta conta exige aprovação antes de publicar.' : 'Esta conta publica sem aprovação: ao enviar, já fica agendado.';
+}
+document.addEventListener('change', e => { if (e.target && e.target.id === 'item-zernio') updateZernioHint(); });
+
+// Botões conforme o estado do item: rascunho/rejeitado/ajustes/falha = salvar rascunho
+// ou salvar e enviar; aguardando aprovação = só salvar conteúdo; pós-aprovação = só leitura.
+function applyActionButtons() {
+    const it = currentItem;
+    const st = it ? it.status : 'rascunho';
+    const canManage = !it || it.can_manage;
+    const editable = !['aguardando_aprovacao', 'aprovado', 'agendado', 'publicado', 'arquivado'].includes(st);
+    const saveBtn = document.getElementById('item-save-btn');
+    const draftBtn = document.getElementById('item-save-draft-btn');
+    const reviewBtn = document.getElementById('item-save-review-btn');
+    const retryBtn = document.getElementById('item-retry-btn');
+    draftBtn.style.display = (canManage && editable) ? '' : 'none';
+    reviewBtn.style.display = (canManage && editable) ? '' : 'none';
+    reviewBtn.innerHTML = '<i class="bi bi-send"></i> Salvar e enviar';
+    saveBtn.style.display = (it && canManage && st === 'aguardando_aprovacao') ? '' : 'none';
+    if (retryBtn) retryBtn.style.display = (it && canManage && st === 'falhou') ? '' : 'none';
+    // Pós-aprovação: campos em leitura (alterar exige devolver para aprovação/ajustes)
+    const lock = ['aprovado', 'agendado', 'publicado'].includes(st);
+    ['item-title','item-scheduled','item-zernio','item-post-type','item-copy'].forEach(f => {
+        const el = document.getElementById(f); if (el) el.disabled = lock || (it && !canManage);
+    });
+    const fileRow = document.getElementById('item-file').parentElement;
+    if (it) fileRow.style.display = (canManage && !lock) ? '' : 'none';
+}
+
+// Bloco de status da Zernio dentro do modal
+function renderZernioStatus(it) {
+    const box = document.getElementById('item-zernio-status');
+    if (!box) return;
+    let html = '';
+    if (it.status === 'falhou' && it.zernio_error) {
+        html = `<div class="alert alert-danger py-2 px-3 small mb-0"><i class="bi bi-exclamation-octagon"></i> <strong>Falha ao publicar:</strong> ${escapeHtml(it.zernio_error)}</div>`;
+    } else if (it.status === 'agendado') {
+        html = `<div class="alert alert-primary py-2 px-3 small mb-0"><i class="bi bi-calendar-check"></i> Programado para publicação automática via Zernio.</div>`;
+    } else if (it.status === 'publicado') {
+        html = `<div class="alert alert-success py-2 px-3 small mb-0"><i class="bi bi-send-check"></i> Publicado${it.zernio_url ? ` — <a href="${escapeAttr(it.zernio_url)}" target="_blank" rel="noopener">ver post</a>` : ''}.</div>`;
+    } else if (it.approval_type) {
+        const who = it.approval_type === 'dispensada' ? 'Conta sem exigência de aprovação' : `${it.approval_type === 'massa' ? 'Aprovado em massa' : 'Aprovado'}${it.approved_by_name ? ' por ' + escapeHtml(it.approved_by_name) : ''}`;
+        html = `<div class="small text-muted"><i class="bi bi-patch-check"></i> ${who}.</div>`;
+    }
+    box.innerHTML = html;
+    box.style.display = html ? '' : 'none';
 }
 
 // Esconde opções "Aprovado" e "Rejeitado" do select para não-admin (decisão do admin)
@@ -357,6 +445,9 @@ function fillItemForm(it) {
     document.getElementById('item-briefing').value = it.briefing || '';
     document.getElementById('item-copy').value = it.copy || '';
     document.getElementById('item-status').value = it.status || 'ideia';
+    const zSel = document.getElementById('item-zernio'); if (zSel) zSel.value = it.zernio_account_id || '';
+    document.getElementById('item-post-type').value = it.post_type || 'image';
+    updateTypeHint(); updateZernioHint();
     toggleApproveOption();
 
     const canManage = it.can_manage;
@@ -429,7 +520,7 @@ function fillItemForm(it) {
 
     // Agendamento no Buffer: disponível quando aprovado/agendado
     const bufferWrap = document.getElementById('item-buffer-wrap');
-    if (['aprovado', 'agendado', 'publicado'].includes(it.status)) {
+    if (['aprovado', 'agendado', 'publicado'].includes(it.status) && !it.zernio_account_id) {
         bufferWrap.style.display = '';
         loadBufferChannels();
         document.getElementById('item-buffer-result').innerHTML = '';
@@ -454,6 +545,8 @@ function fillItemForm(it) {
 
     // Histórico da demanda
     renderHistory(it.history || []);
+    renderZernioStatus(it);
+    applyActionButtons();
 }
 
 const MKT_HISTORY_LABELS = {
@@ -509,6 +602,8 @@ function collectItemPayload(includeStatus) {
     fd.append('title', document.getElementById('item-title').value.trim());
     fd.append('scheduled_at', document.getElementById('item-scheduled').value.replace('T', ' '));
     fd.append('social_network', document.getElementById('item-social').value);
+    fd.append('zernio_account_id', document.getElementById('item-zernio').value);
+    fd.append('post_type', document.getElementById('item-post-type').value);
     fd.append('briefing', document.getElementById('item-briefing').value);
     fd.append('copy', document.getElementById('item-copy').value);
     if (includeStatus === true) {
@@ -529,19 +624,68 @@ function saveItemAs(targetStatus) {
     const title = document.getElementById('item-title').value.trim();
     if (!title) { alert('Informe o título.'); return; }
 
-    // Para enviar à revisão é obrigatório ter imagem (existente ou nova).
     if (targetStatus === 'aguardando_aprovacao') {
-        const hasExisting = currentItem && currentItem.has_image;
-        const hasNewImg = pendingFiles.some(f => /\.(jpe?g|png|gif|webp|bmp|svg)$/i.test(f.name));
-        if (!hasExisting && !hasNewImg) {
-            alert('Anexe ao menos uma imagem para enviar à revisão. Sem imagem, salve como rascunho.');
-            return;
-        }
+        return saveAndSubmit();
     }
-    // Define o status desejado e reaproveita o fluxo de salvamento.
-    // Aqui a mudança de status é EXPLÍCITA, então o payload deve incluí-la.
+    // Rascunho: mudança de status explícita.
     document.getElementById('item-status').value = targetStatus;
     saveItem(true);
+}
+
+// Salva o conteúdo, envia os anexos pendentes e dispara o envio (aprovação ou publicação direta).
+function saveAndSubmit() {
+    if (!document.getElementById('item-title').value.trim()) { alert('Informe o título.'); return; }
+    if (!document.getElementById('item-scheduled').value) { alert('Informe a data e o horário da publicação.'); return; }
+    if (!document.getElementById('item-zernio').value) { alert('Selecione a conta onde o post será publicado.'); return; }
+    const id = document.getElementById('item-id').value;
+    const btns = ['item-save-draft-btn', 'item-save-review-btn'].map(i => document.getElementById(i));
+    btns.forEach(b => b.disabled = true);
+    const done = () => btns.forEach(b => b.disabled = false);
+
+    // Novo item é criado como rascunho; o envio muda o status depois de validar a mídia.
+    persistItem(id, !id).then(itemId => {
+        return fetch(`${BASE}marketing/submit/${itemId}`, { method: 'POST', headers: {'X-Requested-With':'XMLHttpRequest'} })
+            .then(r => r.json()).then(data => {
+                done();
+                if (data.error) {
+                    alert('Salvo como rascunho, mas não foi enviado: ' + data.error);
+                    if (!id) { currentItem = null; }
+                    getItemModal().hide(); afterItemChange();
+                    return;
+                }
+                if (data.auto_approved) {
+                    alert(data.publish_error
+                        ? 'Aprovado automaticamente, mas a publicação na Zernio falhou: ' + data.publish_error
+                        : 'Conta sem exigência de aprovação: publicação programada na Zernio.');
+                } else {
+                    alert('Enviado para aprovação.');
+                }
+                getItemModal().hide(); afterItemChange();
+            });
+    }).catch(e => { done(); alert(e.message || 'Erro ao salvar.'); });
+}
+
+// Cria/atualiza o item e envia anexos pendentes. Resolve com o id do item.
+function persistItem(id, sendStatus) {
+    const url = id ? `${BASE}marketing/update/${id}` : `${BASE}marketing/create`;
+    return fetch(url, { method: 'POST', body: collectItemPayload(sendStatus === true || !id), headers: {'X-Requested-With':'XMLHttpRequest'} })
+        .then(r => r.json())
+        .then(data => {
+            if (data.error) throw new Error(data.error);
+            const itemId = id || data.item.id;
+            if (pendingFiles.length) return uploadPendingFiles(itemId).then(() => itemId);
+            return itemId;
+        });
+}
+
+function retryPublish() {
+    const id = document.getElementById('item-id').value;
+    if (!id) return;
+    fetch(`${BASE}marketing/retryPublish/${id}`, { method: 'POST', headers: {'X-Requested-With':'XMLHttpRequest'} })
+        .then(r => r.json()).then(data => {
+            if (data.error) { alert(data.error); return; }
+            getItemModal().hide(); afterItemChange();
+        });
 }
 
 function saveItem(skipDraftGuard) {
@@ -613,6 +757,7 @@ function approveItem() {
     fetch(`${BASE}marketing/approve/${id}`, { method: 'POST', headers: {'X-Requested-With':'XMLHttpRequest'} })
         .then(r => r.json()).then(data => {
             if (data.error) { alert(data.error); return; }
+            if (data.publish_error) alert('Aprovado, mas a publicação na Zernio falhou: ' + data.publish_error);
             getItemModal().hide();
             afterItemChange();
         });
@@ -831,6 +976,8 @@ function afterItemChange() {
     const active = document.querySelector('#mkt-tabs .nav-link.active');
     const tab = active ? active.dataset.tab : 'calendario';
     if (tab === 'calendario') loadCalendar();
+    else if (tab === 'painel') loadBoard();
+    else if (tab === 'relatorio') loadReport();
     else loadItems(tab);
     refreshApprovalCount();
 }
@@ -861,5 +1008,105 @@ function generateHolidays() {
         })
         .catch(() => { btn.disabled = false; btn.innerHTML = '<i class="bi bi-stars"></i> Gerar datas do ano'; result.innerHTML = '<span class="text-danger">Erro na requisição.</span>'; });
 }
+
+// ===== Contas Zernio (admin) =====
+let zernioModalInstance = null;
+function openZernioModal() {
+    if (!zernioModalInstance) zernioModalInstance = new bootstrap.Modal(document.getElementById('zernioModal'));
+    document.getElementById('zernio-msg').innerHTML = '';
+    loadZernioOverview();
+    zernioModalInstance.show();
+}
+function zernioPost(url, fd) {
+    return fetch(`${BASE}${url}`, { method: 'POST', body: fd || new FormData(), headers: {'X-Requested-With':'XMLHttpRequest'} }).then(r => r.json());
+}
+function zMsg(html, cls) { document.getElementById('zernio-msg').innerHTML = `<div class="alert alert-${cls || 'info'} py-2 small mb-2">${html}</div>`; }
+function loadZernioOverview() {
+    fetch(`${BASE}zernio/overview`, { headers: {'X-Requested-With':'XMLHttpRequest'} }).then(r => r.json()).then(d => {
+        const box = document.getElementById('zernio-list');
+        if (d.error) { box.innerHTML = `<div class="text-danger small">${escapeHtml(d.error)}</div>`; return; }
+        const accs = d.accounts || [];
+        if (!(d.connections || []).length) { box.innerHTML = '<div class="text-muted small">Nenhuma conta Zernio cadastrada.</div>'; return; }
+        box.innerHTML = d.connections.map(c => {
+            const mine = accs.filter(a => String(a.connection_id) === String(c.id));
+            return `<div class="border rounded p-2 mb-3">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                    <div><strong>${escapeHtml(c.name)}</strong> ${c.is_active == 1 ? '' : '<span class="badge bg-secondary">Inativa</span>'}
+                        <div class="small text-muted">${c.last_sync_at ? 'Sincronizada em ' + new Date(c.last_sync_at.replace(' ', 'T')).toLocaleString('pt-BR') : 'Nunca sincronizada'}</div>
+                        ${c.last_error ? `<div class="small text-danger">${escapeHtml(c.last_error)}</div>` : ''}</div>
+                    <div class="d-flex gap-1">
+                        <button class="btn btn-sm btn-outline-primary" onclick="syncZernioConn(${c.id})"><i class="bi bi-arrow-repeat"></i> Sincronizar contas</button>
+                        <button class="btn btn-sm btn-outline-secondary" onclick="toggleZernioConn(${c.id}, ${c.is_active == 1 ? 0 : 1})">${c.is_active == 1 ? 'Desativar' : 'Ativar'}</button>
+                        <button class="btn btn-sm btn-outline-danger" onclick="deleteZernioConn(${c.id})"><i class="bi bi-trash"></i></button>
+                    </div>
+                </div>
+                ${mine.length ? mine.map(a => `
+                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-top pt-2 mt-2">
+                        <div><span class="badge bg-light text-dark border">${escapeHtml(a.platform)}</span> ${escapeHtml(a.display_name || a.username || a.zernio_account_id)} ${a.is_active == 1 ? '' : '<span class="badge bg-secondary">Desconectada</span>'}</div>
+                        <div class="form-check form-switch mb-0">
+                            <input class="form-check-input" type="checkbox" id="zreq-${a.id}" ${a.requires_approval == 1 ? 'checked' : ''} onchange="toggleZernioApproval(${a.id}, this.checked)">
+                            <label class="form-check-label small" for="zreq-${a.id}">Exige aprovação</label>
+                        </div>
+                    </div>`).join('') : '<div class="small text-muted">Nenhuma conta social conectada nesta conta Zernio. Conecte no painel da Zernio e sincronize.</div>'}
+            </div>`;
+        }).join('');
+    });
+}
+function addZernioConn() {
+    const fd = new FormData();
+    fd.append('name', document.getElementById('zernio-new-name').value.trim());
+    fd.append('api_key', document.getElementById('zernio-new-key').value.trim());
+    zernioPost('zernio/addConnection', fd).then(d => {
+        if (d.error) { zMsg(escapeHtml(d.error), 'danger'); return; }
+        document.getElementById('zernio-new-name').value = ''; document.getElementById('zernio-new-key').value = '';
+        zMsg(`Conta adicionada. ${d.accounts} conta(s) social(is) encontrada(s). Recarregue a página para usá-las no formulário.`, 'success');
+        loadZernioOverview();
+    });
+}
+function syncZernioConn(id) {
+    zMsg('Sincronizando...');
+    zernioPost('zernio/syncConnection/' + id).then(d => {
+        if (d.error) { zMsg(escapeHtml(d.error), 'danger'); } else { zMsg(`${d.accounts} conta(s) social(is). Recarregue a página para atualizar o formulário.`, 'success'); }
+        loadZernioOverview();
+    });
+}
+function toggleZernioConn(id, active) { const fd = new FormData(); fd.append('is_active', active); zernioPost('zernio/updateConnection/' + id, fd).then(() => loadZernioOverview()); }
+function deleteZernioConn(id) {
+    if (!confirm('Excluir esta conta Zernio?')) return;
+    zernioPost('zernio/deleteConnection/' + id).then(d => { if (d.error) zMsg(escapeHtml(d.error), 'danger'); loadZernioOverview(); });
+}
+function toggleZernioApproval(accId, checked) {
+    const fd = new FormData(); fd.append('requires_approval', checked ? '1' : '0');
+    zernioPost('zernio/toggleApproval/' + accId, fd).then(d => {
+        if (d.error) { zMsg(escapeHtml(d.error), 'danger'); loadZernioOverview(); return; }
+        zMsg(checked ? 'Esta conta agora exige aprovação.' : 'Esta conta agora publica sem aprovação.', 'success');
+    });
+}
 <?php endif; ?>
 </script>
+
+<?php if ($isAdmin): ?>
+<div class="modal fade" id="zernioModal" tabindex="-1">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h6 class="modal-title"><i class="bi bi-plug"></i> Contas Zernio</h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div id="zernio-msg"></div>
+                <p class="small text-muted">Cada conta Zernio tem sua própria API key e hospeda algumas contas sociais (Instagram, LinkedIn...). Para cada conta social, defina se as publicações precisam de aprovação.</p>
+                <div id="zernio-list" class="mb-3"></div>
+                <div class="border rounded p-2" style="background:#fafbfc;">
+                    <div class="fw-medium small mb-2">Adicionar conta Zernio</div>
+                    <div class="row g-2">
+                        <div class="col-12 col-md-4"><input type="text" id="zernio-new-name" class="form-control form-control-sm" placeholder="Nome (ex: Zernio 2)"></div>
+                        <div class="col-12 col-md-5"><input type="password" id="zernio-new-key" class="form-control form-control-sm" placeholder="API key (sk_...)" autocomplete="off"></div>
+                        <div class="col-12 col-md-3"><button class="btn btn-sm btn-primary w-100" onclick="addZernioConn()"><i class="bi bi-plus-lg"></i> Adicionar</button></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+<?php endif; ?>

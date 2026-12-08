@@ -12,6 +12,8 @@ $statusMeta = [
     'agendado' => ['Agendado', '#1565c0'],
     'publicado' => ['Publicado', '#00897b'],
     'rejeitado' => ['Rejeitado', '#d32f2f'],
+    'falhou' => ['Falha ao publicar', '#b71c1c'],
+    'arquivado' => ['Arquivado', '#78909c'],
 ];
 $socialNetworks = ['Instagram', 'Facebook', 'LinkedIn', 'TikTok', 'YouTube', 'X (Twitter)', 'WhatsApp', 'Blog', 'Outro'];
 ?>
@@ -24,6 +26,7 @@ $socialNetworks = ['Instagram', 'Facebook', 'LinkedIn', 'TikTok', 'YouTube', 'X 
         </div>
         <div class="d-flex gap-2">
             <?php if ($isAdmin): ?>
+            <button class="btn btn-outline-secondary btn-sm" onclick="openZernioModal()" title="Contas Zernio e regras de aprovação"><i class="bi bi-plug"></i> Contas Zernio</button>
             <button class="btn btn-outline-secondary btn-sm" onclick="openHolidaysModal()" title="Buscar datas comemorativas com IA"><i class="bi bi-stars"></i> Datas com IA</button>
             <?php endif; ?>
             <button class="btn btn-primary btn-sm" onclick="openItemModal()"><i class="bi bi-plus-lg"></i> Nova demanda</button>
@@ -33,6 +36,7 @@ $socialNetworks = ['Instagram', 'Facebook', 'LinkedIn', 'TikTok', 'YouTube', 'X 
     <!-- Abas principais -->
     <ul class="nav nav-pills mkt-tabs mb-3 flex-wrap" id="mkt-tabs">
         <li class="nav-item"><button class="nav-link active" data-tab="calendario" onclick="switchMktTab('calendario')"><i class="bi bi-calendar3"></i> Calendário</button></li>
+        <li class="nav-item"><button class="nav-link" data-tab="painel" onclick="switchMktTab('painel')"><i class="bi bi-kanban"></i> Painel</button></li>
         <li class="nav-item"><button class="nav-link" data-tab="pendencias" onclick="switchMktTab('pendencias')"><i class="bi bi-list-check"></i> Pendências</button></li>
         <li class="nav-item"><button class="nav-link" data-tab="em_producao" onclick="switchMktTab('em_producao')"><i class="bi bi-pencil-square"></i> Em produção</button></li>
         <?php if ($isAdmin): ?>
@@ -42,6 +46,10 @@ $socialNetworks = ['Instagram', 'Facebook', 'LinkedIn', 'TikTok', 'YouTube', 'X 
         <li class="nav-item"><button class="nav-link" data-tab="agendado" onclick="switchMktTab('agendado')"><i class="bi bi-calendar-check"></i> Agendado</button></li>
         <li class="nav-item"><button class="nav-link" data-tab="publicado" onclick="switchMktTab('publicado')"><i class="bi bi-send-check"></i> Publicado</button></li>
         <li class="nav-item"><button class="nav-link" data-tab="rejeitado" onclick="switchMktTab('rejeitado')"><i class="bi bi-x-circle"></i> Rejeitado</button></li>
+        <li class="nav-item"><button class="nav-link" data-tab="falhou" onclick="switchMktTab('falhou')"><i class="bi bi-exclamation-octagon"></i> Falhas</button></li>
+        <?php if ($isAdmin): ?>
+        <li class="nav-item"><button class="nav-link" data-tab="relatorio" onclick="switchMktTab('relatorio')"><i class="bi bi-graph-up"></i> Relatórios</button></li>
+        <?php endif; ?>
     </ul>
 
     <!-- ===== CALENDÁRIO ===== -->
@@ -64,6 +72,36 @@ $socialNetworks = ['Instagram', 'Facebook', 'LinkedIn', 'TikTok', 'YouTube', 'X 
             </div>
         </div>
     </div>
+
+    <!-- ===== PAINEL (kanban por situação) ===== -->
+    <div id="tab-painel" class="mkt-tab-panel" style="display:none;">
+        <div id="painel-list"><div class="text-muted small py-4 text-center">Carregando...</div></div>
+    </div>
+
+    <!-- ===== RELATÓRIOS (admin) ===== -->
+    <?php if ($isAdmin): ?>
+    <div id="tab-relatorio" class="mkt-tab-panel" style="display:none;">
+        <div class="card"><div class="card-body">
+            <div class="row g-2 align-items-end mb-3">
+                <div class="col-6 col-md-2"><label class="form-label small mb-0">De</label><input type="date" id="rep-start" class="form-control form-control-sm" value="<?= date('Y-m-01') ?>"></div>
+                <div class="col-6 col-md-2"><label class="form-label small mb-0">Até</label><input type="date" id="rep-end" class="form-control form-control-sm" value="<?= date('Y-m-t') ?>"></div>
+                <div class="col-12 col-md-4"><label class="form-label small mb-0">Conta</label>
+                    <select id="rep-account" class="form-select form-select-sm"><option value="">Todas</option>
+                        <?php foreach ($zernioAccounts as $za): ?><option value="<?= $za['id'] ?>"><?= escape(ucfirst($za['platform'])) ?> — <?= escape($za['display_name'] ?: $za['username']) ?></option><?php endforeach; ?>
+                    </select></div>
+                <div class="col-12 col-md-4 d-flex gap-2">
+                    <button class="btn btn-sm btn-primary" onclick="loadReport()"><i class="bi bi-search"></i> Gerar</button>
+                    <button class="btn btn-sm btn-outline-secondary" onclick="downloadReportCsv()"><i class="bi bi-download"></i> Exportar CSV</button>
+                </div>
+            </div>
+            <div id="rep-summary" class="d-flex flex-wrap gap-2 mb-3"></div>
+            <div class="table-responsive"><table class="table table-sm align-middle" style="font-size:0.8rem;">
+                <thead><tr><th>Título</th><th>Conta</th><th>Data</th><th>Situação</th><th>Por quem</th><th>Obs.</th></tr></thead>
+                <tbody id="rep-body"><tr><td colspan="6" class="text-muted text-center py-3">Clique em Gerar.</td></tr></tbody>
+            </table></div>
+        </div></div>
+    </div>
+    <?php endif; ?>
 
     <!-- ===== LISTA (Pendências / Aprovações / Status específicos) ===== -->
     <div id="tab-lista" class="mkt-tab-panel" style="display:none;">
@@ -101,6 +139,8 @@ $socialNetworks = ['Instagram', 'Facebook', 'LinkedIn', 'TikTok', 'YouTube', 'X 
 .mkt-card:hover { box-shadow: 0 4px 14px rgba(0,0,0,0.1); transform: translateY(-1px); }
 .mkt-card h6 { font-size: 0.9rem; margin-bottom: 6px; }
 .mkt-badge { font-size: 0.66rem; font-weight: 600; padding: 2px 9px; border-radius: 20px; color: #fff; display: inline-block; }
+.mkt-note { font-size: 0.72rem; border-radius: 6px; padding: 4px 8px; margin-top: 8px; word-break: break-word; }
+.mkt-bulkbar { background: #fff; border: 1px solid #eef0f2; border-radius: 10px; padding: 8px 12px; position: sticky; top: 0; z-index: 5; }
 .mkt-meta { font-size: 0.72rem; color: #888; margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 10px; }
 
 /* Calendário */
@@ -129,15 +169,27 @@ let calData = { events: [], holidays: [] };
 
 // ===== Tabs =====
 // Abas que representam um status específico
-const STATUS_TABS = ['em_producao','aprovado','agendado','publicado','rejeitado'];
+const STATUS_TABS = ['em_producao','aprovado','agendado','publicado','rejeitado','falhou'];
+let currentTab = 'calendario';
+const selectedIds = new Set();
+// Status em que o item aceita seleção em massa (aprovar/arquivar)
+const SELECTABLE = ['rascunho','ideia','em_producao','aguardando_aprovacao','rejeitado'];
 
 function switchMktTab(tab) {
+    currentTab = tab;
+    selectedIds.clear();
     document.querySelectorAll('#mkt-tabs .nav-link').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
     document.querySelectorAll('.mkt-tab-panel').forEach(p => p.style.display = 'none');
 
     if (tab === 'calendario') {
         document.getElementById('tab-calendario').style.display = '';
         loadCalendar();
+    } else if (tab === 'painel') {
+        document.getElementById('tab-painel').style.display = '';
+        loadBoard();
+    } else if (tab === 'relatorio') {
+        document.getElementById('tab-relatorio').style.display = '';
+        loadReport();
     } else {
         document.getElementById('tab-lista').style.display = '';
         loadItems(tab);
@@ -284,10 +336,112 @@ function loadItems(section) {
                     list.innerHTML = '<div class="text-muted small py-4 text-center">Nenhum item.</div>';
                     return;
                 }
-                list.innerHTML = `<div class="mkt-cards-grid">${items.map(renderCardHtml).join('')}</div>`;
+                list.innerHTML = bulkToolbar(items) + `<div class="mkt-cards-grid">${items.map(renderCardHtml).join('')}</div>`;
+                updateBulkBar();
             }
         });
 }
+
+// ===== Seleção em massa (admin) =====
+function bulkToolbar(items) {
+    if (!IS_ADMIN || !items.some(i => SELECTABLE.includes(i.status))) return '';
+    return `<div class="mkt-bulkbar d-flex flex-wrap align-items-center gap-2 mb-3">
+        <button class="btn btn-sm btn-outline-secondary" onclick="selectAllVisible()"><i class="bi bi-check2-square"></i> Selecionar todos</button>
+        <span class="small text-muted" id="bulk-count">Nenhum selecionado</span>
+        <button class="btn btn-sm btn-success" id="bulk-approve-btn" onclick="bulkAction('bulkApprove')" disabled><i class="bi bi-check-lg"></i> Aprovar selecionados</button>
+        <button class="btn btn-sm btn-outline-danger" id="bulk-archive-btn" onclick="bulkAction('bulkArchive')" disabled><i class="bi bi-archive"></i> Arquivar selecionados</button>
+    </div>`;
+}
+function toggleSel(id, cb) {
+    if (cb.checked) selectedIds.add(id); else selectedIds.delete(id);
+    updateBulkBar();
+}
+function selectAllVisible() {
+    const boxes = document.querySelectorAll('.mkt-sel-cb');
+    const all = Array.from(boxes).every(b => b.checked);
+    boxes.forEach(b => { b.checked = !all; const id = parseInt(b.dataset.id); if (!all) selectedIds.add(id); else selectedIds.delete(id); });
+    updateBulkBar();
+}
+function updateBulkBar() {
+    const n = selectedIds.size;
+    const c = document.getElementById('bulk-count');
+    if (c) c.textContent = n ? `${n} selecionado(s)` : 'Nenhum selecionado';
+    ['bulk-approve-btn', 'bulk-archive-btn'].forEach(i => { const b = document.getElementById(i); if (b) b.disabled = n === 0; });
+}
+function bulkAction(endpoint) {
+    const ids = Array.from(selectedIds);
+    if (!ids.length) return;
+    const msg = endpoint === 'bulkApprove' ? `Aprovar ${ids.length} item(ns)? Itens com conta Zernio serão agendados para publicação.` : `Arquivar ${ids.length} item(ns)?`;
+    if (!confirm(msg)) return;
+    const fd = new FormData();
+    ids.forEach(i => fd.append('ids[]', i));
+    fetch(`${BASE}marketing/${endpoint}`, { method: 'POST', body: fd, headers: {'X-Requested-With':'XMLHttpRequest'} })
+        .then(r => r.json()).then(d => {
+            if (d.error) { alert(d.error); return; }
+            let t = endpoint === 'bulkApprove' ? `${d.approved} aprovado(s)` : `${d.archived} arquivado(s)`;
+            if (d.skipped) t += `, ${d.skipped} ignorado(s) (status não permite)`;
+            if (d.errors && d.errors.length) t += '\n\nFalhas na publicação:\n' + d.errors.join('\n');
+            alert(t);
+            selectedIds.clear();
+            afterItemChange();
+        });
+}
+
+// ===== Painel (kanban por situação) =====
+const BOARD_COLS = [
+    { key: 'rascunho', title: 'Rascunhos', color: '#9e9e9e', test: i => ['rascunho','ideia'].includes(i.status) },
+    { key: 'aguardando', title: 'Aguardando aprovação', color: '#7b1fa2', test: i => i.status === 'aguardando_aprovacao' },
+    { key: 'ajustes', title: 'Precisa de ajuste', color: '#f5a623', test: i => i.status === 'em_producao' },
+    { key: 'rejeitado', title: 'Rejeitados', color: '#d32f2f', test: i => i.status === 'rejeitado' },
+    { key: 'aprovado', title: 'Aprovados', color: '#2e7d32', test: i => i.status === 'aprovado' },
+    { key: 'agendado', title: 'Programados (Zernio)', color: '#1565c0', test: i => i.status === 'agendado' },
+    { key: 'publicado', title: 'Publicados', color: '#00897b', test: i => i.status === 'publicado' },
+    { key: 'falhou', title: 'Falhas', color: '#b71c1c', test: i => i.status === 'falhou' },
+];
+function loadBoard() {
+    const box = document.getElementById('painel-list');
+    box.innerHTML = '<div class="text-muted small py-4 text-center">Carregando...</div>';
+    fetch(`${BASE}marketing/items?section=painel`).then(r => r.json()).then(data => {
+        const items = data.items || [];
+        const cols = BOARD_COLS.map(c => {
+            const list = items.filter(c.test);
+            return { title: c.title, color: c.color, count: list.length, body: kanbanBody(list) };
+        });
+        box.innerHTML = bulkToolbar(items) + `<div class="mkt-kanban">${cols.map(renderKanbanColumn).join('')}</div>`;
+        updateBulkBar();
+    });
+}
+
+// ===== Relatórios (admin) =====
+function reportQuery() {
+    const q = new URLSearchParams({
+        start: document.getElementById('rep-start').value,
+        end: document.getElementById('rep-end').value,
+        account_id: document.getElementById('rep-account').value,
+    });
+    return q;
+}
+function loadReport() {
+    fetch(`${BASE}marketing/report?` + reportQuery()).then(r => r.json()).then(d => {
+        if (d.error) { alert(d.error); return; }
+        const labels = {aprovado_manual:['Aprovados manualmente','#2e7d32'], aprovado_massa:['Aprovados em massa','#388e3c'], dispensada:['Sem aprovação (conta dispensada)','#0277bd'], rejeitado:['Rejeitados','#d32f2f'], ajustes:['Precisam de ajuste','#f5a623'], pendente:['Aguardando aprovação','#7b1fa2'], outro:['Em andamento','#607d8b']};
+        document.getElementById('rep-summary').innerHTML = Object.keys(labels).map(k =>
+            `<div class="border rounded px-3 py-2" style="border-left:4px solid ${labels[k][1]} !important;min-width:150px;"><div class="fw-semibold" style="font-size:1.2rem;">${(d.summary || {})[k] || 0}</div><div class="small text-muted">${labels[k][0]}</div></div>`).join('');
+        const rows = d.rows || [];
+        document.getElementById('rep-body').innerHTML = rows.length ? rows.map(r => {
+            const who = r.approved_by_name || (r.approval_type === 'dispensada' ? 'Automático' : (r.reviewed_by_name || '—'));
+            const when = r.scheduled_at ? new Date(r.scheduled_at.replace(' ', 'T')).toLocaleString('pt-BR', {day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'}) : '—';
+            return `<tr style="cursor:pointer" onclick="openItemModal(${r.id})"><td>${escapeHtml(r.title)}</td><td>${escapeHtml(r.zernio_account_name || '')}</td><td>${when}</td><td>${escapeHtml(r.bucket_label)}</td><td>${escapeHtml(who)}</td><td>${escapeHtml(r.review_notes || r.zernio_error || '')}</td></tr>`;
+        }).join('') : '<tr><td colspan="6" class="text-muted text-center py-3">Nenhum item no período.</td></tr>';
+    });
+}
+function downloadReportCsv() {
+    const q = reportQuery(); q.set('format', 'csv');
+    window.location = `${BASE}marketing/report?` + q;
+}
+
+// Recarrega a aba atual depois de uma ação
+function reloadCurrentTab() { switchMktTab(currentTab); }
 
 // Pendências em formato Kanban: colunas lado a lado
 function renderPendencias(data) {
@@ -305,7 +459,7 @@ function renderPendencias(data) {
         { title: 'Ajustes solicitados', color: '#f5a623', count: ajustes.length, body: kanbanBody(ajustes) },
     ];
 
-    return `<div class="mkt-kanban">${columns.map(renderKanbanColumn).join('')}</div>`;
+    return bulkToolbar(items) + `<div class="mkt-kanban">${columns.map(renderKanbanColumn).join('')}</div>`;
 }
 
 function renderKanbanColumn(col) {
@@ -345,16 +499,28 @@ function renderCardHtml(it) {
     const badgeStyle = hasChanges ? `background:${badgeColor};color:#3d2c00;` : `background:${badgeColor}`;
     const cardStyle = hasChanges ? 'style="border-left:4px solid #f5a623;background:#fffbea;"' : '';
     const when = it.scheduled_at ? new Date(it.scheduled_at.replace(' ', 'T')).toLocaleString('pt-BR', {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}) : 'Sem data';
+    const typeIcon = { image: 'bi-image', carousel: 'bi-collection', video: 'bi-camera-video' }[it.post_type] || 'bi-image';
+    const netIcon = { instagram: 'bi-instagram', linkedin: 'bi-linkedin', facebook: 'bi-facebook', tiktok: 'bi-tiktok', youtube: 'bi-youtube', twitter: 'bi-twitter-x' }[it.zernio_platform] || 'bi-share';
+    const account = it.zernio_account_name ? `<span><i class="bi ${netIcon}"></i> ${escapeHtml(it.zernio_account_name)}</span>` : (it.social_network ? `<span><i class="bi bi-share"></i> ${escapeHtml(it.social_network)}</span>` : '');
+    let note = '';
+    if (hasChanges) note = `<div class="mkt-note" style="background:#fff3cd;color:#664d03;">Ajuste: ${escapeHtml(it.review_notes)}</div>`;
+    else if (it.status === 'rejeitado') note = `<div class="mkt-note" style="background:#fde8e8;color:#8a1c1c;">Negado${it.review_notes ? ': ' + escapeHtml(it.review_notes) : ''}</div>`;
+    else if (it.status === 'falhou') note = `<div class="mkt-note" style="background:#fde8e8;color:#8a1c1c;">Falhou: ${escapeHtml(it.zernio_error || 'erro ao publicar')}</div>`;
+    else if (it.status === 'agendado') note = `<div class="mkt-note" style="background:#e3f0ff;color:#0d47a1;"><i class="bi bi-robot"></i> Programado para publicação automática via Zernio</div>`;
+    const sel = (IS_ADMIN && SELECTABLE.includes(it.status))
+        ? `<input type="checkbox" class="form-check-input mkt-sel-cb me-1" data-id="${it.id}" ${selectedIds.has(parseInt(it.id)) ? 'checked' : ''} onclick="event.stopPropagation();toggleSel(${it.id}, this)">` : '';
     return `<div class="mkt-card" ${cardStyle} onclick="openItemModal(${it.id})">
         <div class="d-flex justify-content-between align-items-start gap-2">
-            <h6 class="fw-semibold mb-0">${hasChanges ? '⚠️ ' : ''}${escapeHtml(it.title)}</h6>
+            <h6 class="fw-semibold mb-0">${sel}${hasChanges ? '⚠️ ' : ''}${escapeHtml(it.title)}</h6>
             <span class="mkt-badge" style="${badgeStyle}">${badgeText}</span>
         </div>
         <div class="mkt-meta">
             <span><i class="bi bi-calendar-event"></i> ${when}</span>
-            ${it.social_network ? `<span><i class="bi bi-share"></i> ${escapeHtml(it.social_network)}</span>` : ''}
+            ${account}
+            <span><i class="bi ${typeIcon}"></i></span>
             <span><i class="bi bi-person"></i> ${escapeHtml(it.assigned_name || 'Sem responsável')}</span>
         </div>
+        ${note}
     </div>`;
 }
 
