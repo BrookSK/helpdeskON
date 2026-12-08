@@ -704,6 +704,38 @@ class CrmController extends Controller
     }
 
     /**
+     * Histórico de exclusões de leads/contatos (só o administrador): dados do contato na
+     * hora, quem excluiu, data/hora, de onde, IP e se o contato voltou (importado/captado).
+     * GET crm/deletions?q=&user=&from=&to=&page=
+     */
+    public function deletions()
+    {
+        $this->requireRole(['super_admin']);
+        $f = [
+            'q' => trim((string) ($_GET['q'] ?? '')),
+            'user' => ctype_digit((string) ($_GET['user'] ?? '')) ? (string) $_GET['user'] : '',
+            'from' => preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) ($_GET['from'] ?? '')) ? (string) $_GET['from'] : '',
+            'to' => preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) ($_GET['to'] ?? '')) ? (string) $_GET['to'] : '',
+        ];
+        $svc = new ContactDeletion();
+        $rows = [];
+        $total = 0;
+        $available = ContactDeletion::available();
+        if ($available) {
+            $total = $svc->countHistory($f);
+            $pg = LeadListRules::paginate($total, max(1, (int) ($_GET['page'] ?? 1)), 100);
+            $rows = $svc->history($f, $pg['limit'], $pg['offset']);
+        } else {
+            $pg = LeadListRules::paginate(0, 1, 100);
+        }
+        $users = Database::getInstance()->fetchAll("SELECT id, name FROM users WHERE role <> 'client' ORDER BY name ASC");
+        $this->view('crm/deletions', [
+            'user' => $this->currentUser(), 'rows' => $rows, 'total' => $total, 'pg' => $pg,
+            'f' => $f, 'users' => $users, 'available' => $available,
+        ]);
+    }
+
+    /**
      * Filtro de consulta de Meus Leads a partir do que veio da tela, já com o escopo do
      * usuário aplicado. Comercial só vê os leads atribuídos a ele ou que ele mesmo
      * inscreveu em sequência; a escolha de "Responsável" só vale para quem vê todos.
@@ -719,6 +751,7 @@ class CrmController extends Controller
             'sequence' => $ui['sequence'],
             'seq_status' => $ui['seq_status'],
             'wa' => $ui['wa'],
+            'stop' => $ui['stop'],
             'column' => $ui['column'],
             'label' => $ui['label'],
             'owner' => $isComercial ? '' : $ui['owner'],
@@ -764,6 +797,38 @@ class CrmController extends Controller
 
         $bulk = new LeadBulkActions($this->boardModel, $contactModel);
         $uid = (int) $user['id'];
+
+        if ($action === 'set_temperature') {
+            $temp = (string) $_POST['temperature'];
+            $r = $bulk->setTemperature($ids, $temp, $uid);
+            $this->json(['success' => true, 'total' => count($ids), 'changed' => $r['changed'],
+                'message' => $r['changed'] . ' lead(s) com a temperatura "' . LeadListRules::BULK_TEMPERATURES[$temp] . '"'
+                    . ($r['unchanged'] ? ' (' . $r['unchanged'] . ' já estavam assim)' : '') . '.']);
+        }
+
+        if ($action === 'move_sequence') {
+            $seq = Database::getInstance()->fetch("SELECT id, name FROM email_sequences WHERE id = ?", [(int) $_POST['sequence_id']]);
+            if (!$seq) $this->json(['error' => 'Sequência não encontrada.'], 422);
+            $r = $bulk->moveSequence($ids, (int) $seq['id'], $uid);
+            $why = [];
+            foreach (array_slice($r['errors'], 0, 3, true) as $msg => $n) $why[] = $n . ' — ' . $msg;
+            $this->json(['success' => true, 'total' => count($ids), 'changed' => $r['moved'],
+                'message' => $r['moved'] . ' lead(s) colocado(s) na sequência "' . $seq['name'] . '".'
+                    . ($r['failed'] ? ' ' . $r['failed'] . ' não puderam: ' . implode('; ', $why) . '.' : '')]);
+        }
+
+        if ($action === 'delete') {
+            // Exclusão lógica com histórico: o administrador ou quem tem a permissão no cadastro.
+            if (!(new ContactDeletion())->userCanDelete($user)) $this->json(['error' => 'Você não tem permissão para excluir leads e contatos.'], 403);
+            try {
+                $r = $bulk->deleteContacts($ids, ['id' => $uid, 'name' => $user['name'] ?? null]);
+            } catch (\Throwable $e) {
+                $this->json(['error' => $e->getMessage()], 500);
+            }
+            Logger::info('Meus Leads: exclusão em massa', ['user' => $uid, 'deleted' => $r['deleted'], 'ids' => array_slice($ids, 0, 50)]);
+            $this->json(['success' => true, 'total' => count($ids), 'changed' => $r['deleted'],
+                'message' => $r['deleted'] . ' lead(s) excluído(s). O administrador vê os dados no histórico de exclusões.']);
+        }
 
         if ($action === 'move_stage') {
             $r = $bulk->moveToColumn($ids, (int) $_POST['column_id'], $uid);
@@ -3113,7 +3178,8 @@ class CrmController extends Controller
                 WHERE COALESCE(c.is_group,0)=0
                   AND $channelSql
                   AND COALESCE(c.email_bounced,0)=0
-                  AND COALESCE(c.crm_archived,0)=0";
+                  AND COALESCE(c.crm_archived,0)=0
+                  AND " . ContactDeletion::aliveSql('c');
         $params = [];
 
         if (!empty($_GET['search'])) {
@@ -3121,7 +3187,8 @@ class CrmController extends Controller
             $s = '%' . trim($_GET['search']) . '%';
             $params[] = $s; $params[] = $s; $params[] = $s;
         }
-        if (!empty($_GET['temperature'])) { $sql .= " AND b.lead_temperature = ?"; $params[] = $_GET['temperature']; }
+        // Temperatura que vale (briefing ou pontos): lead sem interação nenhuma é "frio".
+        if (!empty($_GET['temperature'])) { $sql .= " AND " . LeadTemperatureRules::effectiveSql('b', 'c') . " = ?"; $params[] = $_GET['temperature']; }
         if (!empty($_GET['source']))      { $sql .= " AND b.lead_source = ?";      $params[] = $_GET['source']; }
         if (!empty($_GET['assigned_to'])) { $sql .= " AND c.assigned_to = ?";       $params[] = intval($_GET['assigned_to']); }
 

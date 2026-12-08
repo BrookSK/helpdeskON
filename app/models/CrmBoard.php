@@ -232,7 +232,8 @@ class CrmBoard
     /** Condições extras (" AND ...") da busca do quadro. Aliases: c = card, wc = contato. */
     private function cardFilterSql(array $filter, array &$params): string
     {
-        $sql = '';
+        // Card de lead excluído (exclusão lógica) não aparece no quadro nem na contagem.
+        $sql = ' AND ' . ContactDeletion::cardAliveSql('c');
         $q = trim((string) ($filter['q'] ?? ''));
         if ($q !== '') {
             $fields = ['wc.contact_name', 'c.title', 'c.phone', 'wc.phone', 'wc.lead_email'];
@@ -259,7 +260,7 @@ class CrmBoard
              JOIN crm_columns col ON c.column_id = col.id
              LEFT JOIN users u ON c.assigned_to = u.id
              LEFT JOIN whatsapp_contacts wc ON c.contact_id = wc.id
-             WHERE col.board_id = ?
+             WHERE col.board_id = ? AND " . ContactDeletion::cardAliveSql('c') . "
              ORDER BY col.position ASC, c.position ASC",
             [$boardId]
         );
@@ -704,7 +705,9 @@ class CrmBoard
         // Com pessoa escolhida: só os cards em que ela é a responsável.
         $q = function (string $select, string $where = '1=1') use ($ownerId) {
             $params = [];
-            $sql = "SELECT {$select} FROM crm_cards WHERE {$where}" . OwnerScope::ownerIs('assigned_to', $ownerId, $params);
+            // Leads excluídos (exclusão lógica) saem dos números do CRM.
+            $sql = "SELECT {$select} FROM crm_cards WHERE ({$where}) AND " . ContactDeletion::cardAliveSql('crm_cards')
+                . OwnerScope::ownerIs('assigned_to', $ownerId, $params);
             return $this->db->fetch($sql, $params);
         };
         $total = $q('COUNT(*) as t')['t'] ?? 0;

@@ -29,7 +29,7 @@ class SequenceStats
             'sequence_id' => $sequenceId, 'total' => 0, 'active' => 0, 'finished' => 0, 'stopped' => 0, 'paused' => 0, 'failed' => 0,
             'buckets' => array_fill_keys(SequenceBuckets::ORDER, 0), 'bucket_leads' => [], 'problems' => [], 'no_phone_reasons' => [],
             'stopped_reasons' => [], 'replied' => 0, 'in_chat' => 0, 'sent_today' => 0, 'last_sent_at' => null, 'next_send_at' => null,
-            'forecast' => null, 'actions' => [], 'config' => [],
+            'forecast' => null, 'actions' => [], 'config' => [], 'graph_issues' => [], 'endings' => [],
         ];
 
         $seq = $db->fetch("SELECT * FROM email_sequences WHERE id = ?", [$sequenceId]);
@@ -66,15 +66,25 @@ class SequenceStats
                 $noPhoneGroups[$reason['code']]['count']++;
             } elseif ($b === SequenceBuckets::STOPPED) {
                 $label = SequenceBuckets::stopReasonLabel($st, $r['stop_reason']);
-                $stoppedGroups[$label] = ($stoppedGroups[$label] ?? 0) + 1;
+                if (!isset($stoppedGroups[$label])) $stoppedGroups[$label] = ['count' => 0, 'reason' => (string)($r['stop_reason'] ?? '')];
+                $stoppedGroups[$label]['count']++;
             }
         }
         usort($problemGroups, fn($a, $b) => $b['count'] <=> $a['count']);
         $out['problems'] = array_values($problemGroups);
         usort($noPhoneGroups, fn($a, $b) => $b['count'] <=> $a['count']);
         $out['no_phone_reasons'] = array_values($noPhoneGroups);
-        arsort($stoppedGroups);
-        foreach ($stoppedGroups as $label => $n) $out['stopped_reasons'][] = ['label' => $label, 'count' => $n];
+        uasort($stoppedGroups, fn($a, $b) => $b['count'] <=> $a['count']);
+        foreach ($stoppedGroups as $label => $g) {
+            // 'reason' leva ao filtro "Saiu da sequência por" de Meus Leads (ver os leads e agir).
+            $out['stopped_reasons'][] = ['label' => $label, 'count' => $g['count'],
+                'reason' => array_key_exists($g['reason'], LeadListRules::STOP_REASONS) ? $g['reason'] : ''];
+        }
+
+        // Onde terminaram os que concluíram e o que no fluxo levou a isso.
+        $graph = json_decode((string)($seq['graph'] ?? ''), true) ?: [];
+        $out['graph_issues'] = SequenceGraphRules::issues($graph);
+        $out['endings'] = SequenceGraphRules::endings(self::completedRows($sequenceId), $graph);
 
         // Último envio, enviados hoje e próximo da fila
         $r = $db->fetch(
@@ -122,6 +132,36 @@ class SequenceStats
             $out['actions'][] = ['scope' => 'problem', 'count' => $retryable, 'label' => 'Tentar de novo os envios que falharam por configuração ou instabilidade'];
         }
         return $out;
+    }
+
+    /**
+     * Leads que terminaram a sequência ("completed"): quantos e-mails saíram de verdade
+     * para cada um e qual foi o último bloco que rodou.
+     *
+     * @return array<int,array{emails:int,last_node:?string}>
+     */
+    public static function completedRows(int $sequenceId): array
+    {
+        $db = Database::getInstance();
+        $lastNode = "(SELECT e.node_id FROM sequence_executions e WHERE e.participant_id = sp.id ORDER BY e.id DESC LIMIT 1)";
+        try {
+            return $db->fetchAll(
+                "SELECT {$lastNode} AS last_node,
+                        (SELECT COUNT(*) FROM email_messages em WHERE em.sequence_participant_id = sp.id AND em.direction = 'outbound') AS emails
+                 FROM sequence_participants sp
+                 WHERE sp.sequence_id = ? AND sp.status = 'finished' AND sp.stop_reason = 'completed'",
+                [$sequenceId]
+            ) ?: [];
+        } catch (\Throwable $e) {
+            // Sem email_messages.sequence_participant_id: conta os blocos de e-mail que rodaram.
+            return $db->fetchAll(
+                "SELECT {$lastNode} AS last_node,
+                        (SELECT COUNT(*) FROM sequence_executions e WHERE e.participant_id = sp.id AND e.node_type = 'send' AND e.result = 'done') AS emails
+                 FROM sequence_participants sp
+                 WHERE sp.sequence_id = ? AND sp.status = 'finished' AND sp.stop_reason = 'completed'",
+                [$sequenceId]
+            ) ?: [];
+        }
     }
 
     /**

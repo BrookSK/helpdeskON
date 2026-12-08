@@ -321,6 +321,35 @@
                     </div>
                 </div>
 
+                <!-- Permissões específicas (equipe interna; o administrador já tem todas) -->
+                <?php $permApplies = ContactDeletionRules::permissionApplies($editUser['role'] ?? null); ?>
+                <div id="perm-fields" class="card mb-3" style="<?= $permApplies ? '' : 'display:none' ?>">
+                    <div class="card-header bg-white fw-medium" style="font-size:0.9rem">
+                        <i class="bi bi-key"></i> Permissões
+                    </div>
+                    <div class="card-body">
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" name="can_delete_leads" value="1" id="canDeleteLeads" <?= !empty($editUser['can_delete_leads']) ? 'checked' : '' ?>>
+                            <label class="form-check-label small fw-medium" for="canDeleteLeads">Pode excluir leads e contatos</label>
+                        </div>
+                        <p class="small text-muted mb-0 mt-1">
+                            A exclusão é lógica: o contato some das listas, do CRM, do chat e das campanhas e não recebe envios, mas os dados ficam guardados.
+                            Para voltar a usar, é preciso importar ou captar o contato de novo. Toda exclusão fica no
+                            <a href="<?= baseUrl('crm/deletions') ?>">histórico de exclusões</a> (quem, quando e os dados do contato).
+                        </p>
+                    </div>
+                </div>
+                <script>
+                (function () {
+                    // Mostra a permissão só para a equipe interna (o administrador já pode; cliente não tem).
+                    const role = document.querySelector('[name="role"]');
+                    const box = document.getElementById('perm-fields');
+                    if (!role || !box) return;
+                    const apply = () => { box.style.display = (role.value && role.value !== 'super_admin' && role.value !== 'client') ? '' : 'none'; };
+                    role.addEventListener('change', apply);
+                })();
+                </script>
+
                 <!-- Acesso a Empresas (para equipe interna) -->
                 <div id="access-fields" class="card mb-3" style="<?= in_array($editUser['role'] ?? '', ['attendant', 'whatsapp_agent', 'developer', 'analyst', 'comercial']) ? '' : 'display:none' ?>">
                     <div class="card-header bg-white fw-medium" style="font-size:0.9rem">

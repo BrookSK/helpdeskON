@@ -7,7 +7,10 @@
  */
 $displayName = $card['contact_name'] ?: $card['title'];
 $tempColors = ['frio' => '#3b82f6', 'morno' => '#f59e0b', 'quente' => '#ef4444'];
-$tempColor = $tempColors[$card['lead_temperature'] ?? ''] ?? null;
+// Card ligado a um lead: sem temperatura gravada vale a dos pontos (sem interação = frio).
+$tempColor = !empty($card['contact_id'])
+    ? ($tempColors[LeadTemperatureRules::effective($card['lead_temperature'] ?? null, isset($card['engagement_score']) ? (int) $card['engagement_score'] : null)] ?? null)
+    : ($tempColors[$card['lead_temperature'] ?? ''] ?? null);
 $outcome = $card['lead_outcome'] ?? 'open';
 $prof = LeadOriginRules::profile([
     'lead_email' => $card['lead_email'] ?? null,

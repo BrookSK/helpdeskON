@@ -312,13 +312,21 @@ class SequenceEngine
      * Adiciona um Lead a uma sequência (idempotente por (sequence, contact)).
      * @return array {success, participant_id, error}
      */
-    public function enroll($sequenceId, $contactId, $userId = null, $forceRestart = false)
+    /**
+     * @param int|null $handoffFrom bloco "Conectar a outra sequência": a sequência de origem
+     *                              (que está passando o lead adiante) não conta como conflito de canal.
+     */
+    public function enroll($sequenceId, $contactId, $userId = null, $forceRestart = false, ?int $handoffFrom = null)
     {
         $seq = $this->db->fetch("SELECT * FROM email_sequences WHERE id = ?", [$sequenceId]);
         if (!$seq || !$seq['is_active']) return ['success' => false, 'error' => 'Sequência inválida ou inativa.'];
 
         $contact = $this->db->fetch("SELECT unsubscribed, email_bounced, lead_email, phone, linkedin_url FROM whatsapp_contacts WHERE id = ?", [$contactId]);
         if (!$contact) return ['success' => false, 'error' => 'Lead não encontrado.'];
+        // Excluído (exclusão lógica): não entra em sequência nem no disparo manual.
+        if (ContactDeletion::isDeleted((int) $contactId)) {
+            return ['success' => false, 'error' => 'Lead excluído. Para usar de novo, importe ou capte o contato novamente.'];
+        }
         // Disparo MANUAL (forceRestart) ignora o opt-out: o operador está reinscrevendo
         // deliberadamente (ex.: para testar o fluxo). Reativa o contato.
         // "Sem interesse" (etiqueta/coluna) nunca é reinscrito — nem no disparo manual.
@@ -365,7 +373,7 @@ class SequenceEngine
         // Um lead não roda em duas sequências do mesmo canal ao mesmo tempo
         // (evita e-mails/WhatsApp duplicados de sequências diferentes). Vale
         // também no disparo manual: para trocar de sequência, use moveToSequence().
-        $conflict = $this->activeConflictingSequence($contactId, $sequenceId, $channel);
+        $conflict = $this->activeConflictingSequence($contactId, $sequenceId, $channel, $handoffFrom);
         if ($conflict) {
             return ['success' => false, 'error' => 'Lead já está ativo na sequência "' . $conflict . '" (mesmo canal). Remova-o dela ou use "Trocar sequência".'];
         }
@@ -1129,6 +1137,12 @@ class SequenceEngine
         $nodeId = $participant['current_node'] ?: ($graph['start'] ?? ($graph['nodes'][0]['id'] ?? null));
         if (!$nodeId || !isset($nodes[$nodeId])) { $this->finish($participant, 'completed'); return 'finished'; }
 
+        // Lead excluído (ou que não existe mais): sai da sequência sem enviar nada.
+        if (ContactDeletion::isDeleted((int) $participant['contact_id'])) {
+            unset($this->emailBuffer[$participant['id']]);
+            $this->finish($participant, 'removed');
+            return 'skipped';
+        }
         // Revalida: lead respondeu/descadastrou/bounce? interrompe
         $contact = $this->db->fetch("SELECT unsubscribed, email_bounced FROM whatsapp_contacts WHERE id = ?", [$participant['contact_id']]);
         $noInterest = WhatsappContact::isNoInterest($participant['contact_id']);
@@ -2493,7 +2507,9 @@ class SequenceEngine
         $seq = $this->db->fetch("SELECT id, name FROM email_sequences WHERE id = ?", [$targetSeqId]);
         if (!$seq) return ['detail' => 'Sequência de destino não encontrada.', 'error' => 'not_found'];
 
-        $r = $this->enroll($targetSeqId, $contactId, $participant['added_by'] ?? null);
+        // A sequência atual está passando o lead adiante: ela não conta como conflito de
+        // canal (antes, conectar de e-mail para outra de e-mail/mista sempre falhava).
+        $r = $this->enroll($targetSeqId, $contactId, $participant['added_by'] ?? null, false, (int) $participant['sequence_id']);
         if (empty($r['success'])) {
             (new LeadTimelineService())->add($contactId, 'note', 'Conexão de sequência falhou (' . $seq['name'] . '): ' . ($r['error'] ?? ''), ['channel' => 'sequence']);
             return ['detail' => 'Falha ao conectar: ' . ($r['error'] ?? ''), 'error' => $r['error'] ?? 'enroll_failed'];
@@ -3195,13 +3211,13 @@ class SequenceEngine
     }
 
     /** Nome da sequência ATIVA/pausada do lead que conflita (mesmo canal) com a de destino; null se não há. */
-    private function activeConflictingSequence($contactId, $sequenceId, $channel)
+    private function activeConflictingSequence($contactId, $sequenceId, $channel, ?int $ignoreSequenceId = null)
     {
         $rows = $this->db->fetchAll(
             "SELECT s.name, s.channel_type FROM sequence_participants sp
              JOIN email_sequences s ON s.id = sp.sequence_id
-             WHERE sp.contact_id = ? AND sp.sequence_id <> ? AND sp.status IN ('active','paused')",
-            [$contactId, $sequenceId]
+             WHERE sp.contact_id = ? AND sp.sequence_id <> ? AND sp.sequence_id <> ? AND sp.status IN ('active','paused')",
+            [$contactId, $sequenceId, (int) ($ignoreSequenceId ?? 0)]
         ) ?: [];
         foreach ($rows as $r) {
             if (SequenceConflictRules::channelsOverlap($channel, $r['channel_type'] ?? 'email')) return $r['name'];
@@ -3359,13 +3375,26 @@ class SequenceEngine
         if ($reason === 'completed') {
             try {
                 $contactId = $participant['contact_id'] ?? null;
-                if ($contactId && !$this->evalCondition('replied', $contactId, $participant)) {
+                // Lead que segue em outra sequência (ex.: passado para a de WhatsApp por um
+                // bloco "Conectar" sem encerrar esta) não vira "Sem resposta": isso o
+                // descadastrava e a outra sequência parava logo no primeiro passo.
+                if ($contactId && !$this->evalCondition('replied', $contactId, $participant)
+                    && !$this->activeInOtherSequence((int) $contactId, (int) $participant['sequence_id'])) {
                     $this->markNoReplyOutcome($contactId);
                 }
             } catch (\Throwable $e) {
                 Logger::error('SequenceEngine finish no-reply', ['contact' => $participant['contact_id'] ?? null, 'error' => $e->getMessage()]);
             }
         }
+    }
+
+    /** O lead está ativo (ou pausado) em outra sequência? */
+    private function activeInOtherSequence(int $contactId, int $sequenceId): bool
+    {
+        return (bool) $this->db->fetch(
+            "SELECT 1 AS x FROM sequence_participants WHERE contact_id = ? AND sequence_id <> ? AND status IN ('active','paused') LIMIT 1",
+            [$contactId, $sequenceId]
+        );
     }
 
     private function logExec($participantId, $nodeId, $type, $result, $detail = null)
