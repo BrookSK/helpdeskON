@@ -374,6 +374,13 @@ final class RdoRulesTest extends TestCase
         $this->assertNull($parsed['company_id']);
     }
 
+    public function testFinalizarTodosSoParaSuperAdmin(): void
+    {
+        $this->assertTrue(RdoRules::canFinalizeAll('super_admin'));
+        foreach (['developer', 'attendant', 'comercial', 'marketing', 'client', '', null] as $role) {
+            $this->assertFalse(RdoRules::canFinalizeAll($role), 'papel: ' . var_export($role, true));
+        }
+    }
     public function testBuildSnapshotJsonValido(): void
     {
         $json = RdoRules::buildSnapshot(['title' => 'Teste com "aspas" e <html>']);

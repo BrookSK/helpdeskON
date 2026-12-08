@@ -22,6 +22,9 @@
                 <button type="button" class="btn" data-view="kanban"><i class="bi bi-kanban"></i> Kanban</button>
                 <button type="button" class="btn" data-view="list"><i class="bi bi-list-ul"></i> Lista</button>
             </div>
+            <?php if (!empty($canFinalizeAll)): ?>
+            <button type="button" class="btn btn-outline-success btn-sm" id="btn-finalize-all" onclick="finalizeAllRdos(this)"><i class="bi bi-check2-all"></i> Finalizar todos</button>
+            <?php endif; ?>
             <?php if (!empty($canExport)): ?>
             <button class="btn btn-outline-dark btn-sm" onclick="openExportModal()"><i class="bi bi-file-earmark-pdf"></i> Exportar relatório</button>
             <?php endif; ?>
@@ -133,47 +136,9 @@
             </div>
         </div></div>
 
-        <!-- Listagem -->
-        <div class="card border-0 shadow-sm"><div class="card-body p-0">
-            <div class="table-responsive">
-                <table class="table table-hover align-middle mb-0">
-                    <thead class="table-light">
-                        <tr>
-                            <th>Data</th>
-                            <?php if ($isGlobal): ?><th>Quem</th><?php endif; ?>
-                            <th>Resumo / Atividades</th>
-                            <th>Status</th>
-                            <th class="text-center">Ocor.</th>
-                            <th class="text-center">Anexos</th>
-                            <th>Criado em</th>
-                            <th class="text-end">Ações</th>
-                        </tr>
-                    </thead>
-                    <tbody id="rdo-tbody">
-                        <tr><td colspan="8" class="text-center text-muted py-4">Carregando...</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </div></div>
-    </div><!-- /#tab-relatorios -->
-
-    <!-- ===== ABA: Pendências de Revisão (equipe com visão global vê; só o revisor designado age) ===== -->
-    <?php if ($canViewPendencias): ?>
-    <div id="tab-pendencias" style="display:none">
-        <div class="card border-0 shadow-sm">
-            <div class="card-body p-0">
-                <div id="pendencias-loading" class="text-center text-muted py-5">
-                    <div class="spinner-border spinner-border-sm me-2"></div> Carregando pendências...
-                </div>
-                <div id="pendencias-list" style="display:none"></div>
-                <div id="pendencias-empty" class="text-center text-muted py-5" style="display:none">
-                    <i class="bi bi-check2-circle fs-2 text-success"></i>
-                    <p class="mt-2 mb-0">Nenhuma pendência de revisão.</p>
-                </div>
-            </div>
-        </div>
-    </div>
-    <?php endif; ?>
+        <!-- As três visões ficam DENTRO da aba Relatórios. Antes havia aqui uma
+             segunda tabela com o mesmo id "rdo-tbody", sempre visível: a lista
+             aparecia em qualquer visão e a visão Lista ficava vazia. -->
 
     <!-- ===== VISÃO: CALENDÁRIO (padrão) ===== -->
     <div id="rdo-calendar-view">
@@ -227,6 +192,25 @@
             </div>
         </div></div>
     </div>
+    </div><!-- /#tab-relatorios -->
+
+    <!-- ===== ABA: Pendências de Revisão (equipe com visão global vê; só o revisor designado age) ===== -->
+    <?php if ($canViewPendencias): ?>
+    <div id="tab-pendencias" style="display:none">
+        <div class="card border-0 shadow-sm">
+            <div class="card-body p-0">
+                <div id="pendencias-loading" class="text-center text-muted py-5">
+                    <div class="spinner-border spinner-border-sm me-2"></div> Carregando pendências...
+                </div>
+                <div id="pendencias-list" style="display:none"></div>
+                <div id="pendencias-empty" class="text-center text-muted py-5" style="display:none">
+                    <i class="bi bi-check2-circle fs-2 text-success"></i>
+                    <p class="mt-2 mb-0">Nenhuma pendência de revisão.</p>
+                </div>
+            </div>
+        </div>
+    </div>
+    <?php endif; ?>
 </div>
 
 <style>
@@ -884,6 +868,33 @@ document.querySelectorAll('#rdo-cal-mode-toggle button').forEach(btn => {
         renderCalendar();
     });
 });
+
+// "Finalizar todos": finaliza TODOS os RDOs em andamento de todas as pessoas,
+// ignorando os filtros da tela. Só aparece para super_admin.
+async function finalizeAllRdos(btn) {
+    if (!confirm('Finalizar TODOS os relatórios em andamento (de todas as pessoas, ignorando os filtros)?\n\n'
+               + 'Bloqueios e pendências de revisão não são alterados.')) {
+        return;
+    }
+    const original = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Finalizando...'; }
+    try {
+        const res  = await fetch(RDO.base + '/finalizeAll', {
+            method: 'POST',
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        });
+        const data = await res.json();
+        if (data.error) { alert(data.error); return; }
+        alert(data.finalized > 0
+            ? `${data.finalized} relatório(s) finalizado(s).`
+            : 'Nenhum relatório em andamento para finalizar.');
+        loadRdos();
+    } catch (e) {
+        alert('Não foi possível finalizar os relatórios.');
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = original; }
+    }
+}
 
 function clearFilters() {
     ['f-search','f-date-from','f-date-to','f-status','f-occ','f-company'].forEach(id => {

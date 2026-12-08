@@ -316,4 +316,36 @@ final class DailyReportTest extends TestCase
         $this->assertSame(1, $statsX['finalizado']);
         $this->assertSame(1, $statsX['em_andamento']);
     }
+
+    // ================= Finalizar todos =================
+
+    public function testFinalizarTodosFinalizaOsEmAndamentoDeTodasAsPessoas(): void
+    {
+        $abertoA   = $this->novoRdo($this->userA, ['company_id' => $this->companyX]);
+        $abertoDev = $this->novoRdo($this->userDev, ['report_date' => date('Y-m-d', strtotime('-3 days'))]);
+        $bloqueado = $this->novoRdo($this->userA, [
+            'is_locked' => 1, 'lock_reason' => 'deadline', 'review_status' => 'pending_review',
+        ]);
+        $jaFinal   = $this->novoRdo($this->admin, ['status' => 'finalizado']);
+
+        $ids = $this->model->finalizeAllOpen();
+
+        // Pega todos os abertos, de pessoas diferentes, com ou sem empresa.
+        $this->assertContains($abertoA, $ids);
+        $this->assertContains($abertoDev, $ids);
+        $this->assertContains($bloqueado, $ids);
+        // O que já estava finalizado não entra na contagem.
+        $this->assertNotContains($jaFinal, $ids);
+
+        foreach ([$abertoA, $abertoDev, $bloqueado, $jaFinal] as $id) {
+            $this->assertSame('finalizado', $this->model->findById($id)['status']);
+        }
+        // Bloqueio e pendência de revisão ficam como estavam.
+        $b = $this->model->findById($bloqueado);
+        $this->assertSame(1, (int) $b['is_locked']);
+        $this->assertSame('pending_review', $b['review_status']);
+
+        // Sem nada em andamento, uma segunda chamada não altera nada.
+        $this->assertSame([], $this->model->finalizeAllOpen());
+    }
 }
