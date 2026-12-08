@@ -98,6 +98,16 @@ class RdoRules
         return self::STATUS_LABELS[$status] ?? (string) $status;
     }
 
+    /**
+     * Quem pode usar "Finalizar todos" (marca como finalizado TODOS os RDOs
+     * em andamento de todas as pessoas, ignorando filtros). Só quem tem visão
+     * global (super_admin); cliente e demais papéis nunca.
+     */
+    public static function canFinalizeAll(?string $role): bool
+    {
+        return self::hasGlobalView($role) && !self::isClient($role);
+    }
+
     // =========================================================================
     // Colaboradores
     // =========================================================================

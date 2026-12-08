@@ -1,86 +1,77 @@
 ﻿<?php $pageTitle = 'Dashboard - ON Solutions Helpdesk'; $currentPage = 'dashboard'; ?>
 <?php require APP_PATH . '/views/layouts/header.php'; ?>
 <?php require APP_PATH . '/views/layouts/sidebar.php'; ?>
+<?php
+// Layout em painéis, igual ao Dashboard Comercial (Performance > Comercial).
+require_once APP_PATH . '/views/layouts/_dashboard_panels.php';
+$bar = fn($v, $base) => CommercialDashboardRules::barPercent($v, $base);
+$active = [
+    'open' => ['Abertas', $counts['open'] ?? 0],
+    'in_progress' => ['Em andamento', $counts['in_progress'] ?? 0],
+    'em_revisao_interna' => ['Em revisão', $counts['em_revisao_interna'] ?? 0],
+    'waiting_client' => ['Aguardando cliente', $counts['waiting_client'] ?? 0],
+    'em_homologacao' => ['Em homologação', $counts['em_homologacao'] ?? 0],
+    'aprovado_producao' => ['Aprovadas para produção', $counts['aprovado_producao'] ?? 0],
+];
+$activeTotal = array_sum(array_map(fn($a) => (int) $a[1], $active));
+$closedTotal = (int) ($counts['completed'] ?? 0) + (int) ($counts['denied'] ?? 0);
+?>
 
 <div class="main-content">
-    <div class="top-bar">
+    <!-- Cabeçalho -->
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
         <div>
-            <h5 class="mb-0">Olá, <?= escape($user['name']) ?>!</h5>
-            <small class="text-muted">Painel do Atendente</small>
+            <h4 class="cd-title mb-0">Olá, <?= escape($user['name']) ?>!</h4>
+            <div class="cd-subtitle" id="cd-subtitle">Painel do Atendente · <?= escape(date('d/m/Y')) ?></div>
         </div>
         <div class="d-flex gap-2">
-            <a href="<?= baseUrl('tickets/kanban') ?>" class="btn btn-outline-primary btn-sm"><i class="bi bi-kanban"></i> <span class="d-none d-sm-inline">Kanban</span></a>
-            <a href="<?= baseUrl('tickets') ?>" class="btn btn-outline-primary btn-sm"><i class="bi bi-list"></i> <span class="d-none d-sm-inline">Lista</span></a>
+            <a href="<?= baseUrl('tickets/kanban') ?>" class="btn btn-sm btn-outline-secondary bg-white"><i class="bi bi-kanban"></i> <span class="d-none d-sm-inline">Kanban</span></a>
+            <a href="<?= baseUrl('tickets') ?>" class="btn btn-sm btn-outline-secondary bg-white"><i class="bi bi-list"></i> <span class="d-none d-sm-inline">Lista</span></a>
         </div>
     </div>
 
     <?php require APP_PATH . '/views/planning/_pending_client_banner.php'; ?>
 
-    <div class="row g-3 mb-4">
-        <div class="col-4 col-md-2">
-            <div class="card stat-card">
-                <div class="stat-label">Abertas</div>
-                <div class="stat-value text-primary"><?= $counts['open'] ?? 0 ?></div>
-            </div>
+    <!-- Painéis -->
+    <div class="row g-3 mb-3">
+        <div class="col-lg-6">
+            <section class="cd-panel" id="panel-active">
+                <header class="cd-head">
+                    <div><h6 class="cd-h">Minhas demandas em aberto</h6><div class="cd-src">Fonte: Demandas atribuídas a você</div></div>
+                    <button type="button" class="cd-toggle" data-bs-toggle="collapse" data-bs-target="#panel-active-body" aria-expanded="true" aria-label="Recolher"><i class="bi bi-chevron-down"></i></button>
+                </header>
+                <div class="collapse show" id="panel-active-body">
+                    <div class="cd-hero"><span class="cd-hero-v<?= $activeTotal === 0 ? ' is-zero' : '' ?>" data-metric="active_total"><?= $activeTotal ?></span><span class="cd-hero-u">demandas em aberto</span></div>
+                    <?php foreach ($active as $key => [$label, $n]) cdRow($label, (string) (int) $n, $bar($n, $activeTotal), null, $key); ?>
+                </div>
+            </section>
         </div>
-        <div class="col-4 col-md-2">
-            <div class="card stat-card" style="border-left-color:#ff9800">
-                <div class="stat-label">Andamento</div>
-                <div class="stat-value" style="color:#ff9800"><?= $counts['in_progress'] ?? 0 ?></div>
-            </div>
-        </div>
-        <div class="col-4 col-md-2">
-            <div class="card stat-card" style="border-left-color:#5c6bc0">
-                <div class="stat-label">Revisão</div>
-                <div class="stat-value" style="color:#5c6bc0"><?= $counts['em_revisao_interna'] ?? 0 ?></div>
-            </div>
-        </div>
-        <div class="col-4 col-md-2">
-            <div class="card stat-card" style="border-left-color:#e91e63">
-                <div class="stat-label">Aguardando</div>
-                <div class="stat-value" style="color:#e91e63"><?= $counts['waiting_client'] ?? 0 ?></div>
-            </div>
-        </div>
-        <div class="col-4 col-md-2">
-            <div class="card stat-card" style="border-left-color:#0097a7">
-                <div class="stat-label">Homologação</div>
-                <div class="stat-value" style="color:#0097a7"><?= $counts['em_homologacao'] ?? 0 ?></div>
-            </div>
-        </div>
-        <div class="col-4 col-md-2">
-            <div class="card stat-card" style="border-left-color:#8bc34a">
-                <div class="stat-label">Aprov. Prod.</div>
-                <div class="stat-value" style="color:#8bc34a"><?= $counts['aprovado_producao'] ?? 0 ?></div>
-            </div>
-        </div>
-        <div class="col-4 col-md-2">
-            <div class="card stat-card" style="border-left-color:#4caf50">
-                <div class="stat-label">Concluídas</div>
-                <div class="stat-value" style="color:#4caf50"><?= $counts['completed'] ?? 0 ?></div>
-            </div>
-        </div>
-        <div class="col-4 col-md-2">
-            <div class="card stat-card" style="border-left-color:#f44336">
-                <div class="stat-label">Negadas</div>
-                <div class="stat-value" style="color:#f44336"><?= $counts['denied'] ?? 0 ?></div>
-            </div>
-        </div>
-        <div class="col-4 col-md-2">
-            <div class="card stat-card" style="border-left-color:#607d8b">
-                <div class="stat-label">Não lidas</div>
-                <div class="stat-value" style="color:#607d8b"><?= $unreadMessages ?></div>
-            </div>
+        <div class="col-lg-6">
+            <section class="cd-panel" id="panel-closed">
+                <header class="cd-head">
+                    <div><h6 class="cd-h">Encerradas e mensagens</h6><div class="cd-src">Fonte: Demandas e conversas das demandas</div></div>
+                    <button type="button" class="cd-toggle" data-bs-toggle="collapse" data-bs-target="#panel-closed-body" aria-expanded="true" aria-label="Recolher"><i class="bi bi-chevron-down"></i></button>
+                </header>
+                <div class="collapse show" id="panel-closed-body">
+                    <div class="cd-hero"><span class="cd-hero-v<?= (int) ($counts['completed'] ?? 0) === 0 ? ' is-zero' : '' ?>" data-metric="completed"><?= (int) ($counts['completed'] ?? 0) ?></span><span class="cd-hero-u">concluídas</span></div>
+                    <?php
+                    cdRow('Negadas', (string) (int) ($counts['denied'] ?? 0), $bar($counts['denied'] ?? 0, $closedTotal), null, 'denied');
+                    cdRow('Mensagens não lidas', (string) (int) $unreadMessages, null, null, 'unread', '', (int) $unreadMessages > 0 ? 'text-danger' : '');
+                    ?>
+                </div>
+            </section>
         </div>
     </div>
 
-    <div class="card">
-        <div class="card-header bg-white">
-            <h6 class="mb-0">Últimas Demandas</h6>
+    <div class="card cd-card">
+        <div class="card-header bg-white d-flex justify-content-between align-items-center py-3">
+            <h6 class="cd-h">Últimas demandas</h6>
+            <a href="<?= baseUrl('tickets') ?>" class="cd-link mt-0">Ver todas</a>
         </div>
         <div class="card-body p-0">
             <!-- Desktop -->
             <div class="table-responsive d-none d-md-block">
-                <table class="table table-hover mb-0">
+                <table class="table table-hover mb-0" style="font-size:0.85rem;">
                     <thead class="table-light">
                         <tr>
                             <th>#</th>

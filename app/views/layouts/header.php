@@ -52,6 +52,24 @@
         .bg-primary { background-color: var(--primary) !important; }
         .text-primary { color: var(--primary) !important; }
 
+        /* ===== SUBABAS E SELEÇÃO ATIVA: verde da marca em todo o sistema =====
+           (antes ficavam no azul padrão do Bootstrap; mesmo verde do Dashboard Comercial) */
+        .main-content .nav-pills .nav-link, .nav-tabs .nav-link { color: #4b5563; }
+        .main-content .nav-pills .nav-link:hover, .nav-tabs .nav-link:hover { color: var(--primary-dark); }
+        .nav-pills .nav-link.active, .nav-pills .show > .nav-link {
+            background-color: var(--primary) !important; color: #fff !important;
+        }
+        .nav-tabs .nav-link.active, .nav-tabs .nav-item.show .nav-link {
+            color: var(--primary-dark) !important; font-weight: 600;
+            border-color: #e5e8ec #e5e8ec #fff; box-shadow: inset 0 -2px 0 var(--primary);
+        }
+        .btn-outline-primary.active, .btn-check:checked + .btn-outline-primary, .btn-outline-primary:active {
+            background-color: var(--primary) !important; border-color: var(--primary) !important; color: #fff !important;
+        }
+        .page-item.active .page-link { background-color: var(--primary); border-color: var(--primary); color: #fff; }
+        .page-link { color: var(--primary-dark); }
+        .list-group-item.active { background-color: var(--primary); border-color: var(--primary); }
+
         /* ===== SIDEBAR ===== */
         .sidebar {
             width: var(--sidebar-width);

@@ -25,55 +25,79 @@ $statusColors = [
     'denied' => '#d84315',
     'archived' => '#546e7a',
 ];
+
+// Formata uma quantidade de horas como "Xh" ou "Yd" (dias) quando >= 24h.
+// null = sem tickets elegíveis para o cálculo -> exibe "—" (não "0h").
+$fmtDuration = function ($hours) {
+    if ($hours === null) {
+        return '—';
+    }
+    $hours = (float)$hours;
+    if ($hours >= 24) {
+        return rtrim(rtrim(number_format(round($hours / 24, 1), 1, '.', ''), '0'), '.') . 'd';
+    }
+    return rtrim(rtrim(number_format($hours, 1, '.', ''), '0'), '.') . 'h';
+};
+// Taxa de conclusão: null = sem base de cálculo (sem admitidos) -> "—".
+$fmtRate = function ($rate) {
+    return $rate === null ? '—' : ($rate . '%');
+};
+
+// Cabeçalho e filtros no mesmo formato do Dashboard Comercial (Performance > Comercial).
+$fmtDate = fn($d) => $d ? date('d/m/Y', strtotime($d)) : '';
+$who = 'Toda a equipe';
+foreach (($attendants ?? []) as $att) if ((string) ($filterUserId ?? '') !== '' && (int) $filterUserId === (int) $att['id']) $who = $att['name'];
+if (empty($isAdmin) && !empty($user['name'])) $who = $user['name'];
+$presets = CommercialDashboardRules::periodPresets();
+$activePreset = CommercialDashboardRules::activePreset($presets, (string) $startDate, (string) $endDate);
+$bar = fn($v, $base) => CommercialDashboardRules::barPercent($v, $base);
+$admitted = (int) $metrics['admitted'];
+require_once APP_PATH . '/views/layouts/_dashboard_panels.php';
 ?>
 
 <div class="main-content">
-    <div class="top-bar d-flex justify-content-between align-items-center flex-wrap gap-2">
+    <!-- Cabeçalho -->
+    <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
         <div>
-            <h5 class="mb-0">
+            <h4 class="cd-title mb-0">
                 Performance Operacional
                 <i class="bi bi-info-circle text-muted" style="font-size:0.8rem; cursor:help;"
                    title="Os indicadores de admissão, tratamento e taxa de conclusão consideram o momento em que cada demanda entra em trabalho (admissão). Demandas anteriores ao início da medição não têm esse marco e entram apenas onde há data registrada (ex.: Tempo Médio Total)."></i>
-            </h5>
-            <small class="text-muted">Fluxo real: criação &rarr; admissão &rarr; tratamento &rarr; conclusão.</small>
+            </h4>
+            <div class="cd-subtitle" id="cd-subtitle"><?= escape($fmtDate($startDate) . ' a ' . $fmtDate($endDate)) ?> · <?= escape($who) ?></div>
+            <div class="cd-subtitle">Fluxo real: criação &rarr; admissão &rarr; tratamento &rarr; conclusão.</div>
         </div>
+        <a href="<?= baseUrl('tickets') ?>" class="btn btn-sm btn-outline-secondary bg-white"><i class="bi bi-arrow-left"></i> Demandas</a>
     </div>
 
     <!-- Filtros -->
-    <div class="card mb-3">
-        <div class="card-body py-2 px-3">
-            <form method="GET" class="row g-2 align-items-center">
-                <div class="col-6 col-md-auto">
-                    <label class="form-label small mb-0">Início</label>
-                    <input type="date" name="start" class="form-control form-control-sm" value="<?= escape($startDate) ?>">
-                </div>
-                <div class="col-6 col-md-auto">
-                    <label class="form-label small mb-0">Fim</label>
-                    <input type="date" name="end" class="form-control form-control-sm" value="<?= escape($endDate) ?>">
-                </div>
-                <?php if (!empty($isAdmin)): ?>
-                <div class="col-6 col-md-auto">
-                    <label class="form-label small mb-0">Atendente</label>
-                    <select name="user_id" class="form-select form-select-sm">
-                        <option value="">Todos</option>
-                        <?php foreach ($attendants as $att): ?>
-                        <option value="<?= $att['id'] ?>" <?= ($filterUserId ?? '') == $att['id'] ? 'selected' : '' ?>><?= escape($att['name']) ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                </div>
-                <?php endif; ?>
-                <div class="col-12 col-md-auto d-flex align-items-end">
-                    <button type="submit" class="btn btn-sm btn-primary">Filtrar</button>
-                    <a href="<?= baseUrl('tickets/performance') ?>" class="btn btn-sm btn-outline-secondary ms-1">Limpar</a>
-                </div>
-            </form>
+    <form method="GET" class="cd-filters mb-3" id="cd-filters">
+        <div class="d-flex flex-wrap align-items-center gap-2">
+            <div class="cd-seg" role="group" aria-label="Período">
+                <?php foreach ($presets as $label => $range): ?>
+                <a class="<?= $activePreset === $label ? 'active' : '' ?>" data-preset="<?= escape($label) ?>"
+                   href="?<?= escape(http_build_query(array_filter(['start' => $range[0], 'end' => $range[1], 'user_id' => !empty($isAdmin) && $filterUserId ? $filterUserId : null]))) ?>"><?= escape($label) ?></a>
+                <?php endforeach; ?>
+            </div>
+            <input type="date" name="start" class="form-control form-control-sm cd-input" value="<?= escape($startDate) ?>" aria-label="Início">
+            <input type="date" name="end" class="form-control form-control-sm cd-input" value="<?= escape($endDate) ?>" aria-label="Fim">
+            <?php if (!empty($isAdmin)): ?>
+            <select name="user_id" class="form-select form-select-sm cd-input" aria-label="Atendente" id="cd-user">
+                <option value="">Toda a equipe</option>
+                <?php foreach ($attendants as $att): ?>
+                <option value="<?= $att['id'] ?>" <?= ($filterUserId ?? '') == $att['id'] ? 'selected' : '' ?>><?= escape($att['name']) ?></option>
+                <?php endforeach; ?>
+            </select>
+            <?php endif; ?>
+            <button type="submit" class="btn btn-sm btn-primary px-3 fw-semibold">Filtrar</button>
+            <a href="<?= baseUrl('tickets/performance') ?>" class="btn btn-sm btn-outline-secondary bg-white">Limpar</a>
         </div>
-    </div>
+    </form>
 
     <?php $legacyTotal = (int)($metrics['completed_legacy'] ?? 0); ?>
     <?php if ($legacyTotal > 0): ?>
     <!-- Aviso: concluídos sem data de admissão (legados/saltos) -->
-    <div class="alert alert-warning d-flex align-items-start gap-2 py-2 px-3 mb-3" role="alert" style="font-size:0.85rem;">
+    <div class="alert alert-warning d-flex align-items-start gap-2 py-2 px-3 mb-3" role="alert" style="font-size:0.85rem;border-radius:14px;">
         <i class="bi bi-info-circle-fill mt-1"></i>
         <div>
             <strong><?= $legacyTotal ?></strong> ticket<?= $legacyTotal > 1 ? 's' : '' ?> concluído<?= $legacyTotal > 1 ? 's' : '' ?> no período <strong>sem data de admissão registrada</strong>
@@ -86,141 +110,93 @@ $statusColors = [
     </div>
     <?php endif; ?>
 
-    <?php
-    // Formata uma quantidade de horas como "Xh" ou "Yd" (dias) quando >= 24h.
-    // null = sem tickets elegíveis para o cálculo -> exibe "—" (não "0h").
-    $fmtDuration = function ($hours) {
-        if ($hours === null) {
-            return '—';
-        }
-        $hours = (float)$hours;
-        if ($hours >= 24) {
-            return rtrim(rtrim(number_format(round($hours / 24, 1), 1, '.', ''), '0'), '.') . 'd';
-        }
-        return rtrim(rtrim(number_format($hours, 1, '.', ''), '0'), '.') . 'h';
-    };
-    // Taxa de conclusão: null = sem base de cálculo (sem admitidos) -> "—".
-    $fmtRate = function ($rate) {
-        return $rate === null ? '—' : ($rate . '%');
-    };
-    ?>
+    <!-- Painéis -->
+    <div class="row g-3 mb-3">
+        <!-- Demandas -->
+        <div class="col-lg-6">
+            <section class="cd-panel" id="panel-tickets">
+                <header class="cd-head">
+                    <div><h6 class="cd-h">Demandas</h6><div class="cd-src">Fonte: Demandas (tickets) do período</div></div>
+                    <button type="button" class="cd-toggle" data-bs-toggle="collapse" data-bs-target="#panel-tickets-body" aria-expanded="true" aria-label="Recolher"><i class="bi bi-chevron-down"></i></button>
+                </header>
+                <div class="collapse show" id="panel-tickets-body">
+                    <div class="cd-hero"><span class="cd-hero-v<?= $admitted === 0 ? ' is-zero' : '' ?>" data-metric="admitted"><?= $admitted ?></span><span class="cd-hero-u">recebidos / admitidos</span></div>
+                    <?php
+                    cdRow('Concluídos', (string) (int) $metrics['completed'], $bar($metrics['completed'], $admitted), null, 'completed');
+                    cdRow('Pendentes (acumulado)', (string) (int) $metrics['pending'], null, 'Em aberto, criados até o fim do período', 'pending');
+                    cdRow('Taxa de conclusão', $fmtRate($metrics['completion_rate']), null, 'Concluídos (admitidos) ÷ recebidos/admitidos', 'completion_rate');
+                    ?>
+                </div>
+            </section>
+        </div>
 
-    <!-- Cards de Metricas -->
-    <div class="row g-3 mb-4">
-        <div class="col-6 col-md-4 col-lg">
-            <div class="card h-100 border-0 shadow-sm">
-                <div class="card-body text-center py-3">
-                    <div class="text-muted small">Recebidos / Admitidos</div>
-                    <div class="fs-3 fw-bold text-primary"><?= $metrics['admitted'] ?></div>
+        <!-- Tempos médios -->
+        <div class="col-lg-6">
+            <section class="cd-panel" id="panel-times">
+                <header class="cd-head">
+                    <div><h6 class="cd-h">Tempos médios</h6><div class="cd-src">Fonte: datas de criação, admissão e conclusão</div></div>
+                    <button type="button" class="cd-toggle" data-bs-toggle="collapse" data-bs-target="#panel-times-body" aria-expanded="true" aria-label="Recolher"><i class="bi bi-chevron-down"></i></button>
+                </header>
+                <div class="collapse show" id="panel-times-body">
+                    <?php $totalTime = $fmtDuration($metrics['avg_total_hours']); ?>
+                    <div class="cd-hero"><span class="cd-hero-v<?= $totalTime === '—' ? ' is-zero' : '' ?>" data-metric="avg_total"><?= escape($totalTime) ?></span><span class="cd-hero-u">tempo médio total</span><span class="cd-hero-n">· Criação → conclusão</span></div>
+                    <?php
+                    cdRow('Tempo médio de admissão', $fmtDuration($metrics['avg_admission_hours']), null, 'Criação → admissão', 'avg_admission');
+                    cdRow('Tempo médio de tratamento', $fmtDuration($metrics['avg_treatment_hours']), null, 'Admissão → conclusão', 'avg_treatment');
+                    ?>
                 </div>
-            </div>
-        </div>
-        <div class="col-6 col-md-4 col-lg">
-            <div class="card h-100 border-0 shadow-sm">
-                <div class="card-body text-center py-3">
-                    <div class="text-muted small">Concluídos</div>
-                    <div class="fs-3 fw-bold text-success"><?= $metrics['completed'] ?></div>
-                </div>
-            </div>
-        </div>
-        <div class="col-6 col-md-4 col-lg">
-            <div class="card h-100 border-0 shadow-sm">
-                <div class="card-body text-center py-3">
-                    <div class="text-muted small" title="Todos os tickets em aberto acumulados (não concluídos/negados/arquivados) criados até o fim do período">Pendentes (acumulado)</div>
-                    <div class="fs-3 fw-bold text-warning"><?= $metrics['pending'] ?></div>
-                </div>
-            </div>
-        </div>
-        <div class="col-6 col-md-4 col-lg">
-            <div class="card h-100 border-0 shadow-sm">
-                <div class="card-body text-center py-3">
-                    <div class="text-muted small" title="Concluídos (admitidos) ÷ Recebidos/Admitidos × 100. Exibe — quando não há admitidos no período.">Taxa de Conclusão</div>
-                    <div class="fs-3 fw-bold" style="color:#2e7d32"><?= $fmtRate($metrics['completion_rate']) ?></div>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Cards de Tempos Médios (fluxo real da demanda) -->
-    <div class="row g-3 mb-4">
-        <div class="col-12 col-md-4">
-            <div class="card h-100 border-0 shadow-sm">
-                <div class="card-body text-center py-3">
-                    <div class="text-muted small">Tempo Médio de Admissão</div>
-                    <div class="fs-3 fw-bold" style="color:#7b1fa2"><?= $fmtDuration($metrics['avg_admission_hours']) ?></div>
-                    <div class="text-muted" style="font-size:0.72rem;">criação &rarr; admissão</div>
-                </div>
-            </div>
-        </div>
-        <div class="col-12 col-md-4">
-            <div class="card h-100 border-0 shadow-sm">
-                <div class="card-body text-center py-3">
-                    <div class="text-muted small">Tempo Médio de Tratamento</div>
-                    <div class="fs-3 fw-bold text-info"><?= $fmtDuration($metrics['avg_treatment_hours']) ?></div>
-                    <div class="text-muted" style="font-size:0.72rem;">admissão &rarr; conclusão</div>
-                </div>
-            </div>
-        </div>
-        <div class="col-12 col-md-4">
-            <div class="card h-100 border-0 shadow-sm">
-                <div class="card-body text-center py-3">
-                    <div class="text-muted small">Tempo Médio Total</div>
-                    <div class="fs-3 fw-bold" style="color:#e65100"><?= $fmtDuration($metrics['avg_total_hours']) ?></div>
-                    <div class="text-muted" style="font-size:0.72rem;">criação &rarr; conclusão</div>
-                </div>
-            </div>
+            </section>
         </div>
     </div>
 
     <div class="row g-3">
         <!-- Distribuição por Status -->
-        <div class="col-lg-5">
-            <div class="card h-100">
-                <div class="card-header bg-white py-2">
-                    <h6 class="mb-0" style="font-size:0.9rem;" title="Tickets criados dentro do período selecionado, agrupados por status">Distribuição por Status (no período)</h6>
-                </div>
-                <div class="card-body p-3">
+        <div class="col-lg-4">
+            <section class="cd-panel" id="panel-status">
+                <header class="cd-head">
+                    <div><h6 class="cd-h" title="Tickets criados dentro do período selecionado, agrupados por status">Distribuição por status</h6><div class="cd-src">Fonte: tickets criados no período</div></div>
+                    <button type="button" class="cd-toggle" data-bs-toggle="collapse" data-bs-target="#panel-status-body" aria-expanded="true" aria-label="Recolher"><i class="bi bi-chevron-down"></i></button>
+                </header>
+                <div class="collapse show" id="panel-status-body">
                     <?php if (empty($statusDist)): ?>
-                    <p class="text-muted text-center small py-3">Nenhum ticket no período.</p>
-                    <?php else: ?>
-                    <?php
-                    $totalDist = array_sum(array_column($statusDist, 'total'));
-                    foreach ($statusDist as $sd):
+                    <p class="text-muted text-center small py-3 mb-0">Nenhum ticket no período.</p>
+                    <?php else: $totalDist = array_sum(array_column($statusDist, 'total')); ?>
+                    <div class="cd-hero"><span class="cd-hero-v" data-metric="status_total"><?= (int) $totalDist ?></span><span class="cd-hero-u">tickets no período</span></div>
+                    <?php foreach ($statusDist as $sd):
                         $pct = $totalDist > 0 ? round($sd['total'] / $totalDist * 100, 1) : 0;
                         $color = $statusColors[$sd['status']] ?? '#666';
                         $label = $statusLabels[$sd['status']] ?? $sd['status'];
                     ?>
-                    <div class="d-flex align-items-center mb-2">
-                        <span class="me-2" style="width:10px;height:10px;border-radius:50%;background:<?= $color ?>;flex-shrink:0;"></span>
-                        <span class="small flex-grow-1"><?= $label ?></span>
-                        <span class="small fw-medium"><?= $sd['total'] ?></span>
-                        <span class="small text-muted ms-1" style="min-width:40px;text-align:right;">(<?= $pct ?>%)</span>
-                    </div>
-                    <div class="progress mb-2" style="height:4px;">
-                        <div class="progress-bar" style="width:<?= $pct ?>%;background:<?= $color ?>"></div>
+                    <div class="cd-row" data-status="<?= escape($sd['status']) ?>">
+                        <div class="cd-row-l">
+                            <div class="cd-row-t"><span class="d-inline-block rounded-circle me-1" style="width:8px;height:8px;background:<?= $color ?>;"></span><?= escape($label) ?></div>
+                            <div class="cd-row-s"><?= str_replace('.', ',', (string) $pct) ?>% do período</div>
+                        </div>
+                        <div class="cd-bar" aria-hidden="true"><span style="width:<?= max(0, min(100, $pct)) ?>%;background:<?= $color ?>"></span></div>
+                        <div class="cd-row-v"><?= (int) $sd['total'] ?></div>
                     </div>
                     <?php endforeach; ?>
                     <?php endif; ?>
                 </div>
-            </div>
+            </section>
         </div>
 
         <!-- Tabela por Profissional -->
-        <div class="col-lg-7">
-            <div class="card h-100">
-                <div class="card-header bg-white py-2">
-                    <h6 class="mb-0" style="font-size:0.9rem;">Performance por Profissional</h6>
+        <div class="col-lg-8">
+            <div class="card cd-card h-100">
+                <div class="card-header bg-white d-flex justify-content-between align-items-center py-3">
+                    <h6 class="cd-h"><i class="bi bi-people"></i> Comparativo por profissional</h6>
                 </div>
                 <div class="card-body p-0">
                     <div class="table-responsive">
-                        <table class="table table-hover table-sm mb-0 align-middle">
+                        <table class="table table-hover table-sm mb-0 align-middle" style="font-size:0.8rem;" id="perf-op-table">
                             <thead class="table-light">
                                 <tr>
                                     <th>Profissional</th>
                                     <th class="text-center" title="Recebidos / Admitidos">Admitidos</th>
-                                    <th class="text-center">Concluídos</th>
-                                    <th class="text-center">Pendentes</th>
-                                    <th class="text-center">Atrasados</th>
+                                    <th class="text-center" style="color:#2e7d32">Concluídos</th>
+                                    <th class="text-center" style="color:#b7791f">Pendentes</th>
+                                    <th class="text-center" style="color:#c62828">Atrasados</th>
                                     <th class="text-center" title="Taxa de conclusão">Conclusão</th>
                                     <th class="text-center" title="Criação &rarr; Admissão">T. Admissão</th>
                                     <th class="text-center" title="Admissão &rarr; Conclusão">T. Tratamento</th>
@@ -231,23 +207,26 @@ $statusColors = [
                                 <?php if (empty($byAttendant)): ?>
                                 <tr><td colspan="9" class="text-center text-muted py-3">Nenhum dado no período.</td></tr>
                                 <?php else: ?>
-                                <?php foreach ($byAttendant as $att): ?>
+                                <?php foreach ($byAttendant as $att): $rate = $att['completion_rate']; ?>
                                 <tr>
                                     <td class="fw-medium"><?= escape($att['user_name']) ?></td>
-                                    <td class="text-center"><span class="badge bg-primary"><?= (int)$att['admitted'] ?></span></td>
-                                    <td class="text-center"><span class="badge bg-success"><?= (int)$att['completed'] ?></span></td>
-                                    <td class="text-center"><span class="badge bg-warning text-dark"><?= (int)$att['pending'] ?></span></td>
+                                    <td class="text-center"><?= (int)$att['admitted'] ?></td>
+                                    <td class="text-center fw-medium" style="color:#2e7d32"><?= (int)$att['completed'] ?></td>
+                                    <td class="text-center" style="color:#b7791f"><?= (int)$att['pending'] ?></td>
                                     <td class="text-center">
                                         <?php if ((int)$att['overdue'] > 0): ?>
-                                        <span class="badge bg-danger"><?= (int)$att['overdue'] ?></span>
+                                        <span class="fw-bold" style="color:#c62828"><?= (int)$att['overdue'] ?></span>
                                         <?php else: ?>
-                                        <span class="text-muted small">0</span>
+                                        <span class="text-muted">0</span>
                                         <?php endif; ?>
                                     </td>
-                                    <td class="text-center small"><?= $fmtRate($att['completion_rate']) ?></td>
-                                    <td class="text-center small"><?= $fmtDuration($att['avg_admission_hours']) ?></td>
-                                    <td class="text-center small"><?= $fmtDuration($att['avg_treatment_hours']) ?></td>
-                                    <td class="text-center small"><?= $fmtDuration($att['avg_total_hours']) ?></td>
+                                    <td class="text-center">
+                                        <?php if ($rate === null): ?><span class="text-muted">—</span>
+                                        <?php else: ?><span class="badge <?= $rate >= 50 ? 'bg-success' : ($rate >= 25 ? 'bg-warning text-dark' : 'bg-secondary') ?>"><?= $fmtRate($rate) ?></span><?php endif; ?>
+                                    </td>
+                                    <td class="text-center"><?= $fmtDuration($att['avg_admission_hours']) ?></td>
+                                    <td class="text-center"><?= $fmtDuration($att['avg_treatment_hours']) ?></td>
+                                    <td class="text-center"><?= $fmtDuration($att['avg_total_hours']) ?></td>
                                 </tr>
                                 <?php endforeach; ?>
                                 <?php endif; ?>

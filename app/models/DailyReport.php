@@ -173,6 +173,28 @@ class DailyReport
         return $this->db->delete('daily_reports', 'id = ?', [$id]);
     }
 
+    /**
+     * "Finalizar todos": marca como finalizado TODO relatório em andamento,
+     * de todas as pessoas, sem filtro. Não mexe em bloqueio nem em revisões
+     * pendentes. Retorna os IDs alterados (para o histórico).
+     *
+     * @return int[]
+     */
+    public function finalizeAllOpen(): array
+    {
+        $rows = $this->db->fetchAll("SELECT id FROM daily_reports WHERE status = 'em_andamento'");
+        $ids  = array_map(fn($r) => (int) $r['id'], $rows);
+        if (!$ids) {
+            return [];
+        }
+        $in = implode(',', array_fill(0, count($ids), '?'));
+        $this->db->query(
+            "UPDATE daily_reports SET status = 'finalizado' WHERE status = 'em_andamento' AND id IN ({$in})",
+            $ids
+        );
+        return $ids;
+    }
+
     // =========================================================================
     // Anexos
     // =========================================================================

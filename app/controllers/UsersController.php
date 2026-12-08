@@ -92,6 +92,10 @@ class UsersController extends Controller
             'sip_password' => trim($_POST['sip_password'] ?? '') ?: null,
             'is_active' => 1,
         ]);
+        // Permissão "Pode excluir leads e contatos" (migration 183; o administrador já pode).
+        if ($userId && SchemaInfo::hasColumn('users', 'can_delete_leads')) {
+            $db->update('users', ['can_delete_leads' => (ContactDeletionRules::permissionApplies($role) && !empty($_POST['can_delete_leads'])) ? 1 : 0], 'id = ?', [$userId]);
+        }
 
         // PIN de login (por usuário, qualquer papel): o primeiro PIN é gerado
         // pelo sistema. Se o admin digitou um PIN manualmente, respeita-o
@@ -295,6 +299,10 @@ class UsersController extends Controller
             'apollo_daily_credits' => ($role === 'comercial') ? max(0, intval($_POST['apollo_daily_credits'] ?? 0)) : 0,
             'sip_user' => trim($_POST['sip_user'] ?? '') ?: null,
         ];
+        // Permissão "Pode excluir leads e contatos" (migration 183; o administrador já pode).
+        if (SchemaInfo::hasColumn('users', 'can_delete_leads')) {
+            $data['can_delete_leads'] = (ContactDeletionRules::permissionApplies($role) && !empty($_POST['can_delete_leads'])) ? 1 : 0;
+        }
 
         if (!empty($password)) {
             $data['password'] = password_hash($password, PASSWORD_DEFAULT);

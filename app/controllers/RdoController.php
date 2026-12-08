@@ -19,6 +19,7 @@
  *   POST /rdo/approveEdit/{id}     → aprova draft e aplica ao relatório.
  *   POST /rdo/rejectEdit/{id}      → recusa draft (relatório original intacto).
  *   POST /rdo/requestUnlock/{id}   → solicita desbloqueio ao admin.
+ *   POST /rdo/finalizeAll          → finaliza todos os RDOs em andamento (super_admin).
  */
 class RdoController extends Controller
 {
@@ -341,6 +342,7 @@ class RdoController extends Controller
             'canViewPendencias' => $canViewPendencias,
             'canExport'         => RdoReportRules::canExport($user['role']),
             'isReviewer'        => $isReviewer,
+            'canFinalizeAll'    => RdoRules::canFinalizeAll($user['role'] ?? null),
             'team'              => $team,
             'companies'         => $companies,
             'statuses'          => RdoRules::STATUSES,
@@ -1228,5 +1230,35 @@ class RdoController extends Controller
             'message'          => 'Pendências da pessoa recusadas.',
             'rejected_reviews' => $rejectedReviews,
         ]);
+    }
+
+    // =========================================================================
+    // API: finalizar todos (POST /rdo/finalizeAll)
+    // =========================================================================
+
+    /**
+     * Marca como "finalizado" TODOS os relatórios em andamento, de todas as
+     * pessoas, ignorando os filtros da tela. Só super_admin
+     * (RdoRules::canFinalizeAll). Não altera bloqueio nem pendências de
+     * revisão. Cada relatório alterado ganha uma linha no histórico.
+     */
+    public function finalizeAll()
+    {
+        $this->requireModule('rdo');
+        $this->denyClientWrite();
+        $user = $this->currentUser();
+        if (!RdoRules::canFinalizeAll($user['role'] ?? null)) {
+            $this->json(['error' => 'Sem permissão para finalizar todos os relatórios'], 403);
+        }
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+            $this->json(['error' => 'Requisição inválida'], 400);
+        }
+
+        $ids = $this->model->finalizeAllOpen();
+        foreach ($ids as $id) {
+            $this->logHistory($id, (int) $user['id'], 'updated', [], null, 'Finalizado em lote (Finalizar todos)');
+        }
+
+        $this->json(['success' => true, 'finalized' => count($ids)]);
     }
 }

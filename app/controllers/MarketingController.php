@@ -828,18 +828,50 @@ class MarketingController extends Controller
         if (!$item) $this->json(['error' => 'Item não encontrado'], 404);
         if (!$this->canManage($item)) $this->json(['error' => 'Sem permissão'], 403);
 
-        if ($item['status'] === 'agendado') {
-            $cancel = ZernioPublisher::cancel($item);
-            if (!$cancel['ok']) $this->json(['error' => $cancel['error']], 502);
-        }
+        $err = $this->removeItem((int) $id);
+        if ($err) $this->json(['error' => $err], 502);
+        $this->json(['success' => true]);
+    }
 
-        // Remover anexos físicos
+    /**
+     * API: excluir vários itens de uma vez (seleção em massa nas abas de lista).
+     * POST marketing/bulkDelete  ids[]. Mesma regra da exclusão de um item: só o que
+     * o usuário pode gerenciar (admin ou responsável); os outros são contados à parte.
+     */
+    public function bulkDelete()
+    {
+        $this->requireRole($this->accessRoles);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Requisição inválida'], 400);
+        $ids = BulkSelectionRules::ids($_POST['ids'] ?? []);
+        if (!$ids) $this->json(['error' => 'Nenhum item selecionado.'], 422);
+
+        $deleted = 0; $denied = 0; $missing = 0;
+        foreach ($ids as $id) {
+            $item = $this->itemModel->findById($id);
+            if (!$item) { $missing++; continue; }
+            if (!$this->canManage($item)) { $denied++; continue; }
+            if ($this->removeItem($id)) { $denied++; continue; }
+            $deleted++;
+        }
+        $this->json(['success' => true, 'deleted' => $deleted, 'denied' => $denied, 'missing' => $missing,
+            'message' => BulkSelectionRules::summary($deleted, $denied, 'item(ns) excluído(s)')]);
+    }
+
+    /** Exclui o item e os arquivos dos anexos. */
+    private function removeItem(int $id): ?string
+    {
+        // Item agendado na Zernio: cancela o post antes de excluir; se falhar, não exclui.
+        $item = $this->itemModel->findById($id);
+        if ($item && $item['status'] === 'agendado') {
+            $cancel = ZernioPublisher::cancel($item);
+            if (!$cancel['ok']) return $cancel['error'];
+        }
         foreach ($this->itemModel->getAttachments($id) as $att) {
             $full = PUBLIC_PATH . '/' . $att['file_path'];
             if (is_file($full)) @unlink($full);
         }
         $this->itemModel->delete($id);
-        $this->json(['success' => true]);
+        return null;
     }
 
     // API: upload de anexo
