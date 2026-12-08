@@ -67,6 +67,17 @@ $socialNetworks = ['Instagram', 'Facebook', 'LinkedIn', 'TikTok', 'YouTube', 'X 
 
     <!-- ===== LISTA (Pendências / Aprovações / Status específicos) ===== -->
     <div id="tab-lista" class="mkt-tab-panel" style="display:none;">
+        <!-- Seleção em massa: marcar vários (ou todos da aba) e excluir de uma vez -->
+        <div class="d-flex flex-wrap align-items-center gap-2 mb-2" id="mkt-bulk-bar">
+            <div class="form-check mb-0">
+                <input class="form-check-input" type="checkbox" id="mkt-sel-all">
+                <label class="form-check-label small" for="mkt-sel-all">Selecionar todos</label>
+            </div>
+            <span class="small text-muted" id="mkt-sel-count">0 selecionado(s)</span>
+            <button type="button" class="btn btn-sm btn-outline-danger d-none" id="mkt-bulk-delete"><i class="bi bi-trash"></i> Excluir selecionados</button>
+            <button type="button" class="btn btn-sm btn-link p-0 text-muted d-none" id="mkt-sel-clear">Limpar seleção</button>
+            <span class="small ms-2" id="mkt-bulk-msg"></span>
+        </div>
         <div id="lista-list">
             <div class="text-muted small py-4 text-center">Carregando...</div>
         </div>
@@ -265,9 +276,50 @@ function renderDayContent(dayStr) {
 }
 
 // ===== Listas (Pendências / Aprovações / Status específicos) =====
+// ===== Seleção em massa (abas de lista) =====
+let mktSection = null;
+const mktBoxes = () => Array.from(document.querySelectorAll('#lista-list .mkt-sel'));
+function refreshMktBulk() {
+    const boxes = mktBoxes();
+    const n = boxes.filter(b => b.checked).length;
+    const all = document.getElementById('mkt-sel-all');
+    all.checked = boxes.length > 0 && n === boxes.length;
+    all.indeterminate = n > 0 && n < boxes.length;
+    all.disabled = boxes.length === 0;
+    document.getElementById('mkt-sel-count').textContent = n + ' selecionado(s)';
+    document.getElementById('mkt-bulk-delete').classList.toggle('d-none', n === 0);
+    document.getElementById('mkt-sel-clear').classList.toggle('d-none', n === 0);
+}
+document.addEventListener('change', e => { if (e.target.classList && e.target.classList.contains('mkt-sel')) refreshMktBulk(); });
+document.getElementById('mkt-sel-all').addEventListener('change', function () {
+    mktBoxes().forEach(b => { b.checked = this.checked; });
+    refreshMktBulk();
+});
+document.getElementById('mkt-sel-clear').addEventListener('click', () => { mktBoxes().forEach(b => { b.checked = false; }); refreshMktBulk(); });
+document.getElementById('mkt-bulk-delete').addEventListener('click', function () {
+    const ids = mktBoxes().filter(b => b.checked).map(b => b.value);
+    if (!ids.length || !confirm('Excluir ' + ids.length + ' item(ns) de marketing? Os anexos também são apagados. Esta ação não pode ser desfeita.')) return;
+    const msg = document.getElementById('mkt-bulk-msg');
+    const fd = new FormData();
+    ids.forEach(id => fd.append('ids[]', id));
+    this.disabled = true;
+    msg.className = 'small ms-2 text-muted'; msg.textContent = 'Excluindo...';
+    fetch(`${BASE}marketing/bulkDelete`, { method: 'POST', body: fd, headers: {'X-Requested-With':'XMLHttpRequest'} })
+        .then(r => r.json().then(d => ({ ok: r.ok, d })))
+        .then(({ ok, d }) => {
+            this.disabled = false;
+            msg.className = 'small ms-2 ' + (ok && !d.error ? 'text-success' : 'text-danger');
+            msg.textContent = d.error || d.message || 'Pronto.';
+            if (ok && !d.error) { loadItems(mktSection); refreshApprovalCount(); }
+        })
+        .catch(() => { this.disabled = false; msg.className = 'small ms-2 text-danger'; msg.textContent = 'Erro de conexão. Tente de novo.'; });
+});
+
 function loadItems(section) {
+    mktSection = section;
     const list = document.getElementById('lista-list');
     list.innerHTML = '<div class="text-muted small py-4 text-center">Carregando...</div>';
+    refreshMktBulk();
 
     // Monta a query: aba de status específico envia ?status=...
     let url = `${BASE}marketing/items?section=${section}`;
@@ -280,12 +332,11 @@ function loadItems(section) {
                 list.innerHTML = renderPendencias(data);
             } else {
                 const items = data.items || [];
-                if (!items.length) {
-                    list.innerHTML = '<div class="text-muted small py-4 text-center">Nenhum item.</div>';
-                    return;
-                }
-                list.innerHTML = `<div class="mkt-cards-grid">${items.map(renderCardHtml).join('')}</div>`;
+                list.innerHTML = items.length
+                    ? `<div class="mkt-cards-grid">${items.map(renderCardHtml).join('')}</div>`
+                    : '<div class="text-muted small py-4 text-center">Nenhum item.</div>';
             }
+            refreshMktBulk();
         });
 }
 
@@ -347,7 +398,8 @@ function renderCardHtml(it) {
     const when = it.scheduled_at ? new Date(it.scheduled_at.replace(' ', 'T')).toLocaleString('pt-BR', {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}) : 'Sem data';
     return `<div class="mkt-card" ${cardStyle} onclick="openItemModal(${it.id})">
         <div class="d-flex justify-content-between align-items-start gap-2">
-            <h6 class="fw-semibold mb-0">${hasChanges ? '⚠️ ' : ''}${escapeHtml(it.title)}</h6>
+            <input type="checkbox" class="form-check-input mt-1 flex-shrink-0 mkt-sel" value="${it.id}" onclick="event.stopPropagation()" aria-label="Selecionar">
+            <h6 class="fw-semibold mb-0 flex-grow-1">${hasChanges ? '⚠️ ' : ''}${escapeHtml(it.title)}</h6>
             <span class="mkt-badge" style="${badgeStyle}">${badgeText}</span>
         </div>
         <div class="mkt-meta">

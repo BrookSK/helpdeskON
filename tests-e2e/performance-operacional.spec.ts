@@ -73,3 +73,28 @@ test('layout em painéis igual ao Dashboard Comercial', async ({ page }, testInf
   expect(errors).toEqual([]);
   await page.screenshot({ path: testInfo.outputPath('performance-operacional.png'), fullPage: true });
 });
+
+test('painel inicial em painéis e subabas verdes no sistema', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await login(page);
+  await page.goto('/dashboard');
+  await expect(page.locator('h4.cd-title')).toHaveText('Painel Administrativo');
+  for (const id of ['panel-active', 'panel-people', 'panel-overdue', 'panel-latest']) {
+    await expect(page.locator(`#${id}`)).toBeVisible();
+  }
+  await expect(page.locator('#panel-active [data-metric="active_total"]')).toHaveText(/^\d+$/);
+  await page.screenshot({ path: testInfo.outputPath('dashboard-admin.png'), fullPage: true });
+
+  // Subaba ativa (nav-pills) no verde da marca, não no azul do Bootstrap
+  await page.goto('/crm/leads');
+  const bg = await page.locator('#leads-tabs .nav-link.active').evaluate(el => getComputedStyle(el).backgroundColor);
+  expect(bg).toBe('rgb(0, 191, 166)');
+
+  // RDO: resumo em painel e troca de visão no formato dos atalhos
+  await page.goto('/rdo');
+  await expect(page.locator('#rdo-stats .cd-h')).toHaveText('Relatórios');
+  await expect(page.locator('#rdo-view-toggle.cd-seg button.active')).toHaveAttribute('data-view', 'calendar');
+  await page.locator('#rdo-view-toggle button[data-view="list"]').click();
+  await expect(page.locator('#rdo-view-toggle button[data-view="list"]')).toHaveClass(/active/);
+  await page.screenshot({ path: testInfo.outputPath('rdo.png'), fullPage: true });
+});
