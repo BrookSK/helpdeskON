@@ -43,8 +43,33 @@ final class LeadListRules
         'skipped'  => 'WhatsApp pulado por falta de telefone',
     ];
 
+    /**
+     * Por que o lead saiu da sequência (sequence_participants.stop_reason). Com este
+     * filtro a lista mostra descadastrados e não descadastrados juntos: quem saiu por
+     * e-mail inválido segue "ativo" e quem saiu por "sem interesse" pode estar nas duas
+     * abas. Arquivados continuam só na aba Arquivados.
+     */
+    public const STOP_REASONS = [
+        'bounce'       => 'E-mail inválido (voltou)',
+        'unsubscribed' => 'Pediu para sair / sem interesse',
+        'completed'    => 'Terminou a sequência',
+        'replied'      => 'Respondeu',
+        'email_failed' => 'E-mail não saiu (várias tentativas)',
+        'no_email'     => 'Sem e-mail',
+        'connected'    => 'Foi para outra sequência',
+        'removed'      => 'Retirado da sequência',
+        'manual'       => 'Interrompido manualmente',
+        'error'        => 'Erro na execução',
+    ];
+
     /** Ações em massa aceitas. */
-    public const BULK_ACTIONS = ['move_stage', 'add_label', 'remove_label'];
+    public const BULK_ACTIONS = ['move_stage', 'add_label', 'remove_label', 'set_temperature', 'move_sequence', 'delete'];
+
+    /** Temperaturas da ação em massa ('auto' = volta a ser calculada pelos pontos). */
+    public const BULK_TEMPERATURES = ['frio' => 'Frio', 'morno' => 'Morno', 'quente' => 'Quente', 'auto' => 'Automática (pelos pontos)'];
+
+    /** Palavra que a pessoa digita para confirmar a exclusão em massa. */
+    public const DELETE_CONFIRM = 'EXCLUIR';
 
     /**
      * Lê os filtros do GET/POST. Valores inválidos viram "sem filtro".
@@ -65,11 +90,26 @@ final class LeadListRules
             'sequence'    => self::idOr((string)($in['sequence'] ?? ''), ['any', 'none']),
             'seq_status'  => array_key_exists((string)($in['seq_status'] ?? ''), self::SEQ_STATUS) ? (string)$in['seq_status'] : '',
             'wa'          => array_key_exists((string)($in['wa'] ?? ''), self::WA_STATES) ? (string)$in['wa'] : '',
+            'stop'        => array_key_exists((string)($in['stop'] ?? ''), self::STOP_REASONS) ? (string)$in['stop'] : '',
             'column'      => self::idOr((string)($in['column'] ?? ''), ['none']),
             'label'       => self::idOr((string)($in['label'] ?? ''), ['none']),
             'owner'       => self::idOr((string)($in['owner'] ?? ''), ['none']),
             'page'        => max(1, (int)($in['page'] ?? 1)),
         ];
+    }
+
+    /**
+     * Aba da lista. As três abas não se sobrepõem:
+     *   'active'       — não arquivados e não descadastrados (o que conta como lead ativo);
+     *   'unsubscribed' — não arquivados, descadastrados (unsubscribed=1);
+     *   'archived'     — arquivados no CRM (descadastrados ou não).
+     * "archived" vence se vierem os dois parâmetros.
+     */
+    public static function view(array $in): string
+    {
+        if (!empty($in['archived'])) return 'archived';
+        if (!empty($in['unsubscribed'])) return 'unsubscribed';
+        return 'active';
     }
 
     /** Número inteiro positivo (como texto) ou uma das palavras permitidas; senão vazio. */
@@ -83,7 +123,7 @@ final class LeadListRules
     /** Há algum filtro além da busca/aba (para mostrar "Limpar")? */
     public static function hasAny(array $f): bool
     {
-        foreach (['search', 'temperature', 'source', 'channel', 'sequence', 'seq_status', 'wa', 'column', 'label', 'owner'] as $k) {
+        foreach (['search', 'temperature', 'source', 'channel', 'sequence', 'seq_status', 'wa', 'stop', 'column', 'label', 'owner'] as $k) {
             if (($f[$k] ?? '') !== '') return true;
         }
         return false;
@@ -94,7 +134,7 @@ final class LeadListRules
     {
         $q = [];
         $map = ['search' => 'q', 'temperature' => 'temperature', 'source' => 'source', 'channel' => 'channel',
-                'sequence' => 'sequence', 'seq_status' => 'seq_status', 'wa' => 'wa', 'column' => 'column',
+                'sequence' => 'sequence', 'seq_status' => 'seq_status', 'wa' => 'wa', 'stop' => 'stop', 'column' => 'column',
                 'label' => 'label', 'owner' => 'owner'];
         foreach ($map as $k => $param) {
             if (($f[$k] ?? '') !== '') $q[$param] = $f[$k];
@@ -126,6 +166,18 @@ final class LeadListRules
         if ($action === 'move_stage') {
             if (!ctype_digit((string)($in['column_id'] ?? '')) || (int)$in['column_id'] <= 0) {
                 return ['ok' => false, 'error' => 'Escolha a etapa do CRM.'];
+            }
+        } elseif ($action === 'set_temperature') {
+            if (!array_key_exists((string)($in['temperature'] ?? ''), self::BULK_TEMPERATURES)) {
+                return ['ok' => false, 'error' => 'Escolha a temperatura.'];
+            }
+        } elseif ($action === 'move_sequence') {
+            if (!ctype_digit((string)($in['sequence_id'] ?? '')) || (int)$in['sequence_id'] <= 0) {
+                return ['ok' => false, 'error' => 'Escolha a sequência.'];
+            }
+        } elseif ($action === 'delete') {
+            if (trim((string)($in['confirm'] ?? '')) !== self::DELETE_CONFIRM) {
+                return ['ok' => false, 'error' => 'Para excluir, digite ' . self::DELETE_CONFIRM . ' para confirmar.'];
             }
         } else {
             $hasId = ctype_digit((string)($in['label_id'] ?? '')) && (int)$in['label_id'] > 0;

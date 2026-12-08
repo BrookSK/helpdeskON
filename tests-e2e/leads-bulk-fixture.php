@@ -8,6 +8,8 @@
  *       (Novo / Contatado / Fechado), duas sequências, uma etiqueta e 8 leads (A..H). Imprime JSON.
  *   php tests-e2e/leads-bulk-fixture.php state '<json>'
  *       Imprime JSON {letra: {column, labels[], card}} com a etapa e as etiquetas atuais de cada lead.
+ *   php tests-e2e/leads-bulk-fixture.php unsub '<json>' <letra> <1|0>
+ *       Marca/desmarca o lead como descadastrado (unsubscribed).
  *   php tests-e2e/leads-bulk-fixture.php reset '<json>'
  *       Tira os cards e as etiquetas criados pelos testes (volta ao estado do setup).
  *   php tests-e2e/leads-bulk-fixture.php teardown '<json>'
@@ -45,7 +47,7 @@ $cmd = $argv[1] ?? '';
 
 try {
     $db = Database::getInstance();
-    $needsJson = in_array($cmd, ['state', 'part', 'reset', 'teardown'], true);
+    $needsJson = in_array($cmd, ['state', 'part', 'unsub', 'reset', 'teardown'], true);
     $fx = $needsJson ? json_decode($argv[2] ?? '', true) : null;
     if ($needsJson && !is_array($fx)) throw new RuntimeException('json inválido');
 
@@ -141,6 +143,13 @@ try {
         exit(0);
     }
 
+    if ($cmd === 'unsub') {
+        // Marca (1) ou desmarca (0) o lead $argv[3] como descadastrado.
+        $db->update('whatsapp_contacts', ['unsubscribed' => ($argv[4] ?? '1') === '1' ? 1 : 0], 'id = ?', [(int) $fx['contacts'][$argv[3]]]);
+        echo 'ok';
+        exit(0);
+    }
+
     if ($cmd === 'part') {
         // Situação do lead $argv[3] na sequência $argv[4] (1 ou 2): status, bloco atual e quantas vezes foi refeito.
         $seqId = (int) ($argv[4] === '2' ? $fx['seq2'] : $fx['seq1']);
@@ -159,6 +168,8 @@ try {
             }
         }
         if ($cmd === 'reset') {
+            // Ninguém descadastrado (desfaz o teste de descadastro).
+            foreach ($ids as $id) $db->update('whatsapp_contacts', ['unsubscribed' => 0], 'id = ?', [$id]);
             // F volta a "WhatsApp pulado por falta de telefone" (desfaz o "refazer" dos testes).
             $pF = $db->fetch("SELECT id FROM sequence_participants WHERE contact_id = ? AND sequence_id = ?", [(int) $fx['contacts']['F'], (int) $fx['seq2']]);
             if ($pF) {

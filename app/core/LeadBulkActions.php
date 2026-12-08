@@ -107,6 +107,75 @@ class LeadBulkActions
     }
 
     /**
+     * Muda a temperatura (fica como "à mão" no briefing). 'auto' volta para a temperatura
+     * dos pontos de engajamento.
+     *
+     * @param int[] $contactIds
+     * @return array{changed:int, unchanged:int}
+     */
+    public function setTemperature(array $contactIds, string $temperature, int $userId): array
+    {
+        $labels = ['frio' => 'Frio', 'morno' => 'Morno', 'quente' => 'Quente'];
+        $timeline = new LeadTimelineService();
+        $changed = 0; $unchanged = 0;
+        foreach ($contactIds as $cid) {
+            $cid = (int)$cid;
+            $row = $this->db->fetch(
+                "SELECT b.lead_temperature, (SELECT ls.score FROM lead_score ls WHERE ls.contact_id = c.id) AS score
+                 FROM whatsapp_contacts c LEFT JOIN commercial_briefings b ON b.contact_id = c.id WHERE c.id = ?",
+                [$cid]
+            );
+            if (!$row) continue;
+            $new = $temperature === 'auto' ? LeadTemperatureRules::temperature((int)($row['score'] ?? 0)) : $temperature;
+            if (($row['lead_temperature'] ?? null) === $new) { $unchanged++; continue; }
+            $this->contacts->saveBriefing($cid, ['lead_temperature' => $new], $userId ?: null);
+            $timeline->add($cid, 'note', 'Temperatura alterada em massa para ' . ($labels[$new] ?? $new)
+                . ($temperature === 'auto' ? ' (pelos pontos de engajamento)' : '') . '.', ['temperature' => $new], $userId);
+            $changed++;
+        }
+        return ['changed' => $changed, 'unchanged' => $unchanged];
+    }
+
+    /**
+     * Troca a sequência (mesma regra do "Trocar sequência" de um lead: encerra as do mesmo
+     * canal e inscreve na nova, reiniciando quem já tinha passado por ela).
+     *
+     * @param int[] $contactIds
+     * @return array{moved:int, failed:int, errors:array<string,int>}
+     */
+    public function moveSequence(array $contactIds, int $sequenceId, int $userId, ?SequenceEngine $engine = null): array
+    {
+        $engine = $engine ?? new SequenceEngine();
+        $res = ['moved' => 0, 'failed' => 0, 'errors' => []];
+        foreach ($contactIds as $cid) {
+            $r = $engine->moveToSequence((int)$cid, $sequenceId, $userId);
+            if (!empty($r['success'])) { $res['moved']++; continue; }
+            $res['failed']++;
+            $msg = (string)($r['error'] ?? 'Falha ao trocar a sequência.');
+            $res['errors'][$msg] = ($res['errors'][$msg] ?? 0) + 1;
+        }
+        arsort($res['errors']);
+        return $res;
+    }
+
+    /**
+     * Exclui os contatos (exclusão lógica, com histórico: ContactDeletion).
+     *
+     * @param int[] $contactIds
+     * @param array $actor ['id' => int, 'name' => string] quem está excluindo
+     * @return array{deleted:int, skipped:int}
+     */
+    public function deleteContacts(array $contactIds, array $actor, string $origin = ContactDeletionRules::ORIGIN_MEUS_LEADS): array
+    {
+        $svc = new ContactDeletion();
+        $deleted = 0; $skipped = 0;
+        foreach ($contactIds as $cid) {
+            if ($svc->delete((int)$cid, $actor, $origin)) $deleted++; else $skipped++;
+        }
+        return ['deleted' => $deleted, 'skipped' => $skipped];
+    }
+
+    /**
      * @param int[] $contactIds
      * @return array{changed:int, unchanged:int}
      */

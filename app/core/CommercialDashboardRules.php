@@ -14,8 +14,39 @@ final class CommercialDashboardRules
     /** Papéis que formam a equipe comercial. */
     public const COMMERCIAL_ROLES = ['comercial', 'marketing'];
 
-    /** Papéis oferecidos no filtro "Usuário" (equipe comercial + administradores). */
-    public const FILTER_ROLES = ['super_admin', 'comercial', 'marketing'];
+    /**
+     * Papéis oferecidos no filtro "Usuário": todos os usuários internos (administrador,
+     * comercial, marketing, suporte/atendimento, desenvolvimento, analista, WhatsApp),
+     * para ver as métricas individuais de qualquer pessoa. Clientes ficam de fora.
+     */
+    public const FILTER_ROLES = ['super_admin', 'comercial', 'marketing', 'attendant', 'whatsapp_agent', 'analyst', 'developer'];
+
+    /**
+     * Pessoa escolhida no filtro dos dashboards. Só o administrador escolhe; os demais
+     * não filtram (cada tela decide o que eles veem). Valor inválido = sem filtro.
+     */
+    public static function ownerFilter(array $get, ?string $viewerRole): ?int
+    {
+        if ($viewerRole !== 'super_admin') return null;
+        $v = trim((string) ($get['user_id'] ?? ''));
+        return (ctype_digit($v) && (int) $v > 0) ? (int) $v : null;
+    }
+
+    /**
+     * Usuários do filtro agrupados por papel, na ordem de FILTER_ROLES (para o select).
+     * @param array<int,array{id:int|string,name:string,role:string}> $users
+     * @return array<string,array<int,array>> papel => usuários
+     */
+    public static function groupForFilter(array $users): array
+    {
+        $out = [];
+        foreach (self::FILTER_ROLES as $r) $out[$r] = [];
+        foreach ($users as $u) {
+            $r = (string) ($u['role'] ?? '');
+            if (isset($out[$r])) $out[$r][] = $u;
+        }
+        return array_filter($out);
+    }
 
     /**
      * @param array<int,array> $rows       linhas do comparativo (cada uma com 'user_id')
@@ -102,11 +133,13 @@ final class CommercialDashboardRules
     }
 
     /**
-     * Endereço do Dashboard CRM com o mesmo período, para conferir os números.
+     * Endereço do Dashboard CRM com o mesmo período (e a mesma pessoa), para conferir os números.
      */
-    public static function crmDashboardQuery(string $start, string $end): string
+    public static function crmDashboardQuery(string $start, string $end, ?int $userId = null): string
     {
-        return 'crm/dashboard?' . http_build_query(['period' => 'custom', 'start' => $start, 'end' => $end]) . '#email-report';
+        $q = ['period' => 'custom', 'start' => $start, 'end' => $end];
+        if ($userId) $q['user_id'] = (int) $userId;
+        return 'crm/dashboard?' . http_build_query($q) . '#email-report';
     }
 
     public static function isCommercialRole($role): bool
@@ -120,6 +153,35 @@ final class CommercialDashboardRules
         return array_values(array_unique(array_map(fn($r) => (int) ($r['user_id'] ?? 0), $rows)));
     }
 
+    /**
+     * Largura (0–100%) da barrinha de uma linha do painel: o valor da linha em relação
+     * ao número principal do painel (ex.: realizadas sobre o total de reuniões).
+     */
+    public static function barPercent($value, $base): int
+    {
+        $v = max(0, (float) $value);
+        $b = (float) $base;
+        if ($b <= 0) return 0;
+        return (int) min(100, round($v * 100 / $b));
+    }
+
+    /** Taxa de resposta do WhatsApp: responderam ÷ (responderam + sem resposta), em %. */
+    public static function replyRate($replied, $noReply): float
+    {
+        $r = max(0, (int) $replied);
+        $base = $r + max(0, (int) $noReply);
+        return $base > 0 ? round($r * 100 / $base, 1) : 0.0;
+    }
+
+    /** Rótulo do atalho de período que bate com as datas escolhidas (ou null). */
+    public static function activePreset(array $presets, string $start, string $end): ?string
+    {
+        foreach ($presets as $label => $range) {
+            if (($range[0] ?? null) === $start && ($range[1] ?? null) === $end) return (string) $label;
+        }
+        return null;
+    }
+
     /** Atalhos de período do filtro: [rótulo => [início, fim]]. */
     public static function periodPresets(?string $today = null): array
     {
@@ -130,5 +192,19 @@ final class CommercialDashboardRules
             'Últimos 30 dias' => [date('Y-m-d', strtotime('-29 days', $t)), date('Y-m-d', $t)],
             'Todo o período' => ['2000-01-01', date('Y-m-d', $t)],
         ];
+    }
+
+    /**
+     * Período dos blocos do CRM (e-mails e WhatsApp) na Performance Comercial, a partir
+     * do filtro da tela. Dias depois de hoje não entram (o "Mês atual" vai até o fim do
+     * mês); o relatório de e-mails vai até EmailReportRules::MAX_DAYS dias, contados do fim.
+     * @return array EmailReportRules::period + 'clipped' (true quando o período ficou menor)
+     */
+    public static function crmPeriod(string $start, string $end, string $today): array
+    {
+        $realEnd = ($end > $today && $start <= $today) ? $today : $end;
+        $p = EmailReportRules::period(['period' => 'custom', 'start' => $start, 'end' => $realEnd], strtotime($today));
+        $p['clipped'] = $p['start'] > min($start, $end);
+        return $p;
     }
 }

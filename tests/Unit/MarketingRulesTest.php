@@ -30,7 +30,8 @@ final class MarketingRulesTest extends TestCase
 
     public function testListaDeStatusCobreOFluxo(): void
     {
-        $esperado = ['rascunho', 'ideia', 'em_producao', 'aguardando_aprovacao', 'aprovado', 'agendado', 'publicado', 'rejeitado'];
+        // 'falhou' (erro ao publicar na Zernio) e 'arquivado' (arquivar em massa) entram no fluxo.
+        $esperado = ['rascunho', 'ideia', 'em_producao', 'aguardando_aprovacao', 'aprovado', 'agendado', 'publicado', 'rejeitado', 'falhou', 'arquivado'];
         $this->assertSame($esperado, MarketingRules::STATUSES);
     }
 

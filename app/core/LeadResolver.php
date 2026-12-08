@@ -47,6 +47,11 @@ class LeadResolver
 
         if ($existing) {
             $contactId = (int) $existing['id'];
+            // Lead excluído (exclusão lógica) importado ou captado de novo: volta a ser
+            // usado e o histórico de exclusões registra como voltou.
+            if (!empty($existing['deleted_at'])) {
+                (new ContactDeletion())->restore($contactId, $userId ? (int) $userId : null, ContactDeletionRules::restoredVia($data['source'] ?? null));
+            }
             $this->enrichExisting($contactId, $existing, $data);
             // Registra a nova origem/interação como evento na timeline (não muda origem inicial)
             $this->timeline($contactId, 'origin', 'Nova interação via ' . ($data['source'] ?? 'origem'), [
@@ -61,12 +66,19 @@ class LeadResolver
 
     // ---- Busca de duplicidade ----
 
+    /** Com um ativo e um excluído para a mesma pessoa, usa o ativo (o excluído só volta se for o único). */
+    private function aliveFirst(string $alias = ''): string
+    {
+        if (!ContactDeletion::available()) return '';
+        return ' ORDER BY (' . ($alias !== '' ? $alias . '.' : '') . 'deleted_at IS NULL) DESC';
+    }
+
     private function findExisting($email, $phoneDigits, $name, $company, $linkedin = null)
     {
         // 1) e-mail
         if ($email) {
             $r = $this->db->fetch(
-                "SELECT * FROM whatsapp_contacts WHERE lead_email = ? AND COALESCE(is_group,0)=0 LIMIT 1",
+                "SELECT * FROM whatsapp_contacts WHERE lead_email = ? AND COALESCE(is_group,0)=0" . $this->aliveFirst() . " LIMIT 1",
                 [$email]
             );
             if ($r) return $r;
@@ -75,7 +87,7 @@ class LeadResolver
         // Só consulta se a coluna existir (compatível com migration 080 não aplicada).
         if ($linkedin && $this->hasLinkedinColumn()) {
             $r = $this->db->fetch(
-                "SELECT * FROM whatsapp_contacts WHERE linkedin_url = ? AND COALESCE(is_group,0)=0 LIMIT 1",
+                "SELECT * FROM whatsapp_contacts WHERE linkedin_url = ? AND COALESCE(is_group,0)=0" . $this->aliveFirst() . " LIMIT 1",
                 [$linkedin]
             );
             if ($r) return $r;
@@ -86,8 +98,8 @@ class LeadResolver
             $r = $this->db->fetch(
                 "SELECT * FROM whatsapp_contacts
                  WHERE COALESCE(is_group,0)=0
-                   AND REPLACE(REPLACE(REPLACE(phone,' ',''),'-',''),'+','') LIKE ?
-                 LIMIT 1",
+                   AND REPLACE(REPLACE(REPLACE(phone,' ',''),'-',''),'+','') LIKE ?"
+                 . $this->aliveFirst() . " LIMIT 1",
                 ['%' . $last8]
             );
             if ($r) return $r;
@@ -97,7 +109,7 @@ class LeadResolver
             $r = $this->db->fetch(
                 "SELECT wc.* FROM whatsapp_contacts wc
                  LEFT JOIN commercial_briefings b ON b.contact_id = wc.id
-                 WHERE wc.contact_name = ? AND COALESCE(is_group,0)=0 LIMIT 1",
+                 WHERE wc.contact_name = ? AND COALESCE(is_group,0)=0" . $this->aliveFirst('wc') . " LIMIT 1",
                 [$name]
             );
             if ($r) return $r;
@@ -113,7 +125,9 @@ class LeadResolver
             ?: $this->db->fetch("SELECT id FROM whatsapp_instances LIMIT 1");
         if (!$instance) return null; // sem instância não é possível criar contato
 
-        $jid = ($phoneDigits ?: 'lead_' . uniqid()) . '@s.whatsapp.net';
+        // JID com o código do país (planilha costuma vir sem o 55; sem ele o WhatsApp
+        // responde que o número não existe).
+        $jid = (WhatsappNumberRules::normalize($phoneDigits) ?: 'lead_' . uniqid()) . '@s.whatsapp.net';
         $insert = [
             'instance_id' => $instance['id'],
             'remote_jid' => $jid,

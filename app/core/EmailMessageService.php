@@ -136,6 +136,10 @@ class EmailMessageService
     public function send(array $params)
     {
         $contactId = (int) $params['contact_id'];
+        // Lead excluído (exclusão lógica) não recebe e-mail por nenhum caminho.
+        if (ContactDeletion::isDeleted($contactId)) {
+            return ['success' => false, 'error' => 'Contato excluído: o e-mail não foi enviado.'];
+        }
         $account = $params['account'];
         $to = trim($params['to']);
         $subject = trim($params['subject']);

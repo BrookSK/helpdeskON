@@ -53,6 +53,31 @@ class LeadListRulesTest extends TestCase
         $this->assertSame('', LeadListRules::parse(['column' => 'any'])['column'], 'coluna não tem "any"');
     }
 
+    public function testAbaDaLista(): void
+    {
+        $this->assertSame('active', LeadListRules::view([]));
+        $this->assertSame('active', LeadListRules::view(['archived' => '0', 'unsubscribed' => '']));
+        $this->assertSame('unsubscribed', LeadListRules::view(['unsubscribed' => '1']));
+        $this->assertSame('archived', LeadListRules::view(['archived' => '1']));
+        $this->assertSame('archived', LeadListRules::view(['archived' => '1', 'unsubscribed' => '1']), 'arquivados vence');
+        $this->assertArrayNotHasKey('unsubscribed', LeadListRules::toQuery(LeadListRules::parse(['unsubscribed' => '1'])), 'a aba não é filtro');
+    }
+
+    public function testFiltroPorMotivoDeSaidaDaSequencia(): void
+    {
+        $this->assertSame('', LeadListRules::parse([])['stop']);
+        $this->assertSame('bounce', LeadListRules::parse(['stop' => 'bounce'])['stop']);
+        $this->assertSame('unsubscribed', LeadListRules::parse(['stop' => 'unsubscribed'])['stop']);
+        $this->assertSame('', LeadListRules::parse(['stop' => "bounce' OR 1=1"])['stop'], 'motivo desconhecido vira sem filtro');
+        $f = LeadListRules::parse(['sequence' => '9', 'stop' => 'bounce']);
+        $this->assertTrue(LeadListRules::hasAny($f));
+        $this->assertSame(['sequence' => '9', 'stop' => 'bounce'], LeadListRules::toQuery($f), 'paginar/ação em massa mantém o motivo');
+        // Os motivos com link no "Acompanhar estado" existem no filtro
+        foreach (['bounce', 'unsubscribed', 'completed', 'replied', 'email_failed'] as $k) {
+            $this->assertArrayHasKey($k, LeadListRules::STOP_REASONS);
+        }
+    }
+
     public function testBuscaAceitaQouSearch(): void
     {
         $this->assertSame('ana', LeadListRules::parse(['q' => 'ana'])['search']);
@@ -104,6 +129,24 @@ class LeadListRulesTest extends TestCase
         $this->assertFalse(LeadListRules::validateBulk('add_label', ['label_name' => str_repeat('a', 81)])['ok']);
         $this->assertFalse(LeadListRules::validateBulk('remove_label', ['label_name' => 'nova'])['ok'], 'remover exige etiqueta existente');
         $this->assertTrue(LeadListRules::validateBulk('remove_label', ['label_id' => '9'])['ok']);
+    }
+
+    public function testNovasAcoesEmMassaTemperaturaSequenciaExcluir(): void
+    {
+        // Temperatura
+        $this->assertFalse(LeadListRules::validateBulk('set_temperature', [])['ok']);
+        $this->assertFalse(LeadListRules::validateBulk('set_temperature', ['temperature' => 'fervendo'])['ok']);
+        foreach (['frio', 'morno', 'quente', 'auto'] as $t) {
+            $this->assertTrue(LeadListRules::validateBulk('set_temperature', ['temperature' => $t])['ok'], $t);
+        }
+        // Trocar sequência
+        $this->assertFalse(LeadListRules::validateBulk('move_sequence', [])['ok']);
+        $this->assertFalse(LeadListRules::validateBulk('move_sequence', ['sequence_id' => '0'])['ok']);
+        $this->assertTrue(LeadListRules::validateBulk('move_sequence', ['sequence_id' => '12'])['ok']);
+        // Excluir: só com a palavra de confirmação
+        $this->assertFalse(LeadListRules::validateBulk('delete', [])['ok']);
+        $this->assertFalse(LeadListRules::validateBulk('delete', ['confirm' => 'excluir'])['ok'], 'tem que ser exatamente EXCLUIR');
+        $this->assertTrue(LeadListRules::validateBulk('delete', ['confirm' => ' EXCLUIR '])['ok']);
     }
 
     public function testAlvoDaAcaoEmMassa(): void

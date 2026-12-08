@@ -186,10 +186,22 @@ class CrmBoard
         return $sel;
     }
 
-    public function getCards($columnId)
+    /** Cards carregados por vez em cada coluna do quadro ("Carregar mais" traz os próximos). */
+    public const CARDS_PAGE_SIZE = 50;
+
+    /**
+     * Cards da coluna na ordem do gestor (position, id).
+     *
+     * @param int|null $limit  null = todos
+     * @param array    $filter q (nome, telefone, e-mail, cargo, empresa) e label (id da etiqueta
+     *                         do card ou do lead) — a busca do quadro, feita no banco porque a
+     *                         tela só tem parte dos cards
+     */
+    public function getCards($columnId, ?int $limit = null, int $offset = 0, array $filter = [])
     {
-        return $this->db->fetchAll(
-            "SELECT c.*, u.name as assigned_name, wc.contact_name, wc.phone as contact_phone" . $this->contactProfileSelect() . ",
+        $params = [(int) $columnId];
+        $where = $this->cardFilterSql($filter, $params);
+        $sql = "SELECT c.*, u.name as assigned_name, wc.contact_name, wc.phone as contact_phone" . $this->contactProfileSelect() . ",
                     cb.investment_range, cb.lead_temperature, cb.notes AS briefing_notes, ls.score AS engagement_score,
                     l.name as label_name, l.color as label_color
              FROM crm_cards c
@@ -198,10 +210,45 @@ class CrmBoard
              LEFT JOIN commercial_briefings cb ON cb.contact_id = c.contact_id
              LEFT JOIN lead_score ls ON ls.contact_id = c.contact_id
              LEFT JOIN whatsapp_labels l ON c.label_id = l.id
-             WHERE c.column_id = ?
-             ORDER BY c.position ASC",
-            [$columnId]
+             WHERE c.column_id = ?{$where}
+             ORDER BY c.position ASC, c.id ASC";
+        if ($limit !== null) $sql .= " LIMIT " . max(1, $limit) . " OFFSET " . max(0, $offset);
+        return $this->db->fetchAll($sql, $params);
+    }
+
+    /** Quantos cards a coluna tem (com o mesmo filtro de getCards). */
+    public function countCards($columnId, array $filter = []): int
+    {
+        $params = [(int) $columnId];
+        $where = $this->cardFilterSql($filter, $params);
+        $r = $this->db->fetch(
+            "SELECT COUNT(*) AS n FROM crm_cards c LEFT JOIN whatsapp_contacts wc ON c.contact_id = wc.id
+             WHERE c.column_id = ?{$where}",
+            $params
         );
+        return (int) ($r['n'] ?? 0);
+    }
+
+    /** Condições extras (" AND ...") da busca do quadro. Aliases: c = card, wc = contato. */
+    private function cardFilterSql(array $filter, array &$params): string
+    {
+        // Card de lead excluído (exclusão lógica) não aparece no quadro nem na contagem.
+        $sql = ' AND ' . ContactDeletion::cardAliveSql('c');
+        $q = trim((string) ($filter['q'] ?? ''));
+        if ($q !== '') {
+            $fields = ['wc.contact_name', 'c.title', 'c.phone', 'wc.phone', 'wc.lead_email'];
+            if (SchemaInfo::hasColumn('whatsapp_contacts', 'job_title')) $fields[] = 'wc.job_title';
+            if (SchemaInfo::hasColumn('whatsapp_contacts', 'company_name')) $fields[] = 'wc.company_name';
+            $sql .= ' AND (' . implode(' OR ', array_map(fn($f) => "{$f} LIKE ?", $fields)) . ')';
+            foreach ($fields as $_) $params[] = '%' . $q . '%';
+        }
+        $label = (int) ($filter['label'] ?? 0);
+        if ($label > 0) {
+            $sql .= ' AND (c.label_id = ? OR EXISTS (SELECT 1 FROM whatsapp_contact_labels fl WHERE fl.contact_id = c.contact_id AND fl.label_id = ?))';
+            $params[] = $label;
+            $params[] = $label;
+        }
+        return $sql;
     }
 
     public function getCardsByBoard($boardId)
@@ -213,7 +260,7 @@ class CrmBoard
              JOIN crm_columns col ON c.column_id = col.id
              LEFT JOIN users u ON c.assigned_to = u.id
              LEFT JOIN whatsapp_contacts wc ON c.contact_id = wc.id
-             WHERE col.board_id = ?
+             WHERE col.board_id = ? AND " . ContactDeletion::cardAliveSql('c') . "
              ORDER BY col.position ASC, c.position ASC",
             [$boardId]
         );
@@ -304,13 +351,54 @@ class CrmBoard
         return $result;
     }
 
-    public function moveCard($cardId, $newColumnId, $position = 0)
+    /**
+     * Move o card para a coluna, na posição escolhida, sem bagunçar os outros
+     * (CrmCardOrderRules). Arrastar no quadro informa os vizinhos ($beforeCardId =
+     * card logo abaixo, $afterCardId = logo acima); os movimentos automáticos passam
+     * só $position (índice; 0 = topo). A coluna fica com posições 0..n-1.
+     */
+    public function moveCard($cardId, $newColumnId, $position = 0, ?int $beforeCardId = null, ?int $afterCardId = null)
     {
-        $card = $this->findCard($cardId);
-        $this->db->update('crm_cards', [
-            'column_id' => $newColumnId,
-            'position' => $position,
-        ], 'id = ?', [$cardId]);
+        $cardId = (int) $cardId;
+        $newColumnId = (int) $newColumnId;
+        $pdo = $this->db->getConnection();
+        $own = !$pdo->inTransaction();
+        if ($own) $pdo->beginTransaction();
+        try {
+            // Trava a coluna de destino: dois gestores arrastando ao mesmo tempo não
+            // gravam posições cruzadas.
+            $rows = $this->db->fetchAll(
+                "SELECT id, position FROM crm_cards WHERE column_id = ? ORDER BY position ASC, id ASC FOR UPDATE",
+                [$newColumnId]
+            );
+            $current = [];
+            $others = [];
+            foreach ($rows as $r) {
+                $current[(int) $r['id']] = (int) $r['position'];
+                if ((int) $r['id'] !== $cardId) $others[] = (int) $r['id'];
+            }
+            $index = CrmCardOrderRules::dropIndex($others, $beforeCardId, $afterCardId, (int) $position);
+            $final = CrmCardOrderRules::insertAt($others, $cardId, $index);
+            $changes = CrmCardOrderRules::changes($final, $current);
+
+            // O card movido sempre grava coluna + posição; os demais, só se mudaram.
+            $this->db->update('crm_cards', ['column_id' => $newColumnId, 'position' => $index], 'id = ?', [$cardId]);
+            unset($changes[$cardId]);
+            foreach (array_chunk($changes, 500, true) as $chunk) {
+                $case = '';
+                $params = [];
+                foreach ($chunk as $id => $pos) { $case .= ' WHEN ? THEN ?'; $params[] = $id; $params[] = $pos; }
+                $ids = array_keys($chunk);
+                $this->db->query(
+                    "UPDATE crm_cards SET position = CASE id{$case} END WHERE id IN (" . implode(',', array_fill(0, count($ids), '?')) . ")",
+                    array_merge($params, $ids)
+                );
+            }
+            if ($own) $pdo->commit();
+        } catch (\Throwable $e) {
+            if ($own && $pdo->inTransaction()) $pdo->rollBack();
+            throw $e;
+        }
 
         // Log de movimentação
         $newCol = $this->findColumn($newColumnId);
@@ -581,20 +669,22 @@ class CrmBoard
     /**
      * Série temporal dos últimos N meses: leads convertidos e perdidos por mês.
      */
-    public function getMonthlyTrend($months = 6)
+    public function getMonthlyTrend($months = 6, ?int $ownerId = null)
     {
         $result = [];
         for ($i = $months - 1; $i >= 0; $i--) {
             $ym = date('Y-m', strtotime("-{$i} months"));
+            $p1 = [$ym];
             $converted = $this->db->fetch(
                 "SELECT COUNT(*) as t, COALESCE(SUM(value),0) as v FROM crm_cards
-                 WHERE lead_outcome = 'converted' AND DATE_FORMAT(outcome_at, '%Y-%m') = ?",
-                [$ym]
+                 WHERE lead_outcome = 'converted' AND DATE_FORMAT(outcome_at, '%Y-%m') = ?" . OwnerScope::ownerIs('assigned_to', $ownerId, $p1),
+                $p1
             );
+            $p2 = [$ym];
             $lost = $this->db->fetch(
                 "SELECT COUNT(*) as t FROM crm_cards
-                 WHERE lead_outcome = 'lost' AND DATE_FORMAT(outcome_at, '%Y-%m') = ?",
-                [$ym]
+                 WHERE lead_outcome = 'lost' AND DATE_FORMAT(outcome_at, '%Y-%m') = ?" . OwnerScope::ownerIs('assigned_to', $ownerId, $p2),
+                $p2
             );
             $result[] = [
                 'month' => $ym,
@@ -610,23 +700,28 @@ class CrmBoard
     /**
      * Estatísticas do CRM para o dashboard.
      */
-    public function getDashboardStats()
+    public function getDashboardStats(?int $ownerId = null)
     {
-        $total = $this->db->fetch("SELECT COUNT(*) as t FROM crm_cards")['t'] ?? 0;
-        $withLabel = $this->db->fetch("SELECT COUNT(*) as t FROM crm_cards WHERE label_id IS NOT NULL")['t'] ?? 0;
-        $converted = $this->db->fetch("SELECT COUNT(*) as t FROM crm_cards WHERE lead_outcome = 'converted'")['t'] ?? 0;
-        $lost = $this->db->fetch("SELECT COUNT(*) as t FROM crm_cards WHERE lead_outcome = 'lost'")['t'] ?? 0;
-        $open = $this->db->fetch("SELECT COUNT(*) as t FROM crm_cards WHERE lead_outcome = 'open'")['t'] ?? 0;
+        // Com pessoa escolhida: só os cards em que ela é a responsável.
+        $q = function (string $select, string $where = '1=1') use ($ownerId) {
+            $params = [];
+            // Leads excluídos (exclusão lógica) saem dos números do CRM.
+            $sql = "SELECT {$select} FROM crm_cards WHERE ({$where}) AND " . ContactDeletion::cardAliveSql('crm_cards')
+                . OwnerScope::ownerIs('assigned_to', $ownerId, $params);
+            return $this->db->fetch($sql, $params);
+        };
+        $total = $q('COUNT(*) as t')['t'] ?? 0;
+        $withLabel = $q('COUNT(*) as t', 'label_id IS NOT NULL')['t'] ?? 0;
+        $converted = $q('COUNT(*) as t', "lead_outcome = 'converted'")['t'] ?? 0;
+        $lost = $q('COUNT(*) as t', "lead_outcome = 'lost'")['t'] ?? 0;
+        $open = $q('COUNT(*) as t', "lead_outcome = 'open'")['t'] ?? 0;
 
         // Valores
-        $quotedValue = $this->db->fetch("SELECT COALESCE(SUM(value),0) as v FROM crm_cards")['v'] ?? 0;
-        $convertedValue = $this->db->fetch("SELECT COALESCE(SUM(value),0) as v FROM crm_cards WHERE lead_outcome = 'converted'")['v'] ?? 0;
-        $lostValue = $this->db->fetch("SELECT COALESCE(SUM(value),0) as v FROM crm_cards WHERE lead_outcome = 'lost'")['v'] ?? 0;
+        $quotedValue = $q('COALESCE(SUM(value),0) as v')['v'] ?? 0;
+        $convertedValue = $q('COALESCE(SUM(value),0) as v', "lead_outcome = 'converted'")['v'] ?? 0;
+        $lostValue = $q('COALESCE(SUM(value),0) as v', "lead_outcome = 'lost'")['v'] ?? 0;
         // Em recuperação ou agendado (follow-up definido), ainda em aberto
-        $recoveryValue = $this->db->fetch(
-            "SELECT COALESCE(SUM(value),0) as v FROM crm_cards
-             WHERE lead_outcome = 'open' AND (in_recovery = 1 OR follow_up_at IS NOT NULL)"
-        )['v'] ?? 0;
+        $recoveryValue = $q('COALESCE(SUM(value),0) as v', "lead_outcome = 'open' AND (in_recovery = 1 OR follow_up_at IS NOT NULL)")['v'] ?? 0;
 
         return [
             'total' => (int)$total,

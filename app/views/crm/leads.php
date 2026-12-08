@@ -26,6 +26,9 @@ $sequences = $sequences ?? [];
 $labels = $labels ?? [];
 $owners = $owners ?? [];
 $sel = fn($a, $b) => ((string) $a === (string) $b) ? 'selected' : '';
+$leadView = $leadView ?? (!empty($showArchived) ? 'archived' : 'active');
+// Parâmetro de URL da aba atual (mantido ao filtrar, paginar e limpar).
+$viewParam = $leadView === 'archived' ? ['archived' => 1] : ($leadView === 'unsubscribed' ? ['unsubscribed' => 1] : []);
 ?>
 
 <div class="main-content">
@@ -35,25 +38,34 @@ $sel = fn($a, $b) => ((string) $a === (string) $b) ? 'selected' : '';
             <small class="text-muted"><?= $isComercial ? 'Leads atribuídos a você ou inscritos por você em sequências' : 'Todos os leads do sistema' ?></small>
         </div>
         <div class="d-flex gap-2">
+            <?php if (($user['role'] ?? '') === 'super_admin'): ?>
+            <a href="<?= baseUrl('crm/deletions') ?>" class="btn btn-sm btn-outline-danger" id="btn-deletions"><i class="bi bi-clock-history"></i> Histórico de exclusões</a>
+            <?php endif; ?>
             <button class="btn btn-sm btn-outline-success" onclick="openImportSheet()" id="btn-import-sheet"><i class="bi bi-file-earmark-spreadsheet"></i> Importar planilha</button>
             <a href="<?= baseUrl('crm') ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-left"></i> CRM</a>
         </div>
     </div>
 
-    <!-- Abas: Ativos / Arquivados -->
+    <!-- Abas: Ativos / Descadastrados / Arquivados -->
     <?php
         $qs = LeadListRules::toQuery($ui);
         $activeUrl = baseUrl('crm/leads') . ($qs ? '?' . http_build_query($qs) : '');
+        $unsubUrl = baseUrl('crm/leads') . '?' . http_build_query($qs + ['unsubscribed' => 1]);
         $archivedUrl = baseUrl('crm/leads') . '?' . http_build_query($qs + ['archived' => 1]);
     ?>
-    <ul class="nav nav-pills mb-3" style="font-size:0.85rem;">
+    <ul class="nav nav-pills mb-3" style="font-size:0.85rem;" id="leads-tabs">
         <li class="nav-item">
-            <a class="nav-link <?= empty($showArchived) ? 'active' : '' ?>" href="<?= $activeUrl ?>">
+            <a class="nav-link <?= $leadView === 'active' ? 'active' : '' ?>" href="<?= $activeUrl ?>" id="tab-active">
                 <i class="bi bi-person-lines-fill"></i> Ativos
             </a>
         </li>
         <li class="nav-item">
-            <a class="nav-link <?= !empty($showArchived) ? 'active' : '' ?>" href="<?= $archivedUrl ?>">
+            <a class="nav-link <?= $leadView === 'unsubscribed' ? 'active' : '' ?>" href="<?= $unsubUrl ?>" id="tab-unsubscribed" title="Leads que pediram para não receber mensagens. Não recebem envios automáticos e não contam como ativos.">
+                <i class="bi bi-envelope-slash"></i> Descadastrados
+            </a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link <?= $leadView === 'archived' ? 'active' : '' ?>" href="<?= $archivedUrl ?>" id="tab-archived">
                 <i class="bi bi-archive"></i> Arquivados
             </a>
         </li>
@@ -63,7 +75,7 @@ $sel = fn($a, $b) => ((string) $a === (string) $b) ? 'selected' : '';
     <div class="card mb-3">
         <div class="card-body py-2 px-3">
             <form method="GET" action="<?= baseUrl('crm/leads') ?>" class="row g-2 align-items-end" id="leads-filter-form">
-                <?php if (!empty($showArchived)): ?><input type="hidden" name="archived" value="1"><?php endif; ?>
+                <?php foreach ($viewParam as $k => $v): ?><input type="hidden" name="<?= $k ?>" value="<?= (int) $v ?>"><?php endforeach; ?>
                 <div class="col-12 col-md">
                     <label class="form-label small fw-medium mb-1">Buscar</label>
                     <input type="text" name="q" class="form-control form-control-sm" placeholder="Nome, telefone ou e-mail..." value="<?= escape($ui['search']) ?>">
@@ -126,6 +138,15 @@ $sel = fn($a, $b) => ((string) $a === (string) $b) ? 'selected' : '';
                     </select>
                 </div>
                 <div class="col-6 col-md-auto">
+                    <label class="form-label small fw-medium mb-1" title="Mostra os leads ativos e os descadastrados juntos">Saiu da sequência por</label>
+                    <select name="stop" id="f-stop" class="form-select form-select-sm" style="max-width:240px;">
+                        <option value="">Qualquer motivo</option>
+                        <?php foreach (LeadListRules::STOP_REASONS as $k => $lbl): ?>
+                        <option value="<?= $k ?>" <?= $sel($ui['stop'], $k) ?>><?= escape($lbl) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="col-6 col-md-auto">
                     <label class="form-label small fw-medium mb-1">Etapa do CRM</label>
                     <select name="column" id="f-column" class="form-select form-select-sm" style="max-width:240px;">
                         <option value="">Todas</option>
@@ -163,7 +184,7 @@ $sel = fn($a, $b) => ((string) $a === (string) $b) ? 'selected' : '';
                 <?php endif; ?>
                 <div class="col-12 col-md-auto">
                     <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-search"></i> Filtrar</button>
-                    <a href="<?= baseUrl('crm/leads') . (!empty($showArchived) ? '?archived=1' : '') ?>" class="btn btn-sm btn-outline-secondary" id="btn-clear-filters">Limpar</a>
+                    <a href="<?= baseUrl('crm/leads') . ($viewParam ? '?' . http_build_query($viewParam) : '') ?>" class="btn btn-sm btn-outline-secondary" id="btn-clear-filters">Limpar</a>
                 </div>
             </form>
         </div>
@@ -183,6 +204,12 @@ $sel = fn($a, $b) => ((string) $a === (string) $b) ? 'selected' : '';
             <?php else: ?><span class="text-muted">Nenhum lead.</span><?php endif; ?>
         </div>
     </div>
+    <?php if ($ui['stop'] !== '' && $leadView !== 'archived'): ?>
+    <div class="alert alert-info py-2 small" id="stop-filter-note">
+        <i class="bi bi-info-circle"></i> Leads que saíram da sequência por <strong><?= escape(LeadListRules::STOP_REASONS[$ui['stop']]) ?></strong>, ativos e descadastrados juntos.
+        Para dar como perdido no CRM: marque os leads (ou "todos do filtro"), escolha a etapa "Perdido" ou "Sem Interesse" e clique em <strong>Mover</strong>.
+    </div>
+    <?php endif; ?>
 
     <!-- Barra da ação em massa (aparece ao marcar leads) -->
     <div class="card mb-2 border-primary d-none" id="bulk-bar" style="position:sticky;top:0;z-index:20;">
@@ -224,6 +251,35 @@ $sel = fn($a, $b) => ((string) $a === (string) $b) ? 'selected' : '';
                     </div>
                     <input type="text" id="bulk-label-new" class="form-control form-control-sm mt-1 d-none" maxlength="80" placeholder="Nome da nova etiqueta (ex.: prospecção whatsapp)">
                 </div>
+                <div class="col-12 col-md-4">
+                    <label class="form-label small mb-1">Temperatura</label>
+                    <div class="input-group input-group-sm">
+                        <select id="bulk-temp" class="form-select form-select-sm">
+                            <option value="">Escolha a temperatura...</option>
+                            <?php foreach (LeadListRules::BULK_TEMPERATURES as $k => $lbl): ?>
+                            <option value="<?= $k ?>"><?= escape($lbl) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                        <button type="button" class="btn btn-primary" id="bulk-temp-go">Aplicar</button>
+                    </div>
+                </div>
+                <div class="col-12 col-md-5">
+                    <label class="form-label small mb-1">Trocar de sequência</label>
+                    <div class="input-group input-group-sm">
+                        <select id="bulk-seq" class="form-select form-select-sm">
+                            <option value="">Escolha a sequência...</option>
+                            <?php foreach ($sequences as $s): if (empty($s['is_active'])) continue; ?>
+                            <option value="<?= (int) $s['id'] ?>"><?= escape($s['name']) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                        <button type="button" class="btn btn-primary" id="bulk-seq-go">Trocar</button>
+                    </div>
+                </div>
+                <?php if ((new ContactDeletion())->userCanDelete($user)): ?>
+                <div class="col-12 col-md-3 d-flex align-items-end">
+                    <button type="button" class="btn btn-sm btn-danger w-100" id="bulk-delete"><i class="bi bi-trash"></i> Excluir leads</button>
+                </div>
+                <?php endif; ?>
             </div>
             <div class="small mt-2 d-none" id="bulk-msg"></div>
         </div>
@@ -257,7 +313,7 @@ $sel = fn($a, $b) => ((string) $a === (string) $b) ? 'selected' : '';
                     <tbody>
                         <?php foreach ($leads as $l):
                             $name = $l['contact_name'] ?: ($l['push_name'] ?: 'Sem nome');
-                            $tm = !empty($l['lead_temperature']) ? ($tempMeta[$l['lead_temperature']] ?? null) : null;
+                            $tm = $tempMeta[LeadTemperatureRules::effective($l['lead_temperature'] ?? null, $l['engagement_score'] !== null ? (int) $l['engagement_score'] : null)] ?? null;
                         ?>
                         <tr data-lead-id="<?= (int) $l['id'] ?>">
                             <td><input type="checkbox" class="form-check-input lead-sel" value="<?= (int) $l['id'] ?>" aria-label="Marcar <?= escape($name) ?>"></td>
@@ -353,8 +409,8 @@ $sel = fn($a, $b) => ((string) $a === (string) $b) ? 'selected' : '';
         </div>
     </div>
     <?php if ($pg['pages'] > 1):
-        $pageUrl = function ($p) use ($ui, $showArchived) {
-            $q = LeadListRules::toQuery($ui) + (!empty($showArchived) ? ['archived' => 1] : []);
+        $pageUrl = function ($p) use ($ui, $viewParam) {
+            $q = LeadListRules::toQuery($ui) + $viewParam;
             if ($p > 1) $q['page'] = $p;
             return baseUrl('crm/leads') . ($q ? '?' . http_build_query($q) : '');
         };
@@ -383,6 +439,7 @@ const BASE = '<?= baseUrl('') ?>';
 // ===== Seleção e ações em massa =====
 const LEADS_TOTAL = <?= (int) $total ?>;
 const LEADS_ARCHIVED = <?= !empty($showArchived) ? 'true' : 'false' ?>;
+const LEADS_UNSUBSCRIBED = <?= $leadView === 'unsubscribed' ? 'true' : 'false' ?>;
 const LEADS_FILTER = <?= json_encode(LeadListRules::toQuery($ui), JSON_UNESCAPED_UNICODE) ?>;
 const BULK_MAX = <?= (int) LeadListRules::BULK_MAX ?>;
 const CSRF_TOKEN = '<?= csrf_token() ?>';
@@ -443,12 +500,13 @@ function runBulk(action, extra, confirmText, btn) {
     const ids = checkedIds();
     if (!ids.length) return;
     const count = bulkAllFiltered ? Math.min(LEADS_TOTAL, BULK_MAX) : ids.length;
-    if (!confirm(confirmText.replace('{n}', count))) return;
+    if (confirmText !== null && !confirm(confirmText.replace('{n}', count))) return;
 
     const fd = new FormData();
     fd.append('action', action);
     fd.append('csrf_token', CSRF_TOKEN);
     if (LEADS_ARCHIVED) fd.append('archived', '1');
+    if (LEADS_UNSUBSCRIBED) fd.append('unsubscribed', '1');
     if (bulkAllFiltered) {
         fd.append('all_filtered', '1');
         Object.keys(LEADS_FILTER).forEach(k => fd.append(k, LEADS_FILTER[k]));
@@ -496,6 +554,28 @@ document.getElementById('bulk-label-remove').addEventListener('click', function 
     if (!p) return;
     if (p.extra.label_name) { bulkMsg('Escolha uma etiqueta que já existe para remover.', false); return; }
     runBulk('remove_label', p.extra, 'Remover a etiqueta "' + p.name + '" de {n} lead(s)?', this);
+});
+document.getElementById('bulk-temp-go').addEventListener('click', function () {
+    const sel = document.getElementById('bulk-temp');
+    if (!sel.value) { bulkMsg('Escolha a temperatura.', false); return; }
+    const name = sel.options[sel.selectedIndex].text;
+    runBulk('set_temperature', { temperature: sel.value }, 'Mudar a temperatura de {n} lead(s) para "' + name + '"?', this);
+});
+document.getElementById('bulk-seq-go').addEventListener('click', function () {
+    const sel = document.getElementById('bulk-seq');
+    if (!sel.value) { bulkMsg('Escolha a sequência.', false); return; }
+    const name = sel.options[sel.selectedIndex].text;
+    runBulk('move_sequence', { sequence_id: sel.value },
+        'Colocar {n} lead(s) na sequência "' + name + '"?\n\nEles saem das sequências do mesmo canal em que estão e começam a nova do primeiro passo (quem já tinha passado por ela recomeça; descadastrados são reativados).', this);
+});
+const bulkDeleteBtn = document.getElementById('bulk-delete');
+if (bulkDeleteBtn) bulkDeleteBtn.addEventListener('click', function () {
+    const n = bulkAllFiltered ? Math.min(LEADS_TOTAL, BULK_MAX) : checkedIds().length;
+    if (!n) return;
+    const typed = prompt('Excluir ' + n + ' lead(s)? Eles somem de Meus Leads, do chat, do CRM e das campanhas, e saem das sequências. Os dados ficam guardados no histórico de exclusões (o administrador vê quem excluiu e quando). Para voltar a usar um lead, importe ou capte de novo.\n\nDigite <?= LeadListRules::DELETE_CONFIRM ?> para confirmar:');
+    if (typed === null) return;
+    if (typed.trim() !== '<?= LeadListRules::DELETE_CONFIRM ?>') { bulkMsg('Exclusão cancelada: digite <?= LeadListRules::DELETE_CONFIRM ?> para confirmar.', false); return; }
+    runBulk('delete', { confirm: typed.trim() }, null, this);
 });
 refreshBulk();
 

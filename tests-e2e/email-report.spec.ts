@@ -90,6 +90,76 @@ test.describe('desktop', () => {
     await page.screenshot({ path: testInfo.outputPath('relatorio-emails.png'), fullPage: true });
   });
 
+  test('cards de WhatsApp e total de mensagens no mesmo período', async ({ page }) => {
+    await login(page);
+    await page.goto(reportUrl());
+    const wa = (key: string) => page.locator(`#whatsapp-totals [data-metric="${key}"]`);
+    await expect(page.locator('#whatsapp-report')).toContainText('10/04/2031 a 11/04/2031');
+    // 5 pela sequência (4 no dia 1 + follow-up do Caio) + 1 da equipe; aviso interno não conta
+    await expect(wa('sent')).toHaveText('6');
+    await expect(page.locator('#whatsapp-totals')).toContainText('5 pela sequência · 1 pela equipe');
+    await expect(wa('reached')).toHaveText('5');
+    await expect(wa('replied')).toHaveText('2');
+    await expect(page.locator('#whatsapp-totals')).toContainText('40% de resposta');
+    await expect(wa('received')).toHaveText('2');
+    await expect(wa('failed')).toHaveText('1');
+    await expect(wa('all_sent')).toHaveText('17');
+    await expect(page.locator('#whatsapp-totals')).toContainText('11 e-mails + 6 WhatsApp');
+
+    // Layout em painéis: e-mails e WhatsApp lado a lado; os destaques ficam no topo, acima deles
+    const emailTop = await page.locator('#email-panel').evaluate(el => el.getBoundingClientRect().top);
+    const waTop = await page.locator('#whatsapp-report').evaluate(el => el.getBoundingClientRect().top);
+    const leadersTop = await page.locator('#email-leaders').evaluate(el => el.getBoundingClientRect().top);
+    expect(Math.abs(waTop - emailTop)).toBeLessThan(2);
+    expect(leadersTop).toBeLessThan(waTop);
+
+    // Só o dia 2: follow-up do Caio + resposta da Bia
+    await page.goto(`/crm/dashboard?period=custom&start=${fx.d2}&end=${fx.d2}`);
+    await expect(wa('sent')).toHaveText('1');
+    await expect(wa('received')).toHaveText('1');
+    await expect(wa('failed')).toHaveText('0');
+  });
+
+  test('layout em painéis: Leads e Valores, depois e-mails e WhatsApp, com todos os blocos', async ({ page }, testInfo) => {
+    await login(page);
+    await page.goto(reportUrl());
+    await expect(page.locator('#cd-subtitle')).toContainText('10/04/2031 a 11/04/2031');
+
+    for (const [id, title] of [['panel-leads', 'Leads'], ['panel-values', 'Valores'], ['email-panel', 'E-mails'], ['whatsapp-report', 'WhatsApp']]) {
+      await expect(page.locator(`#${id} .cd-h`)).toContainText(title);
+      await expect(page.locator(`#${id} .cd-src`)).toContainText('Fonte:');
+    }
+    const top = async (id: string) => (await page.locator(`#${id}`).boundingBox())!.y;
+    // Ordem: filtro no topo → destaques (cards de resumo) → Leads/Valores → E-mails/WhatsApp
+    expect(await top('email-period-form')).toBeLessThan(await top('email-leaders'));
+    expect(await top('email-leaders')).toBeLessThan(await top('panel-leads'));
+    expect(Math.abs(await top('panel-leads') - await top('panel-values'))).toBeLessThan(2);
+    expect(await top('email-panel')).toBeGreaterThan(await top('panel-leads'));
+    await expect(page.locator('#email-period-note')).toContainText('Leads e Valores são de todo o período');
+    // Os 3 destaques continuam com o conteúdo do período
+    await expect(page.locator('#email-leaders [data-leader]')).toHaveCount(3);
+
+    // Os números de leads e valores continuam lá (mesmos dados de antes)
+    for (const key of ['total', 'open', 'converted', 'lost', 'with_label']) {
+      await expect(page.locator(`#panel-leads [data-metric="${key}"]`)).toHaveText(/^\d[\d.]*$/);
+    }
+    for (const key of ['quoted_value', 'converted_value', 'lost_value', 'recovery_value', 'ticket']) {
+      await expect(page.locator(`#panel-values [data-metric="${key}"]`)).toHaveText(/^R\$ [\d.]+,\d{2}$/);
+    }
+
+    // Nenhum bloco sumiu
+    for (const sel of ['#email-leaders', '#email-daily', '#email-steps', '#email-campaigns', '#email-ranking', '#email-how', '#emailTrendChart', '#pieChart', '#trendChart']) {
+      await expect(page.locator(sel)).toHaveCount(1);
+    }
+
+    // Recolher e abrir um painel
+    await page.locator('#panel-leads .cd-toggle').click();
+    await expect(page.locator('#panel-leads-body')).toBeHidden();
+    await page.locator('#panel-leads .cd-toggle').click();
+    await expect(page.locator('#panel-leads-body')).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('dashboard-crm-paineis.png'), fullPage: true });
+  });
+
   test('trocar o período pelos botões e pelas datas', async ({ page }) => {
     await login(page);
     await page.goto(reportUrl());

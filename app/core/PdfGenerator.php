@@ -54,15 +54,15 @@ class PdfGenerator
         if (!self::isAvailable()) {
             throw new \RuntimeException('Gerador de PDF (dompdf) não instalado. Rode: composer require dompdf/dompdf');
         }
-        $fontCache = rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'dompdf-fonts';
-        if (!is_dir($fontCache)) @mkdir($fontCache, 0775, true);
+        // Cache de fontes no projeto, por versão do dompdf e das fontes (ver PdfFontCache).
+        $fontCache = PdfFontCache::dir($chroot);
 
         $options = new Options();
         $options->set('isRemoteEnabled', false);
         $options->set('defaultFont', 'DejaVu Sans');
         $options->set('isHtml5ParserEnabled', true);
         $options->set('chroot', $chroot);
-        if (is_dir($fontCache) && is_writable($fontCache)) {
+        if ($fontCache !== null) {
             $options->set('fontDir', $fontCache);
             $options->set('fontCache', $fontCache);
         }

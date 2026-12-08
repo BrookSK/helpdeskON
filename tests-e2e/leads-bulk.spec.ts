@@ -136,6 +136,41 @@ test.describe('desktop', () => {
     expect(await rowIds(page)).toEqual(['F', 'G']);
   });
 
+  test('descadastrado sai de Ativos (e da contagem) e aparece na aba Descadastrados', async ({ page }) => {
+    php(['unsub', JSON.stringify(fx), 'B', '1']);
+    await login(page, fx.me);
+    await list(page);
+    expect(await rowIds(page)).toEqual(['A', 'C', 'D', 'F']);
+    await expect(page.locator('#leads-count')).toContainText('4');
+    await expect(page.locator('#tab-active')).toHaveClass(/active/);
+
+    // Pela aba (mesmo caminho do usuário), mantendo a busca
+    await Promise.all([page.waitForURL(/unsubscribed=1/), page.locator('#tab-unsubscribed').click()]);
+    await expect(page.locator('#tab-unsubscribed')).toHaveClass(/active/);
+    expect(await rowIds(page)).toEqual(['B']);
+    await expect(page.locator('#leads-count')).toContainText('1');
+
+    // Filtrar dentro da aba continua nela
+    await page.locator('#f-channel').selectOption('phone');
+    await Promise.all([page.waitForURL(/channel=phone/), page.getByRole('button', { name: 'Filtrar' }).click()]);
+    expect(page.url()).toContain('unsubscribed=1');
+    expect(await rowIds(page)).toEqual(['B']);
+    await expect(page.locator('#btn-clear-filters')).toHaveAttribute('href', /unsubscribed=1$/);
+
+    // Ação em massa na aba vale para o descadastrado
+    page.on('dialog', d => { void d.accept(); });
+    await row(page, 'B').locator('.lead-sel').check();
+    await page.locator('#bulk-stage').selectOption(String(fx.cols.Contatado));
+    await page.locator('#bulk-stage-go').click();
+    await expect(page.locator('#bulk-msg')).toContainText('movido');
+    expect(state().B.column).toBe('Contatado');
+
+    // Reativado volta para Ativos
+    php(['unsub', JSON.stringify(fx), 'B', '0']);
+    await list(page);
+    expect(await rowIds(page)).toEqual(['A', 'B', 'C', 'D', 'F']);
+  });
+
   test('ação em massa: marcar leads, mudar de etapa no CRM e conferir o resultado', async ({ page }) => {
     await login(page, fx.me);
     await list(page);

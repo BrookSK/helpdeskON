@@ -430,27 +430,27 @@
                 <div class="row g-2">
                     <div class="col-12">
                         <label class="form-label small mb-1">Necessidade</label>
-                        <textarea id="bf-need" class="form-control form-control-sm" rows="2"></textarea>
+                        <textarea id="mtbf-need" class="form-control form-control-sm" rows="2"></textarea>
                     </div>
                     <div class="col-md-6">
                         <label class="form-label small mb-1">Principal dor</label>
-                        <textarea id="bf-main_pain" class="form-control form-control-sm" rows="2"></textarea>
+                        <textarea id="mtbf-main_pain" class="form-control form-control-sm" rows="2"></textarea>
                     </div>
                     <div class="col-md-6">
                         <label class="form-label small mb-1">Objetivo esperado</label>
-                        <textarea id="bf-expected_goal" class="form-control form-control-sm" rows="2"></textarea>
+                        <textarea id="mtbf-expected_goal" class="form-control form-control-sm" rows="2"></textarea>
                     </div>
                     <div class="col-md-6">
                         <label class="form-label small mb-1">Solução atual</label>
-                        <input type="text" id="bf-current_solution" class="form-control form-control-sm">
+                        <input type="text" id="mtbf-current_solution" class="form-control form-control-sm">
                     </div>
                     <div class="col-md-6">
                         <label class="form-label small mb-1">Faixa de investimento</label>
-                        <input type="text" id="bf-investment_range" class="form-control form-control-sm" placeholder="R$ 0,00" inputmode="numeric" oninput="maskCurrency(this)">
+                        <input type="text" id="mtbf-investment_range" class="form-control form-control-sm" placeholder="R$ 0,00" inputmode="numeric" oninput="maskCurrency(this)">
                     </div>
                     <div class="col-md-4">
                         <label class="form-label small mb-1">Urgência</label>
-                        <select id="bf-urgency" class="form-select form-select-sm">
+                        <select id="mtbf-urgency" class="form-select form-select-sm">
                             <option value="">Selecione</option>
                             <option value="Baixa">Baixa</option>
                             <option value="Média">Média</option>
@@ -460,11 +460,11 @@
                     </div>
                     <div class="col-md-4">
                         <label class="form-label small mb-1">Nível de decisão</label>
-                        <input type="text" id="bf-decision_level" class="form-control form-control-sm">
+                        <input type="text" id="mtbf-decision_level" class="form-control form-control-sm">
                     </div>
                     <div class="col-md-4">
                         <label class="form-label small mb-1">Temperatura</label>
-                        <select id="bf-lead_temperature" class="form-select form-select-sm" onchange="document.getElementById('mt-temperature').value = this.value;">
+                        <select id="mtbf-lead_temperature" class="form-select form-select-sm" onchange="document.getElementById('mt-temperature').value = this.value;">
                             <option value="">—</option>
                             <option value="frio">Frio</option>
                             <option value="morno">Morno</option>
@@ -473,7 +473,7 @@
                     </div>
                     <div class="col-md-4">
                         <label class="form-label small mb-1">Fonte do lead</label>
-                        <select id="bf-lead_source" class="form-select form-select-sm">
+                        <select id="mtbf-lead_source" class="form-select form-select-sm">
                             <option value="">—</option>
                             <option value="telefonema">Telefonema</option>
                             <option value="email">E-mail</option>
@@ -485,15 +485,15 @@
                     </div>
                     <div class="col-md-6">
                         <label class="form-label small mb-1">Principal objeção</label>
-                        <textarea id="bf-main_objection" class="form-control form-control-sm" rows="2"></textarea>
+                        <textarea id="mtbf-main_objection" class="form-control form-control-sm" rows="2"></textarea>
                     </div>
                     <div class="col-md-6">
                         <label class="form-label small mb-1">Próximo passo</label>
-                        <textarea id="bf-next_step" class="form-control form-control-sm" rows="2"></textarea>
+                        <textarea id="mtbf-next_step" class="form-control form-control-sm" rows="2"></textarea>
                     </div>
                     <div class="col-12">
                         <label class="form-label small mb-1">Observações do briefing</label>
-                        <textarea id="bf-notes" class="form-control form-control-sm" rows="2"></textarea>
+                        <textarea id="mtbf-notes" class="form-control form-control-sm" rows="2"></textarea>
                     </div>
                 </div>
                 </div><!-- /.mt-commercial-only (briefing) -->
@@ -573,8 +573,8 @@ function resetMeetingForm() {
     const ptSel = document.getElementById('mt-participants');
     if (ptSel) Array.from(ptSel.options).forEach(o => o.selected = false);
     syncParticipantChecks();
-    const bfTemp = document.getElementById('bf-lead_temperature'); if (bfTemp) bfTemp.value = '';
-    const bfUrg = document.getElementById('bf-urgency'); if (bfUrg) bfUrg.value = '';
+    const bfTemp = document.getElementById('mtbf-lead_temperature'); if (bfTemp) bfTemp.value = '';
+    const bfUrg = document.getElementById('mtbf-urgency'); if (bfUrg) bfUrg.value = '';
     document.querySelectorAll('.mt-new-client').forEach(el => el.style.display = 'none');
     document.getElementById('mt-delete-btn').style.display = 'none';
     document.getElementById('mt-resend-btn').style.display = 'none';
@@ -663,15 +663,15 @@ function fillExternalGuests(list) {
     guests.forEach(g => addExternalGuestRow(g));
 }
 function clearBriefing() {
-    BF_FIELDS.forEach(k => { const el = document.getElementById('bf-' + k); if (el) el.value = ''; });
+    BF_FIELDS.forEach(k => { const el = document.getElementById('mtbf-' + k); if (el) el.value = ''; });
 }
 function fillBriefing(bf) {
     clearBriefing();
     if (!bf) return;
-    BF_FIELDS.forEach(k => { const el = document.getElementById('bf-' + k); if (el && bf[k] != null) el.value = bf[k]; });
+    BF_FIELDS.forEach(k => { const el = document.getElementById('mtbf-' + k); if (el && bf[k] != null) el.value = bf[k]; });
     // Normaliza a faixa de investimento para o formato monetário (BR), inclusive
     // valores antigos salvos "crus" (ex.: "50000" -> "R$ 50.000,00").
-    const inv = document.getElementById('bf-investment_range');
+    const inv = document.getElementById('mtbf-investment_range');
     if (inv && inv.value) maskCurrency(inv);
 }
 
@@ -695,12 +695,12 @@ function urgencyLabel(v) { return URGENCY_TO_LABEL[urgencyEnum(v)] || 'Média'; 
 // Urgência e temperatura são campos únicos (dropdowns do briefing) que também alimentam a reunião.
 // meetingUrgency vem no enum (baixa/media/...); o dropdown do briefing usa o rótulo (Baixa/Média/...).
 function syncInherited(meetingUrgency, meetingTemp) {
-    const bfTemp = document.getElementById('bf-lead_temperature');
+    const bfTemp = document.getElementById('mtbf-lead_temperature');
     const temp = (bfTemp && bfTemp.value) ? bfTemp.value : (meetingTemp || '');
     if (bfTemp) bfTemp.value = temp;
     document.getElementById('mt-temperature').value = temp;
 
-    const bfUrg = document.getElementById('bf-urgency');
+    const bfUrg = document.getElementById('mtbf-urgency');
     // Prioriza o valor já preenchido no briefing; senão usa o da reunião.
     const label = (bfUrg && bfUrg.value) ? bfUrg.value : urgencyLabel(meetingUrgency);
     if (bfUrg) bfUrg.value = label;
@@ -1189,12 +1189,12 @@ function collectPayload() {
     fd.append('meeting_at', document.getElementById('mt-meeting-at').value);
     fd.append('assigned_to', document.getElementById('mt-assigned').value);
     // Urgência e temperatura únicas: sempre vindas dos dropdowns do briefing
-    const bfUrg = document.getElementById('bf-urgency');
+    const bfUrg = document.getElementById('mtbf-urgency');
     const urgVal = urgencyEnum(bfUrg ? bfUrg.value : 'media');
     document.getElementById('mt-urgency').value = urgVal;
     fd.append('urgency', urgVal);
 
-    const bfTemp = document.getElementById('bf-lead_temperature');
+    const bfTemp = document.getElementById('mtbf-lead_temperature');
     const tempVal = bfTemp ? bfTemp.value : document.getElementById('mt-temperature').value;
     document.getElementById('mt-temperature').value = tempVal;
     fd.append('temperature', tempVal);
@@ -1264,7 +1264,7 @@ function collectPayload() {
         fd.append('register_google', document.getElementById('mt-register-google').checked ? '1' : '0');
     }
     // Briefing
-    BF_FIELDS.forEach(k => fd.append('bf_' + k, document.getElementById('bf-' + k).value));
+    BF_FIELDS.forEach(k => fd.append('bf_' + k, document.getElementById('mtbf-' + k).value));
     // Gravação automática: vale o "Gravar automaticamente" da sala de vídeo do
     // sistema. Sem sala do sistema, envia '0' (não há o que gravar).
     const roomMode = document.getElementById('mt-mode-room');
@@ -1494,8 +1494,31 @@ function saveMeeting() {
     fetch(url, { method: 'POST', body: fd, headers: {'X-Requested-With':'XMLHttpRequest'} })
         .then(r => r.json()).then(d => {
             if (d.error) { alert(d.error); return; }
+            // Outra tela abriu o modal (ex.: aba Agendamentos do card do CRM): ela atualiza
+            // o que precisa. Na Agenda, recarrega como sempre.
+            if (typeof window.onMeetingSaved === 'function') { getMeetingModal().hide(); window.onMeetingSaved(d); return; }
             location.reload();
         });
+}
+
+/**
+ * Abre "Nova reunião" já com o lead do CRM como cliente principal (mesmo formulário da
+ * Agenda). Usado pela aba Agendamentos do card. c = {contact_id, name, email, phone, assigned_to}
+ */
+function openMeetingModalForContact(c) {
+    openMeetingModal();
+    if (!c || !c.contact_id) return;
+    document.getElementById('mt-type').value = 'comercial';
+    onMeetingTypeChange();
+    document.getElementById('mt-title').value = 'Reunião — ' + (c.name || 'Cliente');
+    document.getElementById('mt-contact-id').value = c.contact_id;
+    if (c.email) document.getElementById('mt-client-email').value = c.email;
+    if (c.assigned_to) {
+        const as = document.getElementById('mt-assigned');
+        if (as && Array.from(as.options).some(o => o.value === String(c.assigned_to))) as.value = String(c.assigned_to);
+    }
+    addClient({ contact_id: parseInt(c.contact_id, 10), name: c.name || '', email: c.email || '', phone: c.phone || '' });
+    fetch(`${BASE}agenda/briefing/${c.contact_id}`).then(r => r.json()).then(d => { fillBriefing(d.briefing); syncInherited('media', ''); }).catch(() => {});
 }
 
 // Reenvia as notificações (WhatsApp + e-mail) aos participantes/cliente da reunião
@@ -1542,6 +1565,7 @@ function deleteMeeting() {
     fetch(`${BASE}agenda/delete/${id}`, { method: 'POST', body: fd, headers: {'X-Requested-With':'XMLHttpRequest'} })
         .then(r => r.json()).then(d => {
             if (d.error) { alert(d.error); return; }
+            if (typeof window.onMeetingSaved === 'function') { getMeetingModal().hide(); window.onMeetingSaved(d); return; }
             location.reload();
         });
 }

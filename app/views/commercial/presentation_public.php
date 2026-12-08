@@ -1,8 +1,12 @@
 <?php
+// Layout da apresentação: capa escura e seções claras numa coluna central de 840px
+// (modelo apresentacao-on-solutions.html). O conteúdo, os tipos de bloco e a ordem
+// continuam vindo do editor; aqui só muda a forma de mostrar.
 $brandName = 'ON Solutions';
 $appName = htmlspecialchars($brandName, ENT_QUOTES);
 $t = fn($text) => PresentationRules::linkify(htmlspecialchars(PresentationRules::applyVars((string)$text, $vars), ENT_QUOTES));
 $p = fn($text) => nl2br($t($text));
+$h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES);
 $emblem = asset('on-emblem.png') . '?v=2';
 
 // Índice da capa: uma entrada por capítulo (Quem somos, O que fazemos, Clientes, Como fazemos).
@@ -18,6 +22,15 @@ foreach ($sections as $idx => $s) {
     $partOf[$idx] = $m[1];
     $parts[] = ['idx' => $idx, 'title' => $m[1], 'subtitle' => ''];
 }
+
+// Ícones de linha (traço), no estilo do modelo.
+$icons = [
+    'check' => '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+    'x'     => '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    'info'  => '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>',
+    'play'  => '<svg viewBox="0 0 16 16"><path d="M3 1.5v13l11-6.5z"/></svg>',
+];
+$pad = fn($n) => str_pad((string)$n, 2, '0', STR_PAD_LEFT);
 ?>
 <!DOCTYPE html>
 <html lang="pt-BR">
@@ -29,226 +42,239 @@ foreach ($sections as $idx => $s) {
     <?php if ($fav = Config::get('app_favicon')): ?><link rel="icon" href="<?= baseUrl($fav) ?>"><?php endif; ?>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
     <script>document.documentElement.className = 'js';</script>
     <style>
         :root {
-            --bg:#07141b; --bg-1:#0a1b23; --bg-2:#0c222b; --panel:rgba(255,255,255,.035); --panel-h:rgba(94,234,212,.06);
-            --line:rgba(255,255,255,.08); --line-t:rgba(94,234,212,.22);
-            --white:#f2f8f9; --text:#b4c6cb; --muted:#7f979d;
-            --teal:#00bfa6; --teal-2:#14b8a6; --mint:#5eead4; --glow:rgba(0,191,166,.35); --note:#d4ebe7;
-            --sans:'Inter','Segoe UI',system-ui,Arial,sans-serif; --mono:'JetBrains Mono',ui-monospace,Consolas,monospace;
+            --teal: #0e8f7a; --teal-dark: #0a6f60; --teal-bright: #2fd1b0; --mint: #e8f6f2;
+            --ink: #0c1f26; --muted: #51636a; --line: #d5e6e1;
+            --night: #0b2a2e; --night-2: #0d3a3a; --on-night: #e9f5f2; --on-night-muted: #9fc3bb;
+            --font: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+            --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            color-scheme: light;
         }
-        * { box-sizing:border-box; }
-        html { scroll-behavior:smooth; }
-        body { margin:0; background:var(--bg); color:var(--text); font-family:var(--sans); font-size:17px; line-height:1.7; -webkit-font-smoothing:antialiased; }
-        a { color:var(--mint); font-weight:600; text-decoration:underline; text-decoration-color:rgba(94,234,212,.4); text-underline-offset:3px; transition:color .15s; }
-        a:hover { color:var(--white); text-decoration-color:currentColor; text-decoration-thickness:2px; }
-        .wrap { max-width:1320px; margin:0 auto; padding:0 64px; }
-        .preview-bar { background:#fff3cd; color:#7a5b00; text-align:center; padding:8px; font-size:.85rem; position:relative; z-index:2; }
+        * { box-sizing: border-box; }
+        html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+        body { margin: 0; background: #f6fbf9; color: var(--ink); font-family: var(--font); line-height: 1.55; }
+        h1, h2, h3, h4, p, ul, ol { margin: 0; padding: 0; }
+        ul, ol { list-style: none; }
+        a { color: inherit; }
+        main p a, main li a, main td a { color: var(--teal-dark); font-weight: 600; text-underline-offset: 3px; }
+        :focus-visible { outline: 3px solid var(--teal-bright); outline-offset: 3px; }
+        .container { max-width: 840px; margin: 0 auto; padding: 0 20px; }
+        .preview-bar { background: #fff3cd; color: #7a5b00; text-align: center; padding: 8px; font-size: .85rem; position: relative; z-index: 2; }
 
-        /* ================= CAPA ================= */
-        .hero { position:relative; overflow:hidden; min-height:100vh; display:flex; flex-direction:column; justify-content:center; padding:120px 0 90px; text-align:center; color:#fff;
-            background:
-                radial-gradient(ellipse 55% 45% at 50% 0%, rgba(94,234,212,.14) 0%, rgba(94,234,212,0) 70%),
-                radial-gradient(ellipse 70% 60% at 85% 110%, rgba(17,140,118,.55) 0%, rgba(17,140,118,0) 70%),
-                radial-gradient(ellipse 50% 50% at 0% 80%, rgba(14,71,64,.6) 0%, rgba(14,71,64,0) 70%),
-                linear-gradient(170deg, #07141b 0%, #0b1f27 35%, #0d3a37 72%, #10594f 100%); }
-        .hero::before { content:''; position:absolute; inset:0; pointer-events:none;
-            background-image:linear-gradient(rgba(94,234,212,.05) 1px, transparent 1px), linear-gradient(90deg, rgba(94,234,212,.05) 1px, transparent 1px);
-            background-size:64px 64px; mask-image:radial-gradient(ellipse 70% 60% at 50% 40%, #000 0%, transparent 85%); -webkit-mask-image:radial-gradient(ellipse 70% 60% at 50% 40%, #000 0%, transparent 85%); }
-        .hero::after { content:''; position:absolute; left:50%; top:38%; width:720px; height:720px; transform:translate(-50%,-50%); border-radius:50%; pointer-events:none;
-            background:radial-gradient(circle, rgba(0,191,166,.16) 0%, rgba(0,191,166,0) 65%); }
-        .hero .wrap { position:relative; z-index:1; }
-        .hero-brand { display:inline-flex; align-items:center; justify-content:center; gap:30px; margin-bottom:34px; }
-        .hero-brand img { width:clamp(72px, 7.5vw, 112px); height:auto; filter:drop-shadow(0 0 34px var(--glow)); }
-        .hero h1 { margin:0; font-size:clamp(2.8rem, 6.6vw, 5.6rem); line-height:1.05; font-weight:800; letter-spacing:-.035em; color:#fff; }
-        .kicker { display:inline-block; margin:0 0 30px; padding:9px 22px; border:1px solid var(--line-t); border-radius:999px; background:rgba(0,191,166,.08);
-            font-family:var(--mono); font-size:clamp(.82rem, 1.3vw, 1rem); font-weight:500; color:var(--mint); letter-spacing:.02em; }
-        .lead { max-width:820px; margin:0 auto; font-size:clamp(1.05rem, 1.6vw, 1.3rem); line-height:1.7; color:#c5d6da; }
+        /* ---------- Capa ---------- */
+        .logo-mark { width: 56px; height: 56px; flex: none; object-fit: contain; }
+        .hero { position: relative; isolation: isolate; color: #fff; text-align: center; padding: 120px 20px 150px;
+            background: linear-gradient(180deg, #06161b 0%, #09262b 45%, #0a5a52 80%, #0c8a73 100%); overflow: hidden; }
+        .hero::before { content: ""; position: absolute; inset: 0; z-index: -1;
+            background-image: linear-gradient(rgba(255,255,255,.045) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.045) 1px, transparent 1px);
+            background-size: 48px 48px;
+            -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 45%, transparent 90%); mask-image: linear-gradient(180deg, #000 0%, #000 45%, transparent 90%); }
+        .hero-inner { max-width: 640px; margin: 0 auto; }
+        .brand { display: flex; align-items: center; justify-content: center; gap: 14px; margin-bottom: 20px; }
+        .brand h1 { font-size: clamp(40px, 7vw, 60px); font-weight: 800; letter-spacing: -0.035em; line-height: 1; }
+        .badge { display: inline-block; font-family: var(--mono); font-size: 12px; font-weight: 500; color: var(--teal-bright);
+            border: 1px solid rgba(47,209,176,.5); background: rgba(47,209,176,.08); padding: 5px 14px; border-radius: 999px; margin-bottom: 22px; }
+        .hero .lead { font-size: 17px; color: #dff2ed; margin-bottom: 16px; }
+        .hero .desc { font-size: 15.5px; color: #bfe0d8; max-width: 52ch; margin: 0 auto 16px; }
+        .hero .desc:last-of-type { margin-bottom: 40px; }
+        .hero a { color: var(--teal-bright); }
+        .index-label { font-family: var(--mono); font-size: 11px; letter-spacing: .18em; color: rgba(191,224,216,.7); margin-bottom: 12px; }
+        .index { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; text-align: left; }
+        .index a { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 10px; text-decoration: none; font-size: 14px; font-weight: 600; color: #fff;
+            background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.09); transition: border-color .15s ease, background .15s ease; }
+        .index a span { font-family: var(--mono); font-size: 12px; color: var(--teal-bright); }
+        .index a:hover { border-color: rgba(47,209,176,.6); background: rgba(47,209,176,.08); }
+        .scroll-cue { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); width: 22px; height: 34px; border: 1.5px solid rgba(255,255,255,.35); border-radius: 12px; }
+        .scroll-cue::after { content: ""; position: absolute; left: 50%; top: 7px; width: 3px; height: 7px; margin-left: -1.5px; border-radius: 2px; background: rgba(255,255,255,.55); animation: wheel 1.8s ease-in-out infinite; }
+        @keyframes wheel { 0% { transform: translateY(0); opacity: 1; } 70% { transform: translateY(9px); opacity: 0; } 100% { transform: translateY(0); opacity: 0; } }
 
-        .toc { margin:76px auto 0; max-width:1180px; text-align:left; }
-        .toc h3 { margin:0 0 18px; text-align:center; font-family:var(--mono); font-size:.75rem; letter-spacing:.2em; text-transform:uppercase; color:var(--muted); font-weight:500; }
-        .toc ol { list-style:none; margin:0; padding:0; display:grid; grid-template-columns:repeat(2, 1fr); gap:14px; counter-reset:toc; }
-        .toc li { min-width:0; }
-        .toc a { display:flex; gap:16px; align-items:center; height:100%; min-height:78px; min-width:0; padding:18px 20px; border:1px solid var(--line); border-radius:14px; background:rgba(7,20,27,.45); backdrop-filter:blur(6px);
-            color:var(--white); font-weight:600; font-size:.86rem; line-height:1.35; text-decoration:none; transition:border-color .2s, transform .2s, background .2s; }
-        .toc a span { min-width:0; }
-        .toc a::before { counter-increment:toc; content:counter(toc, decimal-leading-zero); flex:0 0 auto; font-family:var(--mono); font-size:.8rem; font-weight:700; color:var(--teal); padding-top:1px; }
-        .toc a:hover { border-color:var(--line-t); background:rgba(0,191,166,.08); transform:translateY(-2px); color:#fff; }
-        .scroll-hint { position:absolute; left:50%; bottom:28px; transform:translateX(-50%); z-index:1; width:26px; height:42px; border:1.5px solid rgba(255,255,255,.25); border-radius:14px; }
-        .scroll-hint::after { content:''; position:absolute; left:50%; top:8px; width:4px; height:8px; margin-left:-2px; border-radius:2px; background:var(--mint); animation:hint 1.8s infinite; }
-        @keyframes hint { 0% { opacity:0; transform:translateY(0); } 40% { opacity:1; } 100% { opacity:0; transform:translateY(14px); } }
+        /* ---------- Seções ---------- */
+        .sec { position: relative; padding: 84px 0; scroll-margin-top: 16px; }
+        .sec--soft { background: radial-gradient(520px 320px at 0% 20%, rgba(47,209,176,.14), transparent 70%), linear-gradient(180deg, #f6fbf9 0%, #eaf6f2 50%, #f6fbf9 100%); }
+        .sec--glow { background: radial-gradient(520px 340px at 100% 70%, rgba(47,209,176,.14), transparent 70%), #f6fbf9; }
+        .sec-head { margin-bottom: 32px; max-width: 640px; }
+        .sec-num { display: block; font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--teal); margin-bottom: 6px; }
+        .sec-head h2 { font-size: 28px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; margin-bottom: 8px; text-wrap: balance; }
+        .sec-head .tagline { color: var(--teal); font-size: 18px; font-weight: 600; margin-bottom: 12px; }
+        .sec-head .sub { color: var(--muted); font-size: 16px; max-width: 60ch; }
+        .sec-head .sub + .sub { margin-top: 10px; }
+        .sec-head--split { margin-bottom: 28px; }
 
-        /* ================= SEÇÕES ================= */
-        .sec { position:relative; padding:130px 0; background:var(--bg-1); overflow:hidden; }
-        .sec.light {
-            --white:#0b1a24; --text:#41545b; --muted:#6b7b83; --mint:#0a8f7d; --note:#24534c;
-            --panel:#ffffff; --panel-h:#ecfaf6; --line:#d7e6e4; --line-t:rgba(0,191,166,.45);
-        }
-        .sec::before { content:''; position:absolute; top:8%; right:-220px; width:640px; height:640px; border-radius:50%; pointer-events:none;
-            background:radial-gradient(circle, rgba(0,191,166,.13) 0%, rgba(0,191,166,0) 70%); }
-        .sec:nth-of-type(even)::before { right:auto; left:-220px; }
-        .sec.light::after { content:''; position:absolute; inset:0; pointer-events:none; opacity:.35;
-            background-image:linear-gradient(rgba(0,191,166,.06) 1px, transparent 1px), linear-gradient(90deg, rgba(0,191,166,.06) 1px, transparent 1px);
-            background-size:56px 56px; mask-image:radial-gradient(ellipse 70% 60% at 50% 30%, #000 0%, transparent 80%); -webkit-mask-image:radial-gradient(ellipse 70% 60% at 50% 30%, #000 0%, transparent 80%); }
-        .sec .wrap { position:relative; z-index:1; }
-        .sec.part-start { padding-top:150px; }
-        .part { display:inline-flex; align-items:center; gap:12px; margin-bottom:42px; font-family:var(--mono); font-size:.78rem; font-weight:700; letter-spacing:.16em; text-transform:uppercase; color:var(--mint); }
-        .sec-head { display:flex; align-items:center; gap:22px; margin-bottom:28px; }
-        .sec-head:not(:has(.num)) { margin-bottom:18px; }
-        .sec-head:not(:has(.num)) h2 { font-size:clamp(1.25rem, 2vw, 1.7rem); font-weight:700; letter-spacing:-.02em; }
-        .num { flex:0 0 auto; font-family:var(--sans); font-weight:900; font-size:clamp(2.8rem, 5vw, 4.4rem); line-height:.85; letter-spacing:-.04em;
-            background:linear-gradient(180deg, var(--mint) 0%, rgba(0,191,166,.15) 100%); -webkit-background-clip:text; background-clip:text; color:transparent; }
-        .sec h2 { margin:0; color:var(--white); font-size:clamp(2rem, 4vw, 3.3rem); line-height:1.08; font-weight:800; letter-spacing:-.035em; max-width:1000px; }
-        .sec-head + .sub, .sec-head + .body { margin-top:0; }
-        .sub { max-width:980px; margin:0 0 22px; font-size:clamp(1.15rem, 1.8vw, 1.4rem); line-height:1.5; font-weight:500; color:var(--mint); }
-        .body { max-width:980px; font-size:1.1rem; line-height:1.8; color:var(--text); }
-        .block { margin-top:52px; }
-        .sec-head + .block { margin-top:40px; }
+        /* Texto + vídeo (ex.: Quem somos) */
+        .qs-top { display: grid; grid-template-columns: 1.05fr 1fr; gap: 40px; align-items: center; }
+        .qs-top--single { grid-template-columns: 1fr; }
+        .qs-lead { font-size: 19px; line-height: 1.5; font-weight: 500; color: var(--ink); margin-bottom: 14px; text-wrap: pretty; }
+        .qs-body { font-size: 15.5px; color: var(--muted); }
+        .qs-body + .qs-body { margin-top: 10px; }
+        .qs-note { display: inline-flex; align-items: center; gap: 10px; margin-top: 22px; padding: 8px 16px 8px 8px; border-radius: 999px;
+            background: var(--mint); border: 1px solid #b9ddd2; font-size: 14.5px; font-weight: 500; }
+        .qs-note.is-long { border-radius: 16px; align-items: flex-start; padding: 12px 16px 12px 10px; }
+        .qs-note .dot { flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--teal); display: grid; place-items: center; }
+        .qs-note .dot svg { width: 15px; height: 15px; fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+        .video { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 6px; aspect-ratio: 16 / 9; padding: 20px; border-radius: 18px;
+            background: linear-gradient(145deg, #e8f6f2 0%, #d6efe7 100%); border: 1px solid #b9ddd2; box-shadow: 0 14px 34px rgba(14,143,122,.12); }
+        .play { width: 52px; height: 52px; border-radius: 50%; background: var(--teal); display: grid; place-items: center; margin-bottom: 6px; box-shadow: 0 0 0 8px rgba(14,143,122,.14); }
+        .play svg { width: 18px; height: 18px; fill: #fff; margin-left: 2px; }
+        .video strong { font-size: 15px; }
+        .video span { font-size: 12.5px; color: var(--muted); max-width: 36ch; }
+        .inst-video { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 18px; background: #0b1a24; border: 1px solid #b9ddd2; box-shadow: 0 14px 34px rgba(14,143,122,.12); }
 
-        /* Indicadores: faixa única, sem card */
-        .stats { display:grid; grid-template-columns:repeat(3, 1fr); gap:0; text-align:center; padding:56px 20px 50px; border-radius:28px;
-            background:linear-gradient(160deg, #0a8f7d 0%, #0d6e62 55%, #0b5a51 100%); }
-        .stat { padding:12px 22px; }
-        .stat + .stat { border-left:1px solid rgba(255,255,255,.18); }
-        .stat strong { display:block; font-size:clamp(3.2rem, 6vw, 5rem); line-height:.95; font-weight:800; letter-spacing:-.04em; margin-bottom:12px; color:#fff; }
-        .stat span { color:rgba(255,255,255,.86); font-size:1.05rem; font-weight:500; }
+        /* Lista curta: cartões numerados */
+        .pillars { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 44px; }
+        .sec-head + .pillars, .sec-head + .sides, .sec-head + .panel { margin-top: 0; }
+        .pillars--2 { grid-template-columns: repeat(2, 1fr); }
+        .pillars--1 { grid-template-columns: 1fr; }
+        .pillar { position: relative; background: #fff; border: 1px solid var(--line); border-radius: 18px; padding: 22px 20px 20px; min-width: 0; }
+        .pillar::before { content: ""; position: absolute; left: 20px; right: 20px; top: -1px; height: 3px; border-radius: 0 0 3px 3px; background: linear-gradient(90deg, var(--teal), var(--teal-bright)); }
+        .pillar .ico { margin-bottom: 14px; }
+        .pillar-n { position: absolute; top: 20px; right: 18px; font-family: var(--mono); font-size: 12px; font-weight: 600; color: #9ccfc3; }
+        .pillar h3 { font-size: 16px; font-weight: 700; margin-bottom: 6px; padding-right: 26px; }
+        .pillar p { font-size: 14px; color: var(--muted); }
 
-        /* Etapas — layout A: linha do tempo (estratégia) */
-        .steps { display:grid; gap:8px 36px; counter-reset:step; position:relative; }
-        .steps-line { grid-template-columns:repeat(4, 1fr); }
-        .steps-line::before { content:''; position:absolute; left:8px; right:8px; top:17px; height:2px; background:linear-gradient(90deg, #0a8f7d, rgba(10,143,125,.2)); pointer-events:none; }
-        .step { position:relative; padding:0; text-align:left; background:none; border:none; }
-        .steps-line .step::before { counter-increment:step; content:counter(step, decimal-leading-zero); display:flex; align-items:center; justify-content:center; width:36px; height:36px; margin:0 0 22px;
-            border-radius:50%; background:#0a8f7d; color:#fff; font-family:var(--mono); font-weight:700; font-size:.8rem; position:relative; z-index:1; box-shadow:0 0 0 6px var(--sec-bg, #f4faf8); }
-        .step strong { display:block; color:var(--white); font-size:1.18rem; font-weight:700; margin-bottom:8px; letter-spacing:-.01em; }
-        .step p { margin:0; color:var(--text); font-size:.98rem; line-height:1.65; }
+        /* Indicadores */
+        .stats-sec { position: relative; padding: 8px 0 84px; background: #f6fbf9; }
+        .stats { display: grid; grid-template-columns: repeat(3, 1fr); border-radius: 22px; background: linear-gradient(135deg, #0f9a82 0%, #0a6b5c 100%); color: #fff; text-align: center; padding: 36px 12px; }
+        .stat { padding: 4px 16px; min-width: 0; }
+        .stat + .stat { border-left: 1px solid rgba(255,255,255,.22); }
+        .stat b { display: block; font-size: clamp(36px, 6vw, 52px); font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+        .stat span { font-size: 14.5px; color: rgba(255,255,255,.85); }
+        .stats a { color: #fff; }
 
-        /* Etapas — layout B: índice editorial (tecnologia) */
-        .steps-rail { grid-template-columns:repeat(2, minmax(0, 1fr)); gap:42px 72px; }
-        .steps-rail .step { display:grid; grid-template-columns:4.6rem minmax(0, 1fr); column-gap:8px; row-gap:6px; padding-top:8px; border-top:1px solid var(--line); }
-        .steps-rail .step::before { counter-increment:step; content:counter(step, decimal-leading-zero); grid-column:1; grid-row:1 / span 2; align-self:start;
-            display:block; width:auto; height:auto; margin:0; padding:0; border-radius:0; background:none; box-shadow:none;
-            color:#0a8f7d; font-family:var(--sans); font-weight:800; font-size:clamp(1.9rem, 2.6vw, 2.6rem); line-height:1; letter-spacing:-.04em; }
-        .steps-rail .step strong { grid-column:2; margin:4px 0 0; font-size:1.28rem; }
-        .steps-rail .step p { grid-column:2; }
+        /* Lista longa: dois painéis lado a lado */
+        .sides { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+        .plus { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 40px; height: 40px; border-radius: 50%; background: #fff; border: 1px solid var(--line);
+            color: var(--teal); display: grid; place-items: center; font-size: 22px; font-weight: 600; line-height: 1; z-index: 2; box-shadow: 0 4px 14px rgba(12,31,38,.08); }
+        .panel { display: flex; flex-direction: column; border-radius: 20px; padding: 28px 26px 24px; min-width: 0; }
+        .panel--light { background: #fff; border: 1px solid var(--line); }
+        .panel--dark { background: linear-gradient(160deg, var(--night) 0%, var(--night-2) 100%); color: var(--on-night); border: 1px solid transparent; }
+        .panel--wide ul { display: grid; grid-template-columns: 1fr 1fr; column-gap: 28px; }
+        .panel--wide .item:nth-child(2) { border-top: 0; }
+        .item { display: grid; grid-template-columns: 40px 1fr; gap: 14px; align-items: start; padding: 14px 0; border-top: 1px solid var(--line); }
+        .item:first-child { border-top: 0; }
+        .panel--dark .item { border-top-color: rgba(255,255,255,.12); }
+        .panel--dark .item:first-child { border-top: 0; }
+        .ico { width: 40px; height: 40px; border-radius: 12px; background: var(--mint); color: var(--teal-dark); display: grid; place-items: center; }
+        .panel--dark .ico { background: rgba(255,255,255,.09); color: #fff; }
+        .ico svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+        .ico--x { background: #fdecec; color: #c24141; }
+        .item h4 { font-size: 16px; font-weight: 600; margin-bottom: 2px; }
+        .item p { font-size: 14.5px; color: var(--muted); }
+        .panel--dark .item p { color: var(--on-night-muted); }
+        .panel--dark a { color: var(--teal-bright); }
+
+        /* Botão */
+        .btn { display: inline-block; padding: 12px 24px; border-radius: 999px; background: var(--teal); color: #fff; font-weight: 600; font-size: 15px; text-decoration: none;
+            box-shadow: 0 8px 20px rgba(14,143,122,.25); transition: background .15s ease, transform .15s ease; }
+        .btn:hover { background: var(--teal-dark); transform: translateY(-1px); }
 
         /* Clientes */
-        .cards { display:grid; grid-template-columns:repeat(4, 1fr); gap:18px; }
-        .card { padding:26px 22px 24px; border:1px solid var(--line); border-radius:18px; background:var(--panel); transition:transform .2s, border-color .2s, box-shadow .2s; }
-        .card .logo { width:96px; height:96px; object-fit:cover; object-position:center; background:#fff; border:1px solid var(--line); border-radius:50%; margin-bottom:16px; display:block; padding:0; }
-        .card strong { display:block; color:var(--white); font-size:1.12rem; font-weight:700; margin-bottom:10px; letter-spacing:-.015em; }
-        .card p { margin:0; color:var(--text); font-size:.95rem; line-height:1.65; }
-        .sec.light .card:hover { transform:translateY(-3px); border-color:var(--line-t); box-shadow:0 12px 28px rgba(10,143,125,.08); }
-        .card.more { display:flex; flex-direction:column; justify-content:center; min-height:100%; padding:28px 20px; background:linear-gradient(160deg, #0a8f7d 0%, #0d6e62 100%); text-align:center; border-color:transparent; }
-        .card.more strong, .card.more p { color:#fff; }
-        .card.more strong { font-size:clamp(2.6rem, 4vw, 3.6rem); margin-bottom:8px; }
-        .card.more p { font-size:1.05rem; opacity:.92; }
+        .clients { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+        .client { display: flex; flex-direction: column; background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 18px 16px 16px; min-width: 0; }
+        .client .logo { width: 52px; height: 52px; border-radius: 50%; border: 1px solid var(--line); background: #f4faf8; display: grid; place-items: center; overflow: hidden;
+            font-size: 15px; font-weight: 800; color: var(--teal-dark); margin-bottom: 12px; }
+        .client .logo img { width: 100%; height: 100%; object-fit: cover; }
+        .client h3 { font-size: 15px; font-weight: 700; margin-bottom: 6px; }
+        .client p { font-size: 13px; color: var(--muted); line-height: 1.5; }
+        .metrics { margin-top: auto; padding-top: 12px; display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 12.5px; font-weight: 600; color: var(--teal-dark); }
+        .client p.metrics { font-size: 12.5px; color: var(--teal-dark); }
+        .metrics span:last-child { color: var(--muted); font-weight: 500; }
+        .client--total { justify-content: center; align-items: center; text-align: center; color: #fff; background: linear-gradient(145deg, #0f9a82 0%, #0a6b5c 100%); border-color: transparent; }
+        .client--total b { font-size: 40px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; }
+        .client--total span { font-size: 14px; color: rgba(255,255,255,.88); max-width: 14ch; }
+
+        /* Etapas: linha do tempo */
+        .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
+        .step { position: relative; min-width: 0; }
+        .step-dot { position: relative; display: flex; align-items: center; margin-bottom: 14px; }
+        .step-dot b { flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--teal); color: #fff; display: grid; place-items: center; font-family: var(--mono); font-size: 11px; font-weight: 600; z-index: 1; }
+        .step-dot::after { content: ""; flex: 1; height: 1px; background: #9ccfc3; margin: 0 -20px 0 4px; }
+        .step:last-child .step-dot::after { display: none; }
+        .step h3 { font-size: 16px; font-weight: 700; margin-bottom: 6px; }
+        .step p { font-size: 14px; color: var(--muted); }
+
+        /* Etapas: índice em duas colunas */
+        .tech { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 40px; }
+        .tech-item { display: grid; grid-template-columns: 56px 1fr; gap: 12px; align-items: start; padding: 18px 0; border-top: 2px solid #cfe5df; min-width: 0; }
+        .tech-item b { font-size: 34px; font-weight: 700; letter-spacing: -0.03em; line-height: 1; color: var(--teal); font-variant-numeric: tabular-nums; }
+        .tech-item h3 { font-size: 16px; font-weight: 700; margin-bottom: 2px; }
+        .tech-item p { font-size: 14.5px; color: var(--muted); }
 
         /* Tabelas */
-        .table-wrap { overflow-x:auto; border:1px solid var(--line); border-radius:18px; background:var(--panel); }
-        table { width:100%; border-collapse:collapse; font-size:1rem; }
-        th { text-align:left; padding:20px 26px; font-family:var(--mono); font-size:.74rem; letter-spacing:.12em; text-transform:uppercase; font-weight:700; color:var(--mint);
-            background:rgba(0,191,166,.08); border-bottom:1px solid var(--line-t); white-space:nowrap; }
-        td { padding:20px 26px; border-top:1px solid var(--line); vertical-align:top; color:var(--text); }
-        tbody tr:first-child td { border-top:none; }
-        td:first-child { font-weight:700; color:var(--white); }
-        tbody tr { transition:background .15s; }
-        tbody tr:hover { background:rgba(0,191,166,.05); }
-        table.cmp th:first-child { color:var(--muted); background:rgba(255,255,255,.03); border-bottom-color:var(--line); }
-        table.cmp td:first-child { font-weight:400; color:var(--muted); }
-        table.cmp td:last-child { color:var(--white); font-weight:600; }
+        .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 16px; background: #fff; }
+        table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
+        th { text-align: left; padding: 14px 18px; font-family: var(--mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; font-weight: 600; color: var(--teal-dark);
+            background: var(--mint); border-bottom: 1px solid var(--line); white-space: nowrap; }
+        td { padding: 14px 18px; border-top: 1px solid var(--line); vertical-align: top; color: var(--muted); }
+        tbody tr:first-child td { border-top: none; }
+        td:first-child { font-weight: 600; color: var(--ink); }
+        table.cmp th:first-child { color: var(--muted); background: #f4f8f9; }
+        table.cmp td:first-child { font-weight: 400; color: var(--muted); }
+        table.cmp td:last-child { color: var(--ink); font-weight: 600; }
 
-        /* Listas em blocos leves */
-        ul.list { margin:0; padding:0; list-style:none; display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:14px 16px; counter-reset:item; }
-        ul.list.tight { grid-template-columns:repeat(3, minmax(0, 1fr)); max-width:none; }
-        ul.list li { position:relative; padding:22px 22px 20px 22px; border:1px solid var(--line); border-radius:16px; background:var(--panel); color:var(--white); font-weight:600; font-size:1.05rem; line-height:1.45; transition:transform .2s, border-color .2s, box-shadow .2s; }
-        .sec.light ul.list li:hover { transform:translateY(-2px); border-color:var(--line-t); box-shadow:0 10px 24px rgba(10,143,125,.07); }
-        ul.list.tight li { padding-top:20px; }
-        ul.list.tight li::before { counter-increment:item; content:counter(item, decimal-leading-zero); display:block; width:fit-content; margin:0 0 12px; padding:4px 10px; border-radius:999px; background:rgba(0,191,166,.12); color:#0a8f7d; font:700 .75rem/1 var(--mono); }
-        ul.list:not(.tight):not(.dont) li::before { content:''; position:absolute; left:0; top:18px; bottom:18px; width:3px; border-radius:3px; background:var(--teal); }
-        ul.list li small { display:block; color:var(--text); font-weight:400; font-size:.95rem; margin-top:6px; line-height:1.55; }
-        ul.list.dont li::before { content:''; position:absolute; left:18px; top:22px; width:10px; height:10px; border-radius:50%; background:#f87171; }
-        .sec.light table.cmp th:first-child { background:#f4f8f9; }
-
-        /* Observação */
-        .note { margin-top:40px; display:flex; align-items:flex-start; gap:14px; max-width:1100px; padding:22px 24px; border:1px solid var(--line-t); border-radius:16px;
-            background:linear-gradient(120deg, rgba(0,191,166,.12) 0%, rgba(0,191,166,.03) 100%); color:var(--note); font-size:1rem; line-height:1.7; }
-        .note::before { content:'i'; flex:0 0 28px; width:28px; height:28px; display:flex; align-items:center; justify-content:center; margin-top:2px; border-radius:50%; background:#0a8f7d; color:#fff; font:700 .85rem/1 var(--mono); }
-        .note > div { min-width:0; }
-
-        /* Fechamento */
-        /* Texto + vídeo institucional lado a lado */
-        .split { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); gap:56px; align-items:center; }
-        .split ul.list.tight { grid-template-columns:minmax(0, 1fr); }
-        .split .body, .split .sub { max-width:none; }
-        .split-video { position:relative; }
-        .inst-video { display:block; width:100%; aspect-ratio:16 / 9; object-fit:cover; border-radius:18px; background:#0b1a24; border:1px solid var(--line); box-shadow:0 18px 40px rgba(10,143,125,.14); }
-        .video-slot { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; width:100%; aspect-ratio:16 / 9; padding:24px; text-align:center;
-            border:2px dashed rgba(10,143,125,.45); border-radius:18px; background:rgba(0,191,166,.06); color:#41545b; }
-        .video-slot strong { color:#0b1a24; font-size:1.1rem; }
-        .video-slot span { font-size:.92rem; line-height:1.5; max-width:340px; }
-        .video-slot .video-slot-icon { display:flex; align-items:center; justify-content:center; width:56px; height:56px; border-radius:50%; background:#0a8f7d; color:#fff; font-size:1.3rem; }
-        .sec.cta { text-align:center; background:#fff; }
-        .sec.light.cta .contacts div { background:#fff; color:#0b1a24; border:1px solid var(--line); box-shadow:0 6px 18px rgba(10,143,125,.06); }
-        .cta-action { margin-top:44px; text-align:center; }
-        .cta-btn { display:inline-block; padding:18px 44px; border-radius:999px; background:#0a8f7d; color:#fff; font-size:1.1rem; font-weight:700; text-decoration:none; letter-spacing:-.01em;
-            box-shadow:0 10px 26px rgba(10,143,125,.28); transition:transform .15s, box-shadow .15s, background .15s; }
-        .cta-btn:hover { background:#087a6a; color:#fff; transform:translateY(-2px); box-shadow:0 14px 32px rgba(10,143,125,.34); }
-        .sec.cta .sec-head { justify-content:center; }
-        .sec.cta .sub, .sec.cta .body { margin-left:auto; margin-right:auto; }
-        .contacts { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:14px; text-align:left; }
-        .contacts div { padding:24px 26px; border:1px solid var(--line); border-radius:14px; background:rgba(7,20,27,.5); color:var(--white); font-weight:600; }
-        .contacts span { display:block; font-family:var(--mono); font-size:.72rem; color:var(--mint); text-transform:uppercase; letter-spacing:.12em; margin-bottom:8px; }
+        /* Chamada final */
+        .cta { position: relative; text-align: center; padding: 84px 0 96px; background: radial-gradient(520px 320px at 0% 80%, rgba(47,209,176,.14), transparent 70%), #f6fbf9; }
+        .cta h2 { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-bottom: 10px; }
+        .cta .cta-sub { color: var(--teal); font-size: 17px; font-weight: 500; margin: 0 auto 24px; max-width: 52ch; }
+        .cta .cta-body { color: var(--muted); font-size: 15.5px; margin: 0 auto 24px; max-width: 60ch; }
+        .contacts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; text-align: left; margin: 0 auto 28px; max-width: 720px; }
+        .contacts div { padding: 16px 18px; border: 1px solid var(--line); border-radius: 14px; background: #fff; font-weight: 600; color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
+        .contacts span { display: block; font-family: var(--mono); font-size: 11px; color: var(--teal); text-transform: uppercase; letter-spacing: .12em; margin-bottom: 6px; }
 
         /* Rodapé */
-        .footer { padding:80px 0 56px; text-align:center; border-top:1px solid #e3eeec; background:#fff; }
-        .footer img { width:56px; height:auto; }
-        .footer strong { display:block; margin:14px 0 6px; color:#0b1a24; font-size:1.35rem; font-weight:800; letter-spacing:-.03em; }
-        .footer span { color:#6b7b83; font-size:.85rem; }
+        footer { background: #fff; border-top: 1px solid var(--line); text-align: center; padding: 40px 20px 36px; }
+        footer .logo-mark { width: 40px; height: 40px; margin: 0 auto 10px; display: block; }
+        footer strong { display: block; font-size: 15px; font-weight: 700; }
+        footer small { display: block; margin-top: 4px; font-size: 12.5px; color: var(--muted); }
 
         /* Entrada suave das seções */
-        .js .reveal { opacity:0; transform:translateY(28px); transition:opacity .7s ease, transform .7s ease; }
-        .js .reveal.in { opacity:1; transform:none; }
+        .js .reveal { opacity: 0; transform: translateY(20px); transition: opacity .6s ease, transform .6s ease; }
+        .js .reveal.in { opacity: 1; transform: none; }
 
         /* Pré-visualização: seções ocultas */
-        .sec[data-hidden] .wrap { opacity:.3; }
-        .sec[data-hidden]::after { content:'Oculta para o cliente'; position:absolute; top:24px; right:28px; background:#6b7088; color:#fff; font-size:.75rem; padding:5px 12px; border-radius:6px; }
+        [data-hidden] > .container, [data-hidden] > .hero-inner { opacity: .3; }
+        [data-hidden]::after { content: 'Oculta para o cliente'; position: absolute; top: 20px; right: 24px; background: #6b7088; color: #fff; font-size: .75rem; padding: 5px 12px; border-radius: 6px; }
 
-        @media (max-width:1100px) {
-            .cards { grid-template-columns:repeat(2, minmax(0, 1fr)); }
-            .steps-line { grid-template-columns:repeat(2, minmax(0, 1fr)); }
-            .steps-line::before { display:none; }
+        /* Responsivo */
+        @media (max-width: 860px) {
+            .sec { padding: 56px 0; }
+            .qs-top { grid-template-columns: 1fr; gap: 28px; }
+            .pillars, .pillars--2 { grid-template-columns: 1fr; margin-top: 32px; }
+            .sides { grid-template-columns: 1fr; gap: 20px; }
+            .plus { display: none; }
+            .panel--wide ul { grid-template-columns: 1fr; }
+            .panel--wide .item:nth-child(2) { border-top: 1px solid var(--line); }
+            .clients { grid-template-columns: repeat(2, 1fr); }
+            .steps { grid-template-columns: 1fr; gap: 0; }
+            .step { padding: 0 0 22px 44px; }
+            .step-dot { position: absolute; left: 0; top: 0; bottom: 0; flex-direction: column; margin: 0; }
+            .step-dot::after { width: 1px; height: auto; flex: 1; margin: 4px 0 0; }
+            .tech { grid-template-columns: 1fr; gap: 0; }
+            .hero { padding: 88px 20px 120px; }
         }
-        @media (max-width:900px) {
-            .wrap { padding:0 28px; }
-            .sec { padding:90px 0; }
-            .sec-head { flex-direction:column; align-items:flex-start; gap:10px; }
-            .cards, .steps-line, .steps-rail, ul.list, ul.list.tight, .stats, .toc ol { grid-template-columns:minmax(0,1fr); }
-            .stat + .stat { border-left:none; border-top:1px solid rgba(255,255,255,.18); }
-            .steps-line::before { display:none; }
-            .hero-brand { flex-direction:column; gap:20px; }
-            .split { grid-template-columns:minmax(0, 1fr); gap:36px; }
+        @media (max-width: 520px) {
+            .index { grid-template-columns: 1fr; }
+            .clients { grid-template-columns: 1fr; }
+            .stats { grid-template-columns: 1fr; padding: 24px 12px; }
+            .stat + .stat { border-left: 0; border-top: 1px solid rgba(255,255,255,.22); margin-top: 14px; padding-top: 18px; }
+            .panel { padding: 22px 18px 18px; }
+            th, td { padding: 12px 14px; }
         }
-        @media (max-width:560px) {
-            body { font-size:16px; }
-            .wrap { padding:0 20px; }
-            .hero { padding:90px 0 80px; }
-            .sec { padding:70px 0; }
-            .stat { padding:18px 12px; }
-            .stat + .stat { border-left:none; border-top:1px solid rgba(255,255,255,.18); }
-            .card { padding:26px 22px; }
-            .steps-line::before { display:none; }
-            ul.list li { padding:20px 18px; }
-            th, td { padding:14px 16px; }
-            .note { padding:18px; }
+        @media (prefers-reduced-motion: reduce) {
+            html { scroll-behavior: auto; }
+            .scroll-cue::after { animation: none; }
+            .btn { transition: none; }
+            .js .reveal { opacity: 1; transform: none; transition: none; }
         }
-        @media print { .preview-bar, .scroll-hint { display:none; } .js .reveal { opacity:1; transform:none; } .hero { min-height:auto; }
-            /* PDF sem o vídeo: a seção volta ao layout de uma coluna, como antes. */
-            .split-video { display:none !important; }
-            .split { display:block; }
-            .split ul.list.tight { grid-template-columns:repeat(3, minmax(0, 1fr)); } }
+        @media print {
+            .preview-bar, .scroll-cue { display: none; }
+            .js .reveal { opacity: 1; transform: none; }
+            /* PDF sem o vídeo: a seção volta a uma coluna. */
+            .qs-video { display: none !important; }
+            .qs-top { grid-template-columns: 1fr; }
+        }
     </style>
 </head>
 <body>
@@ -256,131 +282,229 @@ foreach ($sections as $idx => $s) {
     <div class="preview-bar">Pré-visualização interna — <?= PresentationRules::isPublished($presentation) ? 'o link público está ativo.' : 'o link público ainda está desativado.' ?></div>
     <?php endif; ?>
 
-    <main>
-            <?php
-            // Fundo claro com variação de tom. Escuro só na capa, CTA e rodapé.
-            $lightTones = ['#f7fbfb', '#eef8f5', '#ffffff', '#e7f4f0', '#f4faf8'];
-            $lightN = 0;
-            $prevBottom = '#d9f1ec';
-            $prevDark = true;
-            $stepsN = 0;
-            ?>
-        <?php foreach ($sections as $idx => $s): ?>
-            <?php if ($s['type'] === 'divider') continue; ?>
-            <?php $hiddenAttr = empty($s['visible']) ? ' data-hidden="1"' : ''; ?>
+    <?php
+    $tone = 0;    // alterna os dois fundos claros do modelo
+    $stepsN = 0;  // 1º bloco de etapas: linha do tempo; 2º: índice em duas colunas
+    $heroDone = false;
+    ?>
+    <?php foreach ($sections as $idx => $s): ?>
+        <?php if ($s['type'] === 'divider') continue; ?>
+        <?php
+        $hiddenAttr = empty($s['visible']) ? ' data-hidden="1"' : '';
+        $items = $s['items'] ?? [];
+        ?>
 
-            <?php if ($s['type'] === 'hero'): ?>
-            <section class="hero" id="sec-<?= (int)$idx ?>"<?= $hiddenAttr ?>>
-                <div class="wrap">
-                    <div class="hero-brand">
-                        <img src="<?= $emblem ?>" alt="">
-                        <h1><?= $t($s['title']) ?></h1>
-                    </div>
-                    <div><?php if ($s['subtitle'] !== ''): ?><p class="kicker"><?= $t($s['subtitle']) ?></p><?php endif; ?></div>
-                    <?php if ($s['body'] !== ''): ?><p class="lead"><?= $p($s['body']) ?></p><?php endif; ?>
-                    <?php if ($parts): ?>
-                    <nav class="toc">
-                        <h3>Conteúdo</h3>
-                        <ol><?php foreach ($parts as $part): ?><li><a href="#sec-<?= (int)$part['idx'] ?>"><span><?= $t($part['title']) ?></span></a></li><?php endforeach; ?></ol>
-                    </nav>
-                    <?php endif; ?>
+        <?php if ($s['type'] === 'hero'): $paras = PresentationLayout::paragraphs((string)$s['body']); $lead = array_shift($paras); ?>
+        <header class="hero" id="sec-<?= (int)$idx ?>"<?= $hiddenAttr ?>>
+            <div class="hero-inner">
+                <div class="brand">
+                    <img class="logo-mark" src="<?= $emblem ?>" alt="">
+                    <h1><?= $t($s['title']) ?></h1>
                 </div>
-                <span class="scroll-hint" aria-hidden="true"></span>
-            </section>
-            <?php continue; endif; ?>
+                <?php if ($s['subtitle'] !== ''): ?><span class="badge"><?= $t($s['subtitle']) ?></span><?php endif; ?>
+                <?php if ($lead !== null): ?><p class="lead"><?= $p($lead) ?></p><?php endif; ?>
+                <?php foreach ($paras as $para): ?><p class="desc"><?= $p($para) ?></p><?php endforeach; ?>
+                <?php if ($parts): ?>
+                <nav aria-label="Conteúdos">
+                    <p class="index-label">CONTEÚDOS</p>
+                    <div class="index"><?php foreach ($parts as $k => $part): ?><a href="#sec-<?= (int)$part['idx'] ?>"><span><?= $pad($k + 1) ?></span><?= $t($part['title']) ?></a><?php endforeach; ?></div>
+                </nav>
+                <?php endif; ?>
+            </div>
+            <div class="scroll-cue" aria-hidden="true"></div>
+        </header>
+        <?php if (!$heroDone): $heroDone = true; ?><main><?php endif; ?>
+        <?php continue; endif; ?>
 
-            <?php
-            $num = '';
-            $title = $s['title'];
-            if (preg_match('/^(\d+)\.\s+(.+)$/u', $title, $m)) { $num = str_pad($m[1], 2, '0', STR_PAD_LEFT); $title = $m[2]; }
-            $isCta = $s['type'] === 'cta';
-            // A chamada final ("Vamos conversar") tem fundo branco, como o rodapé.
-            $dark = false;
-            if ($isCta) {
-                $body = $bottom = '#ffffff';
-                $top = $prevDark ? '#d9f1ec' : $prevBottom;
-            } else {
-                $body = $bottom = $lightTones[$lightN++ % count($lightTones)];
-                $top = $prevDark ? '#d9f1ec' : $prevBottom;
-            }
-            $bg = "background:linear-gradient(180deg, {$top} 0, {$body} 160px, {$body} calc(100% - 160px), {$bottom} 100%);";
-            $prevBottom = $bottom;
-            $prevDark = $dark;
-            $classes = 'sec' . ($isCta ? ' cta' : '') . ($dark ? '' : ' light') . (isset($partOf[$idx]) ? ' part-start' : '');
-            ?>
-            <section class="<?= $classes ?>" id="sec-<?= (int)$idx ?>" style="<?= $bg ?><?= $dark ? '' : '--sec-bg:' . $body . ';' ?>"<?= $hiddenAttr ?>>
-                <div class="wrap reveal">
-                    <?php
-                    // Vídeo institucional: texto à esquerda, vídeo (16:9) à direita.
-                    $video = in_array($s['type'], PresentationRules::VIDEO_TYPES, true) ? PresentationRules::safeVideo($s['video'] ?? '') : '';
-                    $videoSrc = $video !== '' ? preg_replace('#(?<!:)/{2,}#', '/', str_replace('\\', '/', baseUrl($video))) : '';
-                    // Sem vídeo ainda: o quadro reservado aparece só na pré-visualização
-                    // interna; o cliente nunca vê um espaço vazio.
-                    $videoSlot = $videoSrc === '' && $isPreview && PresentationRules::wantsVideoLayout($s);
-                    $split = $videoSrc !== '' || $videoSlot;
-                    ?>
-                    <?php if ($split): ?><div class="split"><div class="split-text"><?php endif; ?>
-                    <?php if ($s['type'] !== 'stats' && ($num !== '' || $title !== '')): ?>
-                    <div class="sec-head">
-                        <?php if ($num !== ''): ?><span class="num"><?= $num ?></span><?php endif; ?>
-                        <?php if ($title !== ''): ?><h2><?= $t($title) ?></h2><?php endif; ?>
+        <?php if (!$heroDone): $heroDone = true; ?><main><?php endif; ?>
+
+        <?php if ($s['type'] === 'stats'): ?>
+        <div class="stats-sec" id="sec-<?= (int)$idx ?>"<?= $hiddenAttr ?>>
+            <div class="container reveal">
+                <div class="stats" role="list" style="grid-template-columns:repeat(<?= max(1, min(4, count($items))) ?>, 1fr);">
+                    <?php foreach ($items as $it): ?><div class="stat" role="listitem"><b><?= $t($it['title']) ?></b><span><?= $t($it['text']) ?></span></div><?php endforeach; ?>
+                </div>
+            </div>
+        </div>
+        <?php continue; endif; ?>
+
+        <?php
+        $num = '';
+        $title = (string)$s['title'];
+        if (preg_match('/^(\d+)\.\s+(.+)$/u', $title, $m)) { $num = str_pad($m[1], 2, '0', STR_PAD_LEFT); $title = $m[2]; }
+        $isCta = $s['type'] === 'cta';
+        $bodyParas = PresentationLayout::paragraphs((string)$s['body']);
+
+        // Vídeo institucional: texto à esquerda, vídeo (16:9) à direita.
+        $video = in_array($s['type'], PresentationRules::VIDEO_TYPES, true) ? PresentationRules::safeVideo($s['video'] ?? '') : '';
+        $videoSrc = $video !== '' ? preg_replace('#(?<!:)/{2,}#', '/', str_replace('\\', '/', baseUrl($video))) : '';
+        // Sem vídeo ainda: o quadro reservado aparece só na pré-visualização interna;
+        // o cliente nunca vê um espaço vazio.
+        $videoSlot = $videoSrc === '' && $isPreview && PresentationRules::wantsVideoLayout($s);
+        $split = $videoSrc !== '' || $videoSlot;
+
+        $note = trim((string)($s['note'] ?? ''));
+        $noteHtml = $note !== ''
+            ? '<p class="qs-note' . (mb_strlen($note) > 90 || strpos($note, "\n") !== false ? ' is-long' : '') . '"><span class="dot" aria-hidden="true">' . $icons['info'] . '</span><span>' . $p($note) . '</span></p>'
+            : '';
+        $tid = 't-sec-' . (int)$idx;
+        ?>
+
+        <?php if ($isCta): ?>
+        <section class="cta" id="sec-<?= (int)$idx ?>" aria-labelledby="<?= $tid ?>"<?= $hiddenAttr ?>>
+            <div class="container reveal">
+                <?php if ($title !== ''): ?><h2 id="<?= $tid ?>"><?= $t($title) ?></h2><?php endif; ?>
+                <?php if ($s['subtitle'] !== ''): ?><p class="cta-sub"><?= $t($s['subtitle']) ?></p><?php endif; ?>
+                <?php foreach ($bodyParas as $para): ?><p class="cta-body"><?= $p($para) ?></p><?php endforeach; ?>
+                <?php if ($items): ?>
+                <div class="contacts"><?php foreach ($items as $it): ?><div><span><?= $t($it['title']) ?></span><?= $t($it['text']) ?></div><?php endforeach; ?></div>
+                <?php endif; ?>
+                <?php
+                $btnUrl = PresentationRules::safeLink($s['button_url'] ?? '');
+                $btnText = trim((string)($s['button_text'] ?? ''));
+                if ($btnUrl !== ''):
+                    $btnExternal = preg_match('#^https?://#i', $btnUrl);
+                ?>
+                <a class="btn cta-btn" href="<?= $h($btnUrl) ?>"<?= $btnExternal ? ' target="_blank" rel="noopener noreferrer"' : '' ?>><?= $t($btnText !== '' ? $btnText : 'Vamos conversar') ?></a>
+                <?php endif; ?>
+                <?= $noteHtml ?>
+            </div>
+        </section>
+        <?php continue; endif; ?>
+
+        <section class="sec <?= $tone++ % 2 === 0 ? 'sec--soft' : 'sec--glow' ?>" id="sec-<?= (int)$idx ?>" data-type="<?= $h($s['type']) ?>" aria-labelledby="<?= $tid ?>"<?= $hiddenAttr ?>>
+            <div class="container reveal">
+                <?php if ($split): $lead = array_shift($bodyParas); ?>
+                <header class="sec-head sec-head--split">
+                    <?php if ($num !== ''): ?><span class="sec-num"><?= $num ?></span><?php endif; ?>
+                    <?php if ($title !== ''): ?><h2 id="<?= $tid ?>"><?= $t($title) ?></h2><?php endif; ?>
+                    <?php if ($s['subtitle'] !== ''): ?><p class="tagline"><?= $t($s['subtitle']) ?></p><?php endif; ?>
+                </header>
+                <div class="qs-top">
+                    <div>
+                        <?php if ($lead !== null): ?><p class="qs-lead"><?= $p($lead) ?></p><?php endif; ?>
+                        <?php foreach ($bodyParas as $para): ?><p class="qs-body"><?= $p($para) ?></p><?php endforeach; ?>
+                        <?= $noteHtml ?>
                     </div>
-                    <?php endif; ?>
-                    <?php if ($s['subtitle'] !== ''): ?><p class="sub"><?= $t($s['subtitle']) ?></p><?php endif; ?>
-                    <?php if ($s['body'] !== ''): ?><div class="body"><?= $p($s['body']) ?></div><?php endif; ?>
-
-                    <?php if (!empty($s['items'])): ?>
-                    <div class="block">
-                        <?php if ($s['type'] === 'stats'): ?>
-                        <div class="stats"><?php foreach ($s['items'] as $it): ?><div class="stat"><strong><?= $t($it['title']) ?></strong><span><?= $t($it['text']) ?></span></div><?php endforeach; ?></div>
-                        <?php elseif ($s['type'] === 'steps'): $stepsN++; $stepsMod = ($stepsN % 2) === 1 ? 'steps-line' : 'steps-rail'; ?>
-                        <div class="steps <?= $stepsMod ?>"><?php foreach ($s['items'] as $it): ?><div class="step"><?php if ($it['title'] !== ''): ?><strong><?= $t($it['title']) ?></strong><?php endif; ?><p><?= $p($it['text']) ?></p></div><?php endforeach; ?></div>
-                        <?php elseif ($s['type'] === 'cards'): ?>
-                        <div class="cards"><?php foreach ($s['items'] as $it):
-                            $img = PresentationRules::safeImage($it['image'] ?? '');
-                            $more = $it['title'] === '50+';
-                            $imgSrc = $img !== '' ? preg_replace('#(?<!:)/{2,}#', '/', str_replace('\\', '/', baseUrl($img))) . '?v=6' : '';
-                        ?><div class="card<?= $more ? ' more' : '' ?>"><?php if ($imgSrc !== ''): ?><img class="logo" src="<?= htmlspecialchars($imgSrc, ENT_QUOTES) ?>" alt=""><?php endif; ?><?php if ($it['title'] !== ''): ?><strong><?= $t($it['title']) ?></strong><?php endif; ?><p><?= $p($it['text']) ?></p></div><?php endforeach; ?></div>
-                        <?php elseif ($s['type'] === 'table'): ?>
-                        <?php $rows = array_map(fn($it) => array_merge([$it['title']], $it['text'] !== '' ? array_map('trim', explode('|', $it['text'])) : []), $s['items']); $head = array_shift($rows); ?>
-                        <div class="table-wrap"><table>
-                            <thead><tr><?php foreach ($head as $c): ?><th><?= $t($c) ?></th><?php endforeach; ?></tr></thead>
-                            <tbody><?php foreach ($rows as $row): ?><tr><?php foreach ($row as $c): ?><td><?= $t($c) ?></td><?php endforeach; ?></tr><?php endforeach; ?></tbody>
-                        </table></div>
-                        <?php elseif ($s['type'] === 'compare'): ?>
-                        <div class="table-wrap"><table class="cmp">
-                            <thead><tr><th>O que o mercado oferece</th><th>O que nós entregamos</th></tr></thead>
-                            <tbody><?php foreach ($s['items'] as $it): ?><tr><td><?= $t($it['title']) ?></td><td><?= $t($it['text']) ?></td></tr><?php endforeach; ?></tbody>
-                        </table></div>
-                        <?php elseif ($s['type'] === 'list' || $s['type'] === 'dont'): ?>
-                        <ul class="list<?= $s['type'] === 'dont' ? ' dont' : '' ?><?= count($s['items']) <= 3 ? ' tight' : '' ?>"><?php foreach ($s['items'] as $it): ?><li><?= $t($it['title']) ?><?php if ($it['text'] !== ''): ?><small><?= $t($it['text']) ?></small><?php endif; ?></li><?php endforeach; ?></ul>
-                        <?php elseif ($isCta): ?>
-                        <div class="contacts"><?php foreach ($s['items'] as $it): ?><div><span><?= $t($it['title']) ?></span><?= $t($it['text']) ?></div><?php endforeach; ?></div>
+                    <div class="qs-video">
+                        <?php if ($videoSrc !== ''): ?>
+                        <video class="inst-video" src="<?= $h($videoSrc) ?>" controls playsinline preload="metadata"></video>
+                        <?php else: ?>
+                        <div class="video" role="img" aria-label="Espaço reservado para o vídeo institucional">
+                            <span class="play"><?= $icons['play'] ?></span>
+                            <strong>Aqui vai ficar o vídeo institucional</strong>
+                            <span>Vídeo na horizontal (16:9). Envie pela edição da apresentação, na seção “<?= $t($s['title']) ?>”.</span>
+                        </div>
                         <?php endif; ?>
                     </div>
-                    <?php endif; ?>
-
-                    <?php
-                    $btnUrl = PresentationRules::safeLink($s['button_url'] ?? '');
-                    $btnText = trim((string)($s['button_text'] ?? ''));
-                    if ($isCta && $btnUrl !== ''):
-                        $btnExternal = preg_match('#^https?://#i', $btnUrl);
-                    ?>
-                    <div class="cta-action"><a class="cta-btn" href="<?= htmlspecialchars($btnUrl, ENT_QUOTES) ?>"<?= $btnExternal ? ' target="_blank" rel="noopener noreferrer"' : '' ?>><?= $t($btnText !== '' ? $btnText : 'Vamos conversar') ?></a></div>
-                    <?php endif; ?>
-                    <?php if ($split): ?></div>
-                    <div class="split-video"><?php if ($videoSrc !== ''): ?><video class="inst-video" src="<?= htmlspecialchars($videoSrc, ENT_QUOTES) ?>" controls playsinline preload="metadata"></video><?php else: ?><div class="video-slot"><span class="video-slot-icon">▶</span><strong>Aqui vai ficar o vídeo institucional</strong><span>Vídeo na horizontal (16:9). Envie pela edição da apresentação, na seção “<?= $t($s['title']) ?>”.</span></div><?php endif; ?></div>
-                    </div><?php endif; ?>
-                    <?php if (($s['note'] ?? '') !== ''): ?><div class="note"><div><?= $p($s['note']) ?></div></div><?php endif; ?>
                 </div>
-            </section>
-        <?php endforeach; ?>
+                <?php $noteHtml = ''; ?>
+                <?php else: ?>
+                <?php if ($num !== '' || $title !== '' || $s['subtitle'] !== '' || $bodyParas): ?>
+                <header class="sec-head">
+                    <?php if ($num !== ''): ?><span class="sec-num"><?= $num ?></span><?php endif; ?>
+                    <?php if ($title !== ''): ?><h2 id="<?= $tid ?>"><?= $t($title) ?></h2><?php endif; ?>
+                    <?php if ($s['subtitle'] !== ''): ?><p class="tagline"><?= $t($s['subtitle']) ?></p><?php endif; ?>
+                    <?php foreach ($bodyParas as $para): ?><p class="sub"><?= $p($para) ?></p><?php endforeach; ?>
+                </header>
+                <?php endif; ?>
+                <?php endif; ?>
+
+                <?php if ($items): ?>
+                    <?php if ($s['type'] === 'list' || $s['type'] === 'dont'):
+                        $style = PresentationLayout::listStyle($s['type'], count($items));
+                        $ico = $s['type'] === 'dont' ? '<span class="ico ico--x" aria-hidden="true">' . $icons['x'] . '</span>' : '<span class="ico" aria-hidden="true">' . $icons['check'] . '</span>';
+                        $row = function (array $it) use ($t, $ico) {
+                            return '<li class="item">' . $ico . '<div><h4>' . $t($it['title']) . '</h4>'
+                                . ($it['text'] !== '' ? '<p>' . $t($it['text']) . '</p>' : '') . '</div></li>';
+                        };
+                    ?>
+                        <?php if ($style === 'pillars'): ?>
+                        <div class="pillars pillars--<?= count($items) ?>">
+                            <?php foreach (array_values($items) as $k => $it): ?>
+                            <article class="pillar">
+                                <span class="pillar-n" aria-hidden="true"><?= $pad($k + 1) ?></span>
+                                <?= $ico ?>
+                                <h3><?= $t($it['title']) ?></h3>
+                                <?php if ($it['text'] !== ''): ?><p><?= $t($it['text']) ?></p><?php endif; ?>
+                            </article>
+                            <?php endforeach; ?>
+                        </div>
+                        <?php elseif ($style === 'sides'): [$left, $right] = PresentationLayout::halves($items); ?>
+                        <div class="sides">
+                            <?php if ($right): ?><div class="plus" aria-hidden="true">+</div><?php endif; ?>
+                            <article class="panel panel--light"><ul><?php foreach ($left as $it) echo $row($it); ?></ul></article>
+                            <?php if ($right): ?><article class="panel panel--dark"><ul><?php foreach ($right as $it) echo $row($it); ?></ul></article><?php endif; ?>
+                        </div>
+                        <?php else: ?>
+                        <article class="panel panel--light<?= count($items) > 3 ? ' panel--wide' : '' ?>"><ul><?php foreach ($items as $it) echo $row($it); ?></ul></article>
+                        <?php endif; ?>
+
+                    <?php elseif ($s['type'] === 'steps'): $stepsN++; ?>
+                        <?php if ($stepsN % 2 === 1): ?>
+                        <ol class="steps" style="grid-template-columns:repeat(<?= max(1, min(4, count($items))) ?>, 1fr);">
+                            <?php foreach (array_values($items) as $k => $it): ?>
+                            <li class="step">
+                                <div class="step-dot"><b><?= $pad($k + 1) ?></b></div>
+                                <?php if ($it['title'] !== ''): ?><h3><?= $t($it['title']) ?></h3><?php endif; ?>
+                                <?php if ($it['text'] !== ''): ?><p><?= $p($it['text']) ?></p><?php endif; ?>
+                            </li>
+                            <?php endforeach; ?>
+                        </ol>
+                        <?php else: ?>
+                        <ol class="tech">
+                            <?php foreach (array_values($items) as $k => $it): ?>
+                            <li class="tech-item"><b><?= $pad($k + 1) ?></b><div><?php if ($it['title'] !== ''): ?><h3><?= $t($it['title']) ?></h3><?php endif; ?><?php if ($it['text'] !== ''): ?><p><?= $p($it['text']) ?></p><?php endif; ?></div></li>
+                            <?php endforeach; ?>
+                        </ol>
+                        <?php endif; ?>
+
+                    <?php elseif ($s['type'] === 'cards'): ?>
+                        <div class="clients">
+                            <?php foreach ($items as $it):
+                                $more = $it['title'] === '50+';
+                                if ($more): ?>
+                            <article class="client client--total"><b><?= $t($it['title']) ?></b><span><?= $p($it['text']) ?></span></article>
+                                <?php continue; endif;
+                                $img = PresentationRules::safeImage($it['image'] ?? '');
+                                $imgSrc = $img !== '' ? preg_replace('#(?<!:)/{2,}#', '/', str_replace('\\', '/', baseUrl($img))) . '?v=6' : '';
+                                $cp = PresentationLayout::cardParts((string)$it['text']);
+                            ?>
+                            <article class="client">
+                                <span class="logo"<?= $imgSrc === '' ? ' aria-hidden="true"' : '' ?>><?php if ($imgSrc !== ''): ?><img src="<?= $h($imgSrc) ?>" alt="Logo <?= $h(PresentationRules::applyVars((string)$it['title'], $vars)) ?>"><?php else: ?><?= $h(PresentationLayout::initials(PresentationRules::applyVars((string)$it['title'], $vars))) ?><?php endif; ?></span>
+                                <?php if ($it['title'] !== ''): ?><h3><?= $t($it['title']) ?></h3><?php endif; ?>
+                                <?php if ($cp['text'] !== ''): ?><p><?= $p($cp['text']) ?></p><?php endif; ?>
+                                <?php if ($cp['metrics']): ?><p class="metrics"><?php foreach ($cp['metrics'] as $mt): ?><span><?= $t($mt) ?></span><?php endforeach; ?></p><?php endif; ?>
+                            </article>
+                            <?php endforeach; ?>
+                        </div>
+
+                    <?php elseif ($s['type'] === 'table'): ?>
+                        <?php $rows = array_map(fn($it) => array_merge([$it['title']], $it['text'] !== '' ? array_map('trim', explode('|', $it['text'])) : []), $items); $head = array_shift($rows); ?>
+                        <div class="table-wrap"><table>
+                            <thead><tr><?php foreach ($head as $c): ?><th><?= $t($c) ?></th><?php endforeach; ?></tr></thead>
+                            <tbody><?php foreach ($rows as $r): ?><tr><?php foreach ($r as $c): ?><td><?= $t($c) ?></td><?php endforeach; ?></tr><?php endforeach; ?></tbody>
+                        </table></div>
+
+                    <?php elseif ($s['type'] === 'compare'): ?>
+                        <div class="table-wrap"><table class="cmp">
+                            <thead><tr><th>O que o mercado oferece</th><th>O que nós entregamos</th></tr></thead>
+                            <tbody><?php foreach ($items as $it): ?><tr><td><?= $t($it['title']) ?></td><td><?= $t($it['text']) ?></td></tr><?php endforeach; ?></tbody>
+                        </table></div>
+                    <?php endif; ?>
+                <?php endif; ?>
+
+                <?= $noteHtml ?>
+            </div>
+        </section>
+    <?php endforeach; ?>
+    <?php if (!$heroDone): ?><main><?php endif; ?>
     </main>
 
-    <footer class="footer">
-        <img src="<?= $emblem ?>" alt="">
+    <footer>
+        <img class="logo-mark" src="<?= $emblem ?>" alt="">
         <strong><?= $appName ?></strong>
-        <span>© <?= date('Y') ?> <?= $appName ?></span>
+        <small>© <?= date('Y') ?> <?= $appName ?></small>
     </footer>
 
     <script>

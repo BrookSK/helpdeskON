@@ -3,7 +3,9 @@
 // no lugar de flex/grid e imagens/fontes por caminho local (dentro do chroot).
 // Segue docs/proposta-modelo.pdf. As páginas 1–5 são as imagens do próprio modelo;
 // cabeçalho, rodapé e "Pág. N" são desenhados pelo ProposalPdf.
-$e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
+// Todo texto passa por PdfTextRules: o que a Poppins não desenha (emoji, setas,
+// tabulação, espaços especiais da transcrição) quebrava a fonte do PDF inteiro.
+$e = fn($v) => htmlspecialchars(PdfTextRules::clean((string)$v), ENT_QUOTES, 'UTF-8');
 $brl = function ($v) {
     $v = (float)$v;
     $dec = abs($v - round($v)) > 0.004 ? 2 : 0;
@@ -114,6 +116,8 @@ $alt = fn($i) => $i % 2 ? ' class="alt"' : '';
     @page { size: A4 landscape; margin: 19mm 14.7mm 15mm 14.7mm; }
     body { font-family: 'Poppins', 'DejaVu Sans', sans-serif; font-size: 7.6pt; color: #1d2124; line-height: 1.25; margin: 0; }
     h1, h2, h3, p { margin: 0; }
+    /* Palavra longa (link, e-mail) quebra dentro da caixa em vez de vazar a página */
+    td, p, div { word-wrap: break-word; }
     .page { page-break-before: always; }
     .semi { font-family: 'PoppinsSemi', 'DejaVu Sans', sans-serif; }
     .bold { font-weight: bold; }
@@ -366,10 +370,12 @@ foreach ($scopePages as [$title, $tag, $list, $foot]):
         <td><h2>Investimento</h2></td>
         <td class="aside">Valores em reais</td>
     </tr></table>
+    <?php // Cada serviço aparece uma vez: na tabela da implantação ou na da mensalidade.
+          // O "Detalhamento por serviço" repetia os mesmos itens e saiu. ?>
     <table width="100%" cellspacing="0" cellpadding="0"><tr>
         <?php if ($hasOnce): ?>
         <td width="<?= $hasMonthly ? '49%' : '100%' ?>" style="vertical-align:top;">
-            <table class="grid">
+            <table class="grid" id="invest-once">
                 <tr><th>Implantação (pagamento único)</th><th class="r">Valor</th></tr>
                 <?php foreach ($onceItems as $i => $it): ?><tr<?= $alt($i) ?>><td><?= $e($it['description']) ?></td><td class="r"><?= $brl($it['amount']) ?></td></tr><?php endforeach; ?>
                 <tr class="total"><td class="lbl">Total da implantação</td><td class="r"><?= $brl($totals['once']) ?></td></tr>
@@ -379,7 +385,7 @@ foreach ($scopePages as [$title, $tag, $list, $foot]):
         <?php if ($hasMonthly): ?>
         <?php if ($hasOnce): ?><td width="2%"></td><?php endif; ?>
         <td width="<?= $hasOnce ? '49%' : '100%' ?>" style="vertical-align:top;">
-            <table class="grid">
+            <table class="grid" id="invest-monthly">
                 <tr><th>Serviço mensal</th><th class="r">Valor mensal</th></tr>
                 <?php foreach ($monthItems as $i => $it): ?><tr<?= $alt($i) ?>><td><?= $e($it['description']) ?></td><td class="r"><?= $brl($it['amount']) ?></td></tr><?php endforeach; ?>
                 <tr class="total"><td class="lbl">Total da mensalidade</td><td class="r"><?= $brl($totals['monthly']) ?></td></tr>
@@ -387,38 +393,21 @@ foreach ($scopePages as [$title, $tag, $list, $foot]):
         </td>
         <?php endif; ?>
     </tr></table>
-
-    <?php if ($items): ?>
-    <p class="sub" style="margin-top:6mm;">Detalhamento por serviço</p>
-    <table class="grid">
-        <tr><th>Serviço</th><th>Cobrança</th><th class="r">Quantidade</th><th class="r">Horas</th><th class="r">Valor unitário</th><th class="r">Total</th></tr>
-        <?php foreach ($items as $i => $it):
-            $q = (float)($it['quantity'] ?? 1) ?: 1;
-            $perHour = (float)($it['hours'] ?? 0) > 0 && (float)($it['hourly_rate'] ?? 0) > 0;
-            $unit = $perHour ? (float)$it['hourly_rate'] : (float)$it['amount'] / $q;
-            $isMonthly = ($it['billing'] ?? 'once') === 'monthly';
-        ?>
-        <tr<?= $alt($i) ?>>
-            <td><?= $e($it['description']) ?></td>
-            <td><?= $isMonthly ? 'Mensal' : 'Pagamento único' ?></td>
-            <td class="r"><?= $num($it['quantity'] ?? 1) ?></td>
-            <td class="r"><?= $num($it['hours']) ?></td>
-            <td class="r"><?= $brl($unit) ?><?= $perHour ? '/h' : '' ?></td>
-            <td class="r"><?= $brl($it['amount']) ?><?= $isMonthly ? '/mês' : '' ?></td>
-        </tr>
-        <?php endforeach; ?>
-        <?php
-        $comm = $commercial ?? null;
-        $yearGross = $hasMonthly ? $totals['year'] : $totals['once'];
-        $yearNet = $comm ? ($hasMonthly ? $comm['year']['net'] : $comm['once']['net']) : $yearGross;
-        $yearDisc = round($yearGross - $yearNet, 2);
-        ?>
+    <?php
+    $comm = $commercial ?? null;
+    $yearGross = $hasMonthly ? $totals['year'] : $totals['once'];
+    $yearNet = $comm ? ($hasMonthly ? $comm['year']['net'] : $comm['once']['net']) : $yearGross;
+    $yearDisc = round($yearGross - $yearNet, 2);
+    ?>
+    <?php // Só os totais (sem repetir os serviços): primeiro ano com mensalidade e/ou desconto. ?>
+    <?php if ($hasMonthly || $yearDisc > 0.004): ?>
+    <table class="grid" id="invest-total" style="margin-top:5mm;">
         <?php if ($yearDisc > 0.004): ?>
-        <tr><td class="lbl" colspan="5">Subtotal</td><td class="r"><?= $brl($yearGross) ?></td></tr>
-        <tr class="hi"><td colspan="5">Desconto comercial</td><td class="r">- <?= $brl($yearDisc) ?></td></tr>
-        <tr class="total"><td class="lbl" colspan="5"><?= $hasMonthly ? 'Investimento no primeiro ano com desconto (implantação + 12 mensalidades)' : 'Total da implantação com desconto' ?></td><td class="r"><?= $brl($yearNet) ?></td></tr>
+        <tr><td class="lbl">Subtotal</td><td class="r"><?= $brl($yearGross) ?></td></tr>
+        <tr class="hi"><td>Desconto comercial</td><td class="r">- <?= $brl($yearDisc) ?></td></tr>
+        <tr class="total"><td class="lbl"><?= $hasMonthly ? 'Investimento no primeiro ano com desconto (implantação + 12 mensalidades)' : 'Total da implantação com desconto' ?></td><td class="r"><?= $brl($yearNet) ?></td></tr>
         <?php else: ?>
-        <tr class="total"><td class="lbl" colspan="5"><?= $hasMonthly ? 'Investimento no primeiro ano (implantação + 12 mensalidades)' : 'Total da implantação' ?></td><td class="r"><?= $brl($yearGross) ?></td></tr>
+        <tr class="total"><td class="lbl">Investimento no primeiro ano (implantação + 12 mensalidades)</td><td class="r"><?= $brl($yearGross) ?></td></tr>
         <?php endif; ?>
     </table>
     <?php endif; ?>
@@ -453,6 +442,9 @@ foreach ($scopePages as [$title, $tag, $list, $foot]):
         echo $e(implode(' · ', $parts)); ?>.
     </p>
     <?php endif; ?>
+    <?php endif; ?>
+    <?php if (!$hasMonthly): ?>
+    <p class="note">Novas demandas além do escopo contratado: sob orçamento.</p>
     <?php endif; ?>
     <p class="note">As condições de pagamento estão na página de Condições de pagamento e rescisão.</p>
 </div>
@@ -641,13 +633,16 @@ if ($hasMonthly && $plans):
 </div>
 <?php endif; ?>
 
-<?php if ($hasMonthly || $hasOnce): ?>
+<?php
+// Os serviços pontuais contratados (com valor) já estão na página de Investimento.
+// Aqui ficam só as renovações e o que está fora do escopo; sem mensalidade, a nota
+// de fora do escopo vai para a página de Investimento e esta página não sai.
+if ($hasMonthly && $plans): ?>
 <div class="page">
     <table class="head"><tr>
-        <td><h2><?= $hasMonthly ? 'Renovações e serviços pontuais' : 'Serviços pontuais' ?></h2></td>
+        <td><h2>Renovações e serviços pontuais</h2></td>
         <td class="aside">Valores em reais</td>
     </tr></table>
-    <?php if ($hasMonthly && $plans): ?>
     <p class="sub">Renovações</p>
     <table class="grid">
         <tr><th>Renovação</th><th class="r">Mensalidade</th><th class="r">Desconto vs. 3 meses</th><th class="r">Prazo mínimo</th></tr>
@@ -661,16 +656,13 @@ if ($hasMonthly && $plans):
         <?php endforeach; ?>
     </table>
     <?php foreach ($paras($c('renewal_text')) as $p): ?><p style="margin-top:2.5mm;font-size:8pt;"><?= nl2br($e($p)) ?></p><?php endforeach; ?>
-    <?php endif; ?>
 
-    <p class="sub"<?= $hasMonthly ? ' style="margin-top:6mm;"' : '' ?>>Serviços pontuais</p>
+    <p class="sub" style="margin-top:6mm;">Serviços pontuais</p>
     <table class="grid">
         <tr><th>Serviço pontual</th><th class="r">Valor</th></tr>
-        <?php foreach ($onceItems as $i => $it): ?>
-        <tr<?= $alt($i) ?>><td><?= $e($it['description']) ?></td><td class="r"><?= $brl($it['amount']) ?></td></tr>
-        <?php endforeach; ?>
-        <tr<?= $alt(count($onceItems)) ?>><td>Novas demandas além do escopo contratado</td><td class="r">Sob orçamento</td></tr>
+        <tr><td>Novas demandas além do escopo contratado</td><td class="r">Sob orçamento</td></tr>
     </table>
+    <?php if ($hasOnce): ?><p class="note">Os serviços pontuais desta proposta e os seus valores estão na página de Investimento.</p><?php endif; ?>
 </div>
 <?php endif; ?>
 

@@ -231,8 +231,11 @@ function fieldsHtml(i, s) {
                 ${s.type === 'cards' ? `<div class="logo-field" style="max-width:28%;min-width:150px;">
                     ${it.image ? `<img class="logo-thumb" src="${esc(PRES_BASE + it.image)}" alt="" onerror="this.style.display='none'">` : ''}
                     <input class="form-control form-control-sm mb-1" placeholder="${esc(labels[2] || 'Logo (opcional)')}" value="${esc(it.image)}" oninput="setItem(${i},${j},'image',this.value)">
-                    <label class="btn btn-sm btn-outline-secondary w-100 mb-0" title="Enviar imagem do computador (PNG, JPG, WEBP ou GIF até 2 MB)"><i class="bi bi-upload"></i> Enviar logo
-                        <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onchange="uploadItemImage(${i},${j},this)"></label>
+                    <div class="d-flex gap-1">
+                        <label class="btn btn-sm btn-outline-secondary flex-fill mb-0" title="Enviar imagem do computador (PNG, JPG, WEBP ou GIF até 2 MB)"><i class="bi bi-upload"></i> Enviar logo
+                            <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onchange="uploadItemImage(${i},${j},this)"></label>
+                        ${it.image ? `<a class="btn btn-sm btn-outline-primary logo-download" href="${esc(PRES_BASE + it.image)}" download="${esc(it.image.split('/').pop())}" title="Baixar esta logo"><i class="bi bi-download"></i> Baixar</a>` : ''}
+                    </div>
                 </div>` : ''}
                 <div class="btn-group-vertical btn-group-sm">
                     <button class="btn btn-outline-secondary py-0" onclick="moveItem(${i},${j},-1)" ${j === 0 ? 'disabled' : ''} title="Subir"><i class="bi bi-chevron-up"></i></button>

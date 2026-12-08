@@ -90,8 +90,10 @@ class EmailSequence
      * Resultado dos testes A/B: compara variantes A x B por taxa de abertura/resposta.
      * Agrupa por sequência+nó (as duas variantes do mesmo bloco de envio).
      */
-    public function abResults()
+    public function abResults(?int $ownerId = null)
     {
+        $params = [];
+        $ow = OwnerScope::contactIn('m.contact_id', $ownerId, $params);
         $rows = $this->db->fetchAll(
             "SELECT sp.sequence_id, s.name AS sequence_name, m.node_id, m.ab_variant,
                     COUNT(*) AS sent,
@@ -101,9 +103,10 @@ class EmailSequence
              FROM email_messages m
              JOIN sequence_participants sp ON sp.id = m.sequence_participant_id
              JOIN email_sequences s ON s.id = sp.sequence_id
-             WHERE m.ab_variant IS NOT NULL AND m.direction='outbound' AND m.status='sent'
+             WHERE m.ab_variant IS NOT NULL AND m.direction='outbound' AND m.status='sent'{$ow}
              GROUP BY sp.sequence_id, m.node_id, m.ab_variant
-             ORDER BY s.name, m.node_id, m.ab_variant"
+             ORDER BY s.name, m.node_id, m.ab_variant",
+            $params
         );
 
         // Agrupa por sequência+nó, com A e B lado a lado
@@ -141,18 +144,20 @@ class EmailSequence
     }
 
     /** Série mensal de e-mails enviados x respondidos (últimos N meses). */
-    public function emailMonthlyTrend($months = 6)
+    public function emailMonthlyTrend($months = 6, ?int $ownerId = null)
     {
         $result = [];
         for ($i = $months - 1; $i >= 0; $i--) {
             $ym = date('Y-m', strtotime("-{$i} months"));
+            $params = [$ym];
             $r = $this->db->fetch(
                 "SELECT COUNT(*) sent,
                         SUM(CASE WHEN first_open_at IS NOT NULL THEN 1 ELSE 0 END) opened,
                         SUM(CASE WHEN replied_at IS NOT NULL THEN 1 ELSE 0 END) replied
                  FROM email_messages
-                 WHERE direction='outbound' AND status='sent' AND DATE_FORMAT(sent_at,'%Y-%m') = ?",
-                [$ym]
+                 WHERE direction='outbound' AND status='sent' AND DATE_FORMAT(sent_at,'%Y-%m') = ?"
+                . OwnerScope::contactIn('contact_id', $ownerId, $params),
+                $params
             );
             $result[] = [
                 'label' => date('m/Y', strtotime($ym . '-01')),

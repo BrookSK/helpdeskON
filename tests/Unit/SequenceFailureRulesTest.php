@@ -59,6 +59,22 @@ class SequenceFailureRulesTest extends TestCase
         }
     }
 
+    public function testNumeroConsultadoSemOCodigoDoPaisEhFalhaDoSistemaEPodeSerRefeito(): void
+    {
+        // Caso real: lead de planilha consultado como "11917552726" (sem o 55)
+        foreach (['Número sem WhatsApp: 11917552726 não possui conta no WhatsApp.', 'Número sem WhatsApp: 6799995426 não possui conta no WhatsApp.'] as $d) {
+            $r = SequenceFailureRules::classify($d);
+            $this->assertSame('no_country_code', $r['code'], $d);
+            $this->assertSame(SequenceFailureRules::KIND_TECH, $r['kind'], 'não é o número do lead que está errado');
+            $this->assertTrue(SequenceFailureRules::isRetryable($d), 'entra no "Tentar de novo"');
+        }
+        // Consultado já com o 55 (e com/sem o 9) e não existe: aí sim é o número do lead
+        $r = SequenceFailureRules::classify('Número sem WhatsApp: 5511917552726 / 551117552726 não possui conta no WhatsApp.');
+        $this->assertSame('no_whatsapp', $r['code']);
+        $this->assertFalse($r['retryable']);
+        $this->assertStringContainsString('refeito sozinho', $r['fix'], 'corrigir o número já refaz o envio');
+    }
+
     public function testTextosDizemComoResolverEmPortugues(): void
     {
         $this->assertStringContainsString('QR Code', SequenceFailureRules::classify('não está conectada')['fix']);

@@ -48,6 +48,7 @@ class MarketingController extends Controller
             'team' => $team,
             'approvers' => $approvers,
             'isAdmin' => $this->isAdmin(),
+            'zernioAccounts' => $this->safeZernioAccounts(),
         ]);
     }
 
@@ -95,6 +96,11 @@ class MarketingController extends Controller
         // Marketing só vê os próprios itens nas listas
         if ($user['role'] === 'marketing') {
             $filters['assigned_to'] = $user['id'];
+        }
+
+        // Painel visual: todos os itens em andamento, agrupados por status no front
+        if ($section === 'painel') {
+            $this->json(['items' => $this->itemModel->getBoard($filters)]);
         }
 
         // Pendências: datas comemorativas do mês + itens em ideia + ajustes solicitados
@@ -192,6 +198,16 @@ class MarketingController extends Controller
             'holiday_id' => $holidayId,
         ];
 
+        // Conta Zernio: a rede já vem da conta; o responsável é quem está logado.
+        $zAccount = $this->validZernioAccount($_POST['zernio_account_id'] ?? null);
+        if ($zAccount) {
+            $data['zernio_account_id'] = $zAccount['id'];
+            $data['social_network'] = ucfirst($zAccount['platform']);
+            $data['assigned_to'] = $data['assigned_to'] ?: $user['id'];
+            $assignedTo = $data['assigned_to'];
+        }
+        $data['post_type'] = ZernioRules::normalizeType($_POST['post_type'] ?? 'image');
+
         $id = $this->itemModel->create($data);
         $this->itemModel->addHistory($id, $user['id'], 'created', 'Demanda criada' . ($status === 'rascunho' ? ' como rascunho.' : '.'));
         $item = $this->itemModel->findById($id);
@@ -241,10 +257,25 @@ class MarketingController extends Controller
         if (isset($_POST['copy'])) $data['copy'] = trim($_POST['copy']) ?: null;
         if (isset($_POST['social_network'])) $data['social_network'] = trim($_POST['social_network']) ?: null;
 
+        // Conta Zernio e tipo de post: só enquanto o item ainda não foi aprovado/agendado.
+        if (!in_array($item['status'], ['aprovado', 'agendado', 'publicado'], true)) {
+            if (isset($_POST['zernio_account_id'])) {
+                $zAccount = $this->validZernioAccount($_POST['zernio_account_id']);
+                $data['zernio_account_id'] = $zAccount ? $zAccount['id'] : null;
+                if ($zAccount) $data['social_network'] = ucfirst($zAccount['platform']);
+            }
+            if (isset($_POST['post_type'])) $data['post_type'] = ZernioRules::normalizeType($_POST['post_type']);
+        }
+
         // Datas e responsáveis: somente admin pode alterar livremente
         if ($isAdmin) {
             if (isset($_POST['scheduled_at'])) $data['scheduled_at'] = $_POST['scheduled_at'] ?: null;
             if (isset($_POST['assigned_to'])) $data['assigned_to'] = $_POST['assigned_to'] ?: null;
+        }
+        // O responsável também reprograma a data enquanto o item não foi aprovado/agendado
+        // (precisa ajustar o horário após uma rejeição ou pedido de ajustes).
+        if (!$isAdmin && isset($_POST['scheduled_at']) && !in_array($item['status'], ['aprovado', 'agendado', 'publicado'], true)) {
+            $data['scheduled_at'] = $_POST['scheduled_at'] ?: null;
         }
         // Aprovador: quem gerencia a demanda (marketing responsável ou admin) pode definir.
         // Validado no helper para garantir que é um administrador.
@@ -335,7 +366,7 @@ class MarketingController extends Controller
     private function hasImageAttachment($itemId)
     {
         foreach ($this->itemModel->getAttachments($itemId) as $att) {
-            if (MarketingRules::isImageAttachment($att['file_name'] ?? null, $att['file_type'] ?? null)) {
+            if (MarketingRules::isMediaAttachment($att['file_name'] ?? null, $att['file_type'] ?? null)) {
                 return true;
             }
         }
@@ -412,16 +443,195 @@ class MarketingController extends Controller
         $item = $this->itemModel->findById($id);
         if (!$item) $this->json(['error' => 'Item não encontrado'], 404);
 
-        $this->itemModel->update($id, ['status' => 'aprovado', 'review_notes' => null]);
-        $this->itemModel->addHistory($id, $this->currentUser()['id'], 'approved', 'Demanda aprovada.');
+        $result = $this->approveItemInternal($item, false);
+        $this->json(['success' => true, 'item' => $this->itemModel->findById($id), 'publish_error' => $result['publish_error']]);
+    }
+
+    /**
+     * Aprova um item (registra quem/quando/como) e, se tiver conta Zernio, já agenda
+     * a publicação. $bulk = aprovação em massa. Retorna ['publish_error' => ?string].
+     */
+    private function approveItemInternal($item, $bulk)
+    {
+        $user = $this->currentUser();
+        $id = (int)$item['id'];
+        $this->itemModel->update($id, [
+            'status' => 'aprovado',
+            'review_notes' => null,
+            'approval_type' => ZernioRules::approvalType((bool)$bulk),
+            'approved_by' => $user['id'],
+            'approved_at' => date('Y-m-d H:i:s'),
+        ]);
+        $this->itemModel->addHistory($id, $user['id'], 'approved', $bulk ? 'Demanda aprovada em massa.' : 'Demanda aprovada.');
+
+        $publishError = null;
+        if (!empty($item['zernio_account_id'])) {
+            $r = ZernioPublisher::schedule($id, (int)$user['id']);
+            if (!$r['ok']) $publishError = $r['error'];
+        }
+        $fresh = $this->itemModel->findById($id);
 
         if ($item['assigned_to']) {
-            $this->notify($item['assigned_to'], 'Conteúdo aprovado', "Sua demanda \"{$item['title']}\" foi aprovada. Já pode ser agendada.");
-
-            // Notificar responsável via WhatsApp
-            $this->notifyWhatsappApproval($this->itemModel->findById($id));
+            $msg = $publishError
+                ? "Sua demanda \"{$item['title']}\" foi aprovada, mas a publicação falhou: {$publishError}"
+                : "Sua demanda \"{$item['title']}\" foi aprovada" . (!empty($item['zernio_account_id']) ? ' e agendada para publicação.' : '. Já pode ser agendada.');
+            $this->notify($item['assigned_to'], 'Conteúdo aprovado', $msg);
+            $this->notifyWhatsappApproval($fresh);
         }
+        return ['publish_error' => $publishError];
+    }
+
+    // API: aprovar vários de uma vez (somente admin). POST ids[]
+    public function bulkApprove()
+    {
+        $this->requireRole(['super_admin']);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $ids = $this->postedIds();
+        if (!$ids) $this->json(['error' => 'Selecione ao menos um item.'], 400);
+
+        $approved = 0; $skipped = 0; $errors = [];
+        foreach ($ids as $id) {
+            $item = $this->itemModel->findById($id);
+            if (!$item || $item['status'] !== 'aguardando_aprovacao') { $skipped++; continue; }
+            $r = $this->approveItemInternal($item, true);
+            $approved++;
+            if ($r['publish_error']) $errors[] = "\"{$item['title']}\": {$r['publish_error']}";
+        }
+        $this->json(['success' => true, 'approved' => $approved, 'skipped' => $skipped, 'errors' => $errors]);
+    }
+
+    // API: arquivar vários itens pendentes (somente admin). POST ids[]
+    public function bulkArchive()
+    {
+        $this->requireRole(['super_admin']);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $ids = $this->postedIds();
+        if (!$ids) $this->json(['error' => 'Selecione ao menos um item.'], 400);
+
+        $user = $this->currentUser();
+        $archived = 0; $skipped = 0;
+        foreach ($ids as $id) {
+            $item = $this->itemModel->findById($id);
+            if (!$item || !ZernioRules::canArchive($item['status'])) { $skipped++; continue; }
+            $this->itemModel->update($id, ['status' => 'arquivado']);
+            $this->itemModel->addHistory($id, $user['id'], 'archived', 'Arquivado.');
+            $archived++;
+        }
+        $this->json(['success' => true, 'archived' => $archived, 'skipped' => $skipped]);
+    }
+
+    // API: enviar para revisão/aprovação (valida mídia; aplica a regra da conta)
+    public function submit($id = null)
+    {
+        $this->requireRole($this->accessRoles);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$id) $this->json(['error' => 'Requisição inválida'], 400);
+        $item = $this->itemModel->findById($id);
+        if (!$item) $this->json(['error' => 'Item não encontrado'], 404);
+        if (!$this->canManage($item)) $this->json(['error' => 'Sem permissão'], 403);
+        if (in_array($item['status'], ['aprovado', 'agendado', 'publicado', 'arquivado', 'aguardando_aprovacao'], true)) {
+            $this->json(['error' => 'Este item já foi enviado.'], 409);
+        }
+        if (empty($item['scheduled_at'])) $this->json(['error' => 'Informe a data e o horário da publicação.'], 422);
+
+        $account = !empty($item['zernio_account_id']) ? (new ZernioAccount())->findById($item['zernio_account_id']) : null;
+        if (!$account) $this->json(['error' => 'Selecione a conta onde o post será publicado.'], 422);
+
+        $media = [];
+        foreach ($this->itemModel->getAttachments($id) as $att) {
+            $kind = ZernioRules::mediaKind($att['file_name'] ?? null, $att['file_type'] ?? null);
+            if ($kind) $media[] = ['kind' => $kind];
+        }
+        $err = ZernioRules::validateMedia(ZernioRules::normalizeType($item['post_type'] ?? 'image'), $media);
+        if ($err) $this->json(['error' => $err], 422);
+
+        $user = $this->currentUser();
+        if (!ZernioRules::requiresApproval($account)) {
+            // Conta dispensada de aprovação: aprova sozinho e já agenda na Zernio.
+            $this->itemModel->update($id, [
+                'status' => 'aprovado', 'review_notes' => null,
+                'approval_type' => ZernioRules::APPROVAL_WAIVED, 'approved_by' => null, 'approved_at' => date('Y-m-d H:i:s'),
+            ]);
+            $this->itemModel->addHistory($id, $user['id'], 'approved', 'Aprovação dispensada: conta configurada sem aprovação.');
+            $r = ZernioPublisher::schedule((int)$id, (int)$user['id']);
+            $this->json(['success' => true, 'auto_approved' => true, 'publish_error' => $r['ok'] ? null : $r['error'], 'item' => $this->itemModel->findById($id)]);
+        }
+
+        $this->itemModel->update($id, ['status' => 'aguardando_aprovacao', 'review_notes' => null]);
+        $this->itemModel->addHistory($id, $user['id'], 'submitted', 'Enviado para aprovação.');
+        $this->notifyAdmins('Conteúdo aguardando aprovação', "{$user['name']} enviou \"{$item['title']}\" para aprovação.");
+        $this->json(['success' => true, 'auto_approved' => false, 'item' => $this->itemModel->findById($id)]);
+    }
+
+    // API: tentar publicar de novo um item que falhou na Zernio
+    public function retryPublish($id = null)
+    {
+        $this->requireRole($this->accessRoles);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$id) $this->json(['error' => 'Requisição inválida'], 400);
+        $item = $this->itemModel->findById($id);
+        if (!$item) $this->json(['error' => 'Item não encontrado'], 404);
+        if (!$this->canManage($item)) $this->json(['error' => 'Sem permissão'], 403);
+        $r = ZernioPublisher::schedule((int)$id, (int)$this->currentUser()['id']);
+        if (!$r['ok']) $this->json(['error' => $r['error']], 422);
         $this->json(['success' => true, 'item' => $this->itemModel->findById($id)]);
+    }
+
+    // API: relatório de aprovações (somente admin). ?start&end&account_id&format=csv
+    public function report()
+    {
+        $this->requireRole(['super_admin']);
+        $start = !empty($_GET['start']) ? substr($_GET['start'], 0, 10) : date('Y-m-01');
+        $end = !empty($_GET['end']) ? substr($_GET['end'], 0, 10) : date('Y-m-t');
+        $rows = $this->itemModel->getReportRows([
+            'start' => $start, 'end' => $end, 'account_id' => $_GET['account_id'] ?? null,
+        ]);
+        $summary = [];
+        foreach ($rows as &$r) {
+            $r['bucket'] = ZernioRules::reportBucket($r);
+            $r['bucket_label'] = ZernioRules::bucketLabel($r['bucket']);
+            $summary[$r['bucket']] = ($summary[$r['bucket']] ?? 0) + 1;
+        }
+        unset($r);
+
+        if (($_GET['format'] ?? '') === 'csv') {
+            header('Content-Type: text/csv; charset=utf-8');
+            header('Content-Disposition: attachment; filename="relatorio-marketing-' . $start . '_' . $end . '.csv"');
+            $out = fopen('php://output', 'w');
+            fwrite($out, "\xEF\xBB\xBF");
+            fputcsv($out, ['Título', 'Conta', 'Tipo', 'Data', 'Situação', 'Status', 'Responsável', 'Aprovado por', 'Aprovado em', 'Observação'], ';');
+            foreach ($rows as $r) {
+                fputcsv($out, [
+                    $r['title'], $r['zernio_account_name'], ZernioRules::TYPE_LABELS[$r['post_type']] ?? $r['post_type'],
+                    $r['scheduled_at'], $r['bucket_label'], MarketingRules::label($r['status']), $r['assigned_name'],
+                    $r['approved_by_name'] ?: ($r['approval_type'] === 'dispensada' ? 'Automático' : ($r['reviewed_by_name'] ?? '')),
+                    $r['approved_at'], $r['review_notes'] ?: $r['zernio_error'],
+                ], ';');
+            }
+            fclose($out);
+            exit;
+        }
+        $this->json(['rows' => $rows, 'summary' => $summary, 'start' => $start, 'end' => $end]);
+    }
+
+    private function postedIds()
+    {
+        $ids = $_POST['ids'] ?? [];
+        if (is_string($ids)) $ids = explode(',', $ids);
+        return array_values(array_unique(array_filter(array_map('intval', (array)$ids))));
+    }
+
+    /** Conta Zernio ativa pelo id local, ou null. */
+    private function validZernioAccount($id)
+    {
+        $id = (int)$id;
+        if (!$id) return null;
+        $a = (new ZernioAccount())->findById($id);
+        return ($a && $a['is_active']) ? $a : null;
+    }
+
+    /** Contas Zernio para a tela; vazio se a migration 183 ainda não foi aplicada. */
+    private function safeZernioAccounts()
+    {
+        try { return (new ZernioAccount())->all(true); } catch (\Throwable $e) { return []; }
     }
 
     // API: solicitar ajustes (somente admin)
@@ -434,8 +644,11 @@ class MarketingController extends Controller
         $item = $this->itemModel->findById($id);
         if (!$item) $this->json(['error' => 'Item não encontrado'], 404);
 
+        $cancel = ZernioPublisher::cancel($item);
+        if (!$cancel['ok']) $this->json(['error' => $cancel['error']], 502);
+
         $notes = trim($_POST['review_notes'] ?? '');
-        $this->itemModel->update($id, ['status' => 'em_producao', 'review_notes' => $notes ?: null]);
+        $this->itemModel->update($id, ['status' => 'em_producao', 'review_notes' => $notes ?: null, 'approval_type' => null, 'approved_by' => null, 'approved_at' => null]);
         $this->itemModel->addHistory($id, $this->currentUser()['id'], 'changes_requested', $notes ?: 'Ajustes solicitados.');
 
         if ($item['assigned_to']) {
@@ -467,8 +680,11 @@ class MarketingController extends Controller
             $this->json(['error' => 'Apenas demandas aprovadas ou agendadas podem ser retornadas para a fila de aprovações.'], 409);
         }
 
+        $cancel = ZernioPublisher::cancel($item);
+        if (!$cancel['ok']) $this->json(['error' => $cancel['error']], 502);
+
         $user = $this->currentUser();
-        $this->itemModel->update($id, ['status' => 'aguardando_aprovacao', 'review_notes' => null]);
+        $this->itemModel->update($id, ['status' => 'aguardando_aprovacao', 'review_notes' => null, 'approval_type' => null, 'approved_by' => null, 'approved_at' => null]);
         $this->itemModel->addHistory($id, $user['id'], 'submitted', 'Demanda retornada para a fila de aprovações pelo administrador.');
 
         $updatedItem = $this->itemModel->findById($id);
@@ -583,8 +799,11 @@ class MarketingController extends Controller
         $item = $this->itemModel->findById($id);
         if (!$item) $this->json(['error' => 'Item não encontrado'], 404);
 
+        $cancel = ZernioPublisher::cancel($item);
+        if (!$cancel['ok']) $this->json(['error' => $cancel['error']], 502);
+
         $notes = trim($_POST['review_notes'] ?? '');
-        $this->itemModel->update($id, ['status' => 'rejeitado', 'review_notes' => $notes ?: null]);
+        $this->itemModel->update($id, ['status' => 'rejeitado', 'review_notes' => $notes ?: null, 'approval_type' => null, 'approved_by' => null, 'approved_at' => null]);
         $this->itemModel->addHistory($id, $this->currentUser()['id'], 'rejected', $notes ?: 'Demanda rejeitada.');
 
         if ($item['assigned_to']) {
@@ -609,13 +828,50 @@ class MarketingController extends Controller
         if (!$item) $this->json(['error' => 'Item não encontrado'], 404);
         if (!$this->canManage($item)) $this->json(['error' => 'Sem permissão'], 403);
 
-        // Remover anexos físicos
+        $err = $this->removeItem((int) $id);
+        if ($err) $this->json(['error' => $err], 502);
+        $this->json(['success' => true]);
+    }
+
+    /**
+     * API: excluir vários itens de uma vez (seleção em massa nas abas de lista).
+     * POST marketing/bulkDelete  ids[]. Mesma regra da exclusão de um item: só o que
+     * o usuário pode gerenciar (admin ou responsável); os outros são contados à parte.
+     */
+    public function bulkDelete()
+    {
+        $this->requireRole($this->accessRoles);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Requisição inválida'], 400);
+        $ids = BulkSelectionRules::ids($_POST['ids'] ?? []);
+        if (!$ids) $this->json(['error' => 'Nenhum item selecionado.'], 422);
+
+        $deleted = 0; $denied = 0; $missing = 0;
+        foreach ($ids as $id) {
+            $item = $this->itemModel->findById($id);
+            if (!$item) { $missing++; continue; }
+            if (!$this->canManage($item)) { $denied++; continue; }
+            if ($this->removeItem($id)) { $denied++; continue; }
+            $deleted++;
+        }
+        $this->json(['success' => true, 'deleted' => $deleted, 'denied' => $denied, 'missing' => $missing,
+            'message' => BulkSelectionRules::summary($deleted, $denied, 'item(ns) excluído(s)')]);
+    }
+
+    /** Exclui o item e os arquivos dos anexos. */
+    private function removeItem(int $id): ?string
+    {
+        // Item agendado na Zernio: cancela o post antes de excluir; se falhar, não exclui.
+        $item = $this->itemModel->findById($id);
+        if ($item && $item['status'] === 'agendado') {
+            $cancel = ZernioPublisher::cancel($item);
+            if (!$cancel['ok']) return $cancel['error'];
+        }
         foreach ($this->itemModel->getAttachments($id) as $att) {
             $full = PUBLIC_PATH . '/' . $att['file_path'];
             if (is_file($full)) @unlink($full);
         }
         $this->itemModel->delete($id);
-        $this->json(['success' => true]);
+        return null;
     }
 
     // API: upload de anexo
@@ -633,8 +889,10 @@ class MarketingController extends Controller
             $this->json(['error' => 'Nenhum arquivo enviado'], 400);
         }
         $file = $_FILES['file'];
-        if ($file['size'] > 20 * 1024 * 1024) {
-            $this->json(['error' => 'Arquivo muito grande (máx 20MB)'], 400);
+        $isVideo = MarketingRules::isMediaAttachment($file['name'], $file['type']) && !MarketingRules::isImageAttachment($file['name'], $file['type']);
+        $maxMb = $isVideo ? 200 : 20;
+        if ($file['size'] > $maxMb * 1024 * 1024) {
+            $this->json(['error' => "Arquivo muito grande (máx {$maxMb}MB)"], 400);
         }
 
         $ext = pathinfo($file['name'], PATHINFO_EXTENSION);

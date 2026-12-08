@@ -98,7 +98,7 @@ class LeadContactSync
         // Telefone real num lead captado (JID sintético lead_/manual_): regenera o
         // remote_jid para o real, assim ele passa a aparecer no chat.
         if (!empty($changes['phone']) && preg_match('/^(lead_|manual_)/', (string) $contact['remote_jid'])) {
-            $realJid = $changes['phone'] . '@s.whatsapp.net';
+            $realJid = WhatsappNumberRules::normalize($changes['phone']) . '@s.whatsapp.net'; // com o 55
             $dup = $this->db->fetch(
                 "SELECT id FROM whatsapp_contacts WHERE instance_id = ? AND remote_jid = ? AND id <> ?",
                 [$contact['instance_id'], $realJid, $contactId]

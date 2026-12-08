@@ -41,9 +41,35 @@ class LeadTemperatureRules
             . 'Frio: 0 ponto · Morno: 1 a 4 · Quente: 5 ou mais. Pode ser ajustada à mão no briefing.';
     }
 
+    /**
+     * Temperatura que vale para o lead: a do briefing (automática ou à mão) ou, se ainda
+     * não há nenhuma, a dos pontos. Lead sem nenhuma interação é FRIO (0 ponto).
+     * Antes, a temperatura só era gravada na primeira interação, então quem nunca abriu
+     * o e-mail nem respondeu ficava sem temperatura (e fora do filtro "Frio").
+     */
+    public static function effective(?string $temp, ?int $score): string
+    {
+        $temp = (string) $temp;
+        if (in_array($temp, ['frio', 'morno', 'quente'], true)) return $temp;
+        return self::temperature((int) ($score ?? 0));
+    }
+
+    /**
+     * SQL da mesma temperatura (para filtrar). $b = alias de commercial_briefings,
+     * $c = alias de whatsapp_contacts. Mesmos limites de temperature(): 5+ quente, 1+ morno.
+     */
+    public static function effectiveSql(string $b = 'b', string $c = 'c'): string
+    {
+        $score = "COALESCE((SELECT lst.score FROM lead_score lst WHERE lst.contact_id = {$c}.id), 0)";
+        return "(CASE WHEN {$b}.lead_temperature IN ('frio','morno','quente') THEN {$b}.lead_temperature"
+            . " WHEN {$score} >= 5 THEN 'quente' WHEN {$score} >= 1 THEN 'morno' ELSE 'frio' END)";
+    }
+
     /** Motivo curto, visível também no celular: "6 pts" | "0 pt" | "à mão". */
     public static function shortReason(?string $temp, ?int $score): string
     {
+        // Sem temperatura gravada: vale a dos pontos (0 ponto = frio).
+        if ((string) $temp === '') { $score = (int) ($score ?? 0); $temp = self::temperature($score); }
         if ($score === null) return 'à mão';
         if ($temp !== null && $temp !== '' && $temp !== self::temperature($score)) return 'à mão';
         return $score . ($score === 1 || $score === 0 ? ' pt' : ' pts');
@@ -57,7 +83,9 @@ class LeadTemperatureRules
     public static function explain(?string $temp, ?int $score): string
     {
         $labels = ['frio' => 'Frio', 'morno' => 'Morno', 'quente' => 'Quente'];
-        $label = $labels[$temp ?? ''] ?? 'Sem temperatura';
+        // Sem temperatura gravada: vale a dos pontos (0 ponto = frio).
+        if ((string) $temp === '') { $score = (int) ($score ?? 0); $temp = self::temperature($score); }
+        $label = $labels[$temp] ?? 'Sem temperatura';
         if ($score === null) {
             return $label . ': definida à mão no briefing (ainda sem interações registradas).';
         }

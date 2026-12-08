@@ -374,6 +374,18 @@ class CronController extends Controller
             $errors[] = 'Buffer queue: ' . $e->getMessage();
         }
 
+        // 5) Zernio: status das publicações agendadas + métricas das contas.
+        try {
+            $zp = ZernioPublisher::syncStatuses();
+            $zm = ZernioController::syncAllMetrics();
+            $stats['zernio_published'] = $zp['published'];
+            $stats['zernio_failed'] = $zp['failed'];
+            $stats['zernio_metrics'] = $zm['updated'];
+            foreach ($zm['errors'] as $ze) $errors[] = 'Zernio ' . $ze;
+        } catch (\Throwable $e) {
+            // Tabelas da Zernio ainda não existem (migration 183 pendente): não quebra o sync.
+        }
+
         $this->json([
             'success' => true,
             'stats' => $stats,

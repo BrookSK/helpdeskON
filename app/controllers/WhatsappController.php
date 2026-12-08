@@ -3601,29 +3601,28 @@ class WhatsappController extends Controller
     }
 
     /**
-     * API: Excluir contato permanentemente (apenas super_admin).
-     * Remove o contato, suas mensagens, etiquetas e briefing.
+     * API: Excluir contato (exclusão LÓGICA, com histórico — ContactDeletion).
+     * Pode: o administrador e quem tem a permissão "Pode excluir leads e contatos".
+     * O contato some das listas e não recebe envios; os dados ficam guardados.
      */
     public function deleteContact($contactId = null)
     {
-        $this->requireRole(['super_admin']);
+        $this->requireLogin();
         if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$contactId) {
             $this->json(['error' => 'Requisição inválida'], 400);
         }
+        $user = $this->currentUser();
+        $svc = new ContactDeletion();
+        if (!$svc->userCanDelete($user)) $this->json(['error' => 'Você não tem permissão para excluir contatos.'], 403);
 
         $contact = $this->contactModel->findById($contactId);
-        if (!$contact) $this->json(['error' => 'Contato não encontrado'], 404);
+        if (!$contact || !empty($contact['deleted_at'])) $this->json(['error' => 'Contato não encontrado'], 404);
 
-        $db = Database::getInstance();
-        // Dependências (mensagens e vínculos de etiqueta saem por cascade via FK,
-        // mas removemos explicitamente para garantir consistência)
-        $db->delete('whatsapp_messages', 'contact_id = ?', [$contactId]);
-        $db->delete('whatsapp_contact_labels', 'contact_id = ?', [$contactId]);
-        $db->query("DELETE FROM commercial_briefings WHERE contact_id = ?", [$contactId]);
-        // Desvincular de cards do CRM (não apaga o card)
-        $db->query("UPDATE crm_cards SET contact_id = NULL WHERE contact_id = ?", [$contactId]);
-        $db->delete('whatsapp_contacts', 'id = ?', [$contactId]);
-
+        try {
+            $svc->delete((int) $contactId, ['id' => (int) $user['id'], 'name' => $user['name'] ?? null], ContactDeletionRules::ORIGIN_CHAT);
+        } catch (\Throwable $e) {
+            $this->json(['error' => $e->getMessage()], 500);
+        }
         $this->json(['success' => true]);
     }
 

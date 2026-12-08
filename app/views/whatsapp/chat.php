@@ -320,11 +320,12 @@
                         <i class="bi bi-kanban"></i> Adicionar ao CRM
                     </button>
                 </div>
-                <?php if (($user['role'] ?? '') === 'super_admin'): ?>
+                <?php // Administrador ou quem tem a permissão "Pode excluir leads e contatos" (exclusão lógica). ?>
+                <?php if ((new ContactDeletion())->userCanDelete($user)): ?>
                 <hr>
                 <div class="mb-3">
-                    <button class="btn btn-sm btn-outline-danger w-100" onclick="deleteContact()">
-                        <i class="bi bi-trash3"></i> Excluir contato permanentemente
+                    <button class="btn btn-sm btn-outline-danger w-100" onclick="deleteContact()" id="btn-delete-contact">
+                        <i class="bi bi-trash3"></i> Excluir contato
                     </button>
                 </div>
                 <?php endif; ?>
@@ -3294,7 +3295,7 @@ function saveContactDetails() {
 
 function deleteContact() {
     if (!activeContactId) return;
-    if (!confirm('Excluir PERMANENTEMENTE este contato? Isso remove a conversa, mensagens, etiquetas e briefing. Esta ação não pode ser desfeita.')) return;
+    if (!confirm('Excluir este contato? Ele some do chat, de Meus Leads, do CRM e das campanhas, e não recebe mais mensagens automáticas. Os dados ficam guardados no histórico de exclusões; para voltar a usar, importe ou capte o contato de novo.')) return;
     fetch(BASE + 'whatsapp/deleteContact/' + activeContactId, { method: 'POST', body: new FormData(), headers: {'X-Requested-With': 'XMLHttpRequest'} })
     .then(r => r.json())
     .then(data => {

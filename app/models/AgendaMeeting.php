@@ -44,6 +44,31 @@ class AgendaMeeting
         return $this->db->fetchAll($sql, $params);
     }
 
+    /**
+     * Reuniões de um lead (aba Agendamentos do card do CRM): onde ele é o cliente principal
+     * ou um dos clientes da reunião. Mais recentes primeiro.
+     */
+    public function getForContact(int $contactId, int $limit = 50): array
+    {
+        if ($contactId <= 0) return [];
+        $limit = max(1, min(200, $limit));
+        $base = "SELECT m.id, m.title, m.meeting_type, m.status, m.meeting_at, m.meet_link, m.assigned_to,
+                        u.name AS assigned_name
+                 FROM agenda_meetings m
+                 LEFT JOIN users u ON m.assigned_to = u.id
+                 WHERE ";
+        $order = " ORDER BY m.meeting_at IS NULL, m.meeting_at DESC, m.id DESC LIMIT {$limit}";
+        try {
+            return $this->db->fetchAll(
+                $base . "(m.contact_id = ? OR m.id IN (SELECT mc.meeting_id FROM agenda_meeting_clients mc WHERE mc.contact_id = ?))" . $order,
+                [$contactId, $contactId]
+            );
+        } catch (\Throwable $e) {
+            // Sem a tabela de clientes da reunião (migration 162): só o cliente principal.
+            return $this->db->fetchAll($base . "m.contact_id = ?" . $order, [$contactId]);
+        }
+    }
+
     public function getGroupedByStatus($filters = [])
     {
         $grouped = [];

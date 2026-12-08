@@ -37,12 +37,12 @@
     <div class="crm-kanban-scroll">
         <div class="d-flex gap-3" id="kanban-board" style="min-width:max-content;">
             <?php foreach ($columns as $col): ?>
-            <div class="crm-column" data-column-id="<?= $col['id'] ?>" style="width:280px;flex-shrink:0;">
+            <div class="crm-column" data-column-id="<?= $col['id'] ?>" data-total="<?= (int) $col['total'] ?>" style="width:280px;flex-shrink:0;">
                 <div class="crm-column-header">
                     <div class="d-flex align-items-center gap-2">
                         <span class="crm-col-dot" style="background:<?= escape($col['color']) ?>;"></span>
                         <span class="fw-bold" style="font-size:0.85rem;"><?= escape($col['name']) ?></span>
-                        <span class="badge rounded-pill bg-light text-dark" style="font-size:0.65rem;"><?= count($col['cards']) ?></span>
+                        <span class="badge rounded-pill bg-light text-dark crm-col-count" style="font-size:0.65rem;"><?= (int) $col['total'] ?></span>
                     </div>
                     <div class="dropdown">
                         <button class="btn btn-sm p-0 text-muted" data-bs-toggle="dropdown"><i class="bi bi-three-dots"></i></button>
@@ -54,79 +54,14 @@
                         </ul>
                     </div>
                 </div>
-                <div class="crm-cards-list" data-column-id="<?= $col['id'] ?>" data-column-name="<?= escape($col['name']) ?>">
-                    <?php foreach ($col['cards'] as $card): ?>
-                    <?php
-                    $displayName = $card['contact_name'] ?: $card['title'];
-                    $tempColors = ['frio' => '#3b82f6', 'morno' => '#f59e0b', 'quente' => '#ef4444'];
-                    $tempColor = $tempColors[$card['lead_temperature'] ?? ''] ?? null;
-                    $outcome = $card['lead_outcome'] ?? 'open';
-                    $prof = LeadOriginRules::profile([
-                        'lead_email' => $card['lead_email'] ?? null,
-                        'job_title' => $card['job_title'] ?? null,
-                        'company_name' => $card['company_name'] ?? null,
-                    ], [], $card['briefing_notes'] ?? null);
-                    $roleLine = implode(' · ', array_filter([$prof['job_title'], $prof['company']]));
-                    $originBadge = LeadOriginRules::originBadge($card['origin'] ?? null, $card['origin_detail'] ?? null);
-                    ?>
-                    <?php
-                    $cardLabelIds = $contactLabels[(int) ($card['contact_id'] ?? 0)] ?? [];
-                    if (!empty($card['label_id'])) $cardLabelIds[] = (int) $card['label_id'];
-                    $searchText = mb_strtolower(implode(' ', array_filter([$displayName, $card['title'] ?? '', $card['phone'] ?? '', $card['contact_phone'] ?? '', $prof['email'] ?? '', $roleLine])));
-                    ?>
-                    <div class="crm-card outcome-<?= $outcome ?>" data-card-id="<?= $card['id'] ?>" data-search="<?= escape($searchText) ?>" data-labels="<?= escape(implode(',', array_unique($cardLabelIds))) ?>" onclick="openCardDetail(<?= $card['id'] ?>)">
-                        <div class="crm-card-title">
-                            <?php if ($tempColor): ?>
-                            <span class="d-inline-block rounded-circle me-1 crm-temp-dot" style="width:8px;height:8px;background:<?= $tempColor ?>;" title="<?= escape(LeadTemperatureRules::explain($card['lead_temperature'], $card['engagement_score'] !== null ? (int) $card['engagement_score'] : null)) ?>"></span>
-                            <?php endif; ?>
-                            <?= escape($displayName) ?>
-                        </div>
-                        <?php if ($roleLine !== ''): ?>
-                        <div class="crm-card-role text-truncate" title="<?= escape($roleLine) ?>"><i class="bi bi-briefcase"></i> <?= escape($roleLine) ?></div>
-                        <?php endif; ?>
-                        <div class="d-flex gap-1 flex-wrap mb-1">
-                            <?php if ($originBadge): ?>
-                            <span class="badge crm-origin-badge" style="background:<?= $originBadge['color'] ?>;" title="<?= escape($originBadge['label']) ?>"><i class="bi bi-<?= $originBadge['icon'] ?>"></i> <?= escape($originBadge['short']) ?></span>
-                            <?php endif; ?>
-                            <?php if (!empty($card['label_name'])): ?>
-                            <span class="badge" style="background:<?= escape($card['label_color'] ?? '#6c757d') ?>;font-size:0.62rem;"><?= escape($card['label_name']) ?></span>
-                            <?php endif; ?>
-                            <?php if ($outcome === 'converted'): ?>
-                            <span class="badge bg-success" style="font-size:0.62rem;"><i class="bi bi-check-circle"></i> Convertido</span>
-                            <?php elseif ($outcome === 'lost'): ?>
-                            <span class="badge bg-danger" style="font-size:0.62rem;"><i class="bi bi-x-circle"></i> Perdido</span>
-                            <?php endif; ?>
-                            <?php if (!empty($card['follow_up_at'])): ?>
-                            <span class="badge bg-warning text-dark" style="font-size:0.62rem;"><i class="bi bi-clock"></i> Retomar <?= date('d/m', strtotime($card['follow_up_at'])) ?></span>
-                            <?php endif; ?>
-                            <?php if (!empty($card['in_recovery'])): ?>
-                            <span class="badge" style="font-size:0.62rem;background:#7e57c2;color:#fff;"><i class="bi bi-arrow-repeat"></i> Em recuperação</span>
-                            <?php endif; ?>
-                        </div>
-                        <?php if ($card['phone']): ?>
-                        <div class="crm-card-phone">
-                            <i class="bi bi-telephone"></i> <?= escape($card['phone']) ?>
-                        </div>
-                        <?php endif; ?>
-                        <?php if (!empty($prof['email'])): ?>
-                        <div class="crm-card-phone text-truncate" title="<?= escape($prof['email']) ?>">
-                            <i class="bi bi-envelope"></i> <?= escape($prof['email']) ?>
-                        </div>
-                        <?php endif; ?>
-                        <div class="crm-card-footer">
-                            <?php if (!empty($card['investment_range'])): ?>
-                            <span class="text-success fw-medium"><i class="bi bi-cash-coin"></i> <?= escape($card['investment_range']) ?></span>
-                            <?php elseif ($card['value']): ?>
-                            <span class="text-success fw-medium">R$ <?= number_format($card['value'], 2, ',', '.') ?></span>
-                            <?php else: ?>
-                            <span class="text-muted">Sem investimento</span>
-                            <?php endif; ?>
-                            <?php if ($card['assigned_name']): ?>
-                            <span class="text-muted"><i class="bi bi-person"></i> <?= escape($card['assigned_name']) ?></span>
-                            <?php endif; ?>
-                        </div>
+                <div class="crm-cards-scroll">
+                    <div class="crm-cards-list" data-column-id="<?= $col['id'] ?>" data-column-name="<?= escape($col['name']) ?>">
+                        <?php foreach ($col['cards'] as $card) require APP_PATH . '/views/crm/_board_card.php'; ?>
                     </div>
-                    <?php endforeach; ?>
+                    <?php $remaining = max(0, (int) $col['total'] - count($col['cards'])); ?>
+                    <button type="button" class="btn btn-sm btn-outline-secondary crm-load-more <?= $remaining > 0 ? '' : 'd-none' ?>" data-column-id="<?= $col['id'] ?>" onclick="loadMoreCards(<?= (int) $col['id'] ?>)">
+                        <i class="bi bi-chevron-down"></i> Carregar mais <span class="crm-load-more-count">(<?= $remaining ?>)</span>
+                    </button>
                 </div>
             </div>
             <?php endforeach; ?>
@@ -295,6 +230,7 @@
                     <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-card-briefing" type="button"><i class="bi bi-clipboard-data"></i> Briefing Comercial</button></li>
                     <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-card-engagement" type="button"><i class="bi bi-diagram-3"></i> Sequência e tags</button></li>
                     <li class="nav-item"><button class="nav-link" id="tab-card-emails-btn" data-bs-toggle="tab" data-bs-target="#tab-card-emails" type="button"><i class="bi bi-envelope"></i> E-mails <span class="badge rounded-pill bg-secondary" id="card-emails-count" style="display:none;"></span></button></li>
+                    <li class="nav-item"><button class="nav-link" id="tab-card-meetings-btn" data-bs-toggle="tab" data-bs-target="#tab-card-meetings" type="button"><i class="bi bi-calendar2-week"></i> Agendamentos <span class="badge rounded-pill bg-secondary" id="card-meetings-count" style="display:none;"></span></button></li>
                 </ul>
                 <div class="tab-content">
                 <div class="tab-pane fade show active" id="tab-card-details">
@@ -405,6 +341,17 @@
                         <div class="text-muted small text-center py-4">Carregando e-mails...</div>
                     </div>
                 </div>
+
+                <!-- Agendamentos: reuniões do lead, com o mesmo formulário da Agenda -->
+                <div class="tab-pane fade" id="tab-card-meetings">
+                    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                        <div class="small text-muted">Reuniões deste lead na Agenda.</div>
+                        <button type="button" class="btn btn-sm btn-primary" id="card-meeting-new" onclick="cardScheduleMeeting()" style="display:none;"><i class="bi bi-calendar-plus"></i> Agendar reunião</button>
+                    </div>
+                    <div id="card-meetings-content">
+                        <div class="text-muted small text-center py-4">Carregando agendamentos...</div>
+                    </div>
+                </div>
                 </div><!-- /tab-content -->
             </div>
         </div>
@@ -454,7 +401,9 @@
 .crm-column { background: #f8f9fa; border-radius: 12px; padding: 0; display: flex; flex-direction: column; max-height: calc(100vh - 180px); }
 .crm-column-header { padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #eee; flex-shrink: 0; }
 .crm-col-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
-.crm-cards-list { padding: 8px; flex: 1; overflow-y: auto; min-height: 80px; }
+.crm-cards-scroll { flex: 1; overflow-y: auto; min-height: 80px; padding-bottom: 8px; }
+.crm-cards-list { padding: 8px 8px 0; min-height: 80px; }
+.crm-load-more { display: block; width: calc(100% - 16px); margin: 0 8px; font-size: 0.75rem; }
 .crm-card { background: #fff; border-radius: 8px; padding: 12px; margin-bottom: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); cursor: pointer; transition: transform 0.15s, box-shadow 0.15s; }
 .crm-card:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(0,0,0,0.1); }
 .crm-card.outcome-converted { border-left: 3px solid #2e7d32; }
@@ -480,6 +429,37 @@ let currentCardId = null;
 // =========================================
 let pendingMoveData = null; // Armazena dados de move pendente (coluna Fechado)
 
+// Cada coluna abre com os primeiros cards (CrmBoard::CARDS_PAGE_SIZE); "Carregar mais"
+// traz os próximos. Com poucos cards na tela a animação do arraste fica leve.
+const columnEl = (columnId) => document.querySelector(`.crm-column[data-column-id="${columnId}"]`);
+const columnTotal = (columnId) => parseInt(columnEl(columnId)?.dataset.total || '0', 10);
+
+// Ajusta o total da coluna (badge e "Carregar mais") sem recarregar.
+function setColumnTotal(columnId, total) {
+    const col = columnEl(columnId);
+    if (!col) return;
+    col.dataset.total = Math.max(0, total);
+    updateColumnCounts();
+}
+
+// Vizinhos do card na tela: o servidor coloca o card entre eles (a tela tem só parte da coluna).
+function cardNeighbors(item) {
+    let before = item.nextElementSibling, after = item.previousElementSibling;
+    while (before && !before.dataset.cardId) before = before.nextElementSibling;
+    while (after && !after.dataset.cardId) after = after.previousElementSibling;
+    return { before: before ? before.dataset.cardId : '', after: after ? after.dataset.cardId : '' };
+}
+
+// Devolve o card para onde estava (falha ou cancelamento).
+function revertCardMove(evt) {
+    evt.item.remove(); // tira antes: oldIndex é a posição entre os OUTROS cards
+    evt.from.insertBefore(evt.item, evt.from.children[evt.oldIndex] || null);
+    if (evt.from !== evt.to) {
+        setColumnTotal(evt.from.dataset.columnId, columnTotal(evt.from.dataset.columnId) + 1);
+        setColumnTotal(evt.to.dataset.columnId, columnTotal(evt.to.dataset.columnId) - 1);
+    }
+}
+
 document.querySelectorAll('.crm-cards-list').forEach(list => {
     new Sortable(list, {
         group: 'crm-cards',
@@ -487,31 +467,42 @@ document.querySelectorAll('.crm-cards-list').forEach(list => {
         ghostClass: 'crm-ghost',
         dragClass: 'crm-drag',
         onEnd: function(evt) {
+            // Soltou no mesmo lugar: nada a gravar.
+            if (evt.from === evt.to && evt.oldIndex === evt.newIndex) return;
+
             const cardId = evt.item.dataset.cardId;
             const newColumnId = evt.to.dataset.columnId;
-            const columnName = (evt.to.dataset.columnName || '').trim().toLowerCase();
             const position = [...evt.to.children].indexOf(evt.item);
-
-            // Se a coluna de destino é "Fechado", interceptar e pedir quem fechou
-            if (columnName === 'fechado') {
-                pendingMoveData = { cardId, newColumnId, position, evt };
-                new bootstrap.Modal(document.getElementById('moveClosedByModal')).show();
-                return;
+            const nb = cardNeighbors(evt.item);
+            if (evt.from !== evt.to) {
+                setColumnTotal(evt.from.dataset.columnId, columnTotal(evt.from.dataset.columnId) - 1);
+                setColumnTotal(newColumnId, columnTotal(newColumnId) + 1);
             }
 
-            // Movimentação normal
             const fd = new FormData();
             fd.append('card_id', cardId);
             fd.append('column_id', newColumnId);
             fd.append('position', position);
+            fd.append('before_card_id', nb.before);
+            fd.append('after_card_id', nb.after);
 
             fetch(BASE + 'crm/moveCard', { method: 'POST', body: fd, headers: {'X-Requested-With': 'XMLHttpRequest'} })
             .then(r => r.json())
             .then(data => {
-                if (!data.success) {
-                    evt.from.insertBefore(evt.item, evt.from.children[evt.oldIndex]);
+                if (data.success) return;
+                // Coluna de fechamento (Fechado/Ganho/Convertido — regra do servidor):
+                // pede quem fechou e grava pelo modal.
+                if (data.requires_closed_by) {
+                    pendingMoveData = { cardId, newColumnId, position, nb, evt };
+                    new bootstrap.Modal(document.getElementById('moveClosedByModal')).show();
+                    return;
                 }
-                updateColumnCounts();
+                revertCardMove(evt);
+                alert(data.error || 'Não foi possível mover o card.');
+            })
+            .catch(() => {
+                revertCardMove(evt);
+                alert('Não foi possível mover o card (conexão ou sessão expirada). Recarregue a página e tente de novo.');
             });
         }
     });
@@ -526,10 +517,13 @@ function confirmMoveToFechado() {
     fd.append('card_id', pendingMoveData.cardId);
     fd.append('column_id', pendingMoveData.newColumnId);
     fd.append('position', pendingMoveData.position);
+    fd.append('before_card_id', pendingMoveData.nb.before);
+    fd.append('after_card_id', pendingMoveData.nb.after);
     fd.append('closed_by', closedBy);
 
     fetch(BASE + 'crm/moveCard', { method: 'POST', body: fd, headers: {'X-Requested-With': 'XMLHttpRequest'} })
     .then(r => r.json())
+    .catch(() => ({ success: false, error: 'Não foi possível mover o card (conexão ou sessão expirada).' }))
     .then(data => {
         if (data.success) {
             bootstrap.Modal.getInstance(document.getElementById('moveClosedByModal')).hide();
@@ -547,20 +541,68 @@ function confirmMoveToFechado() {
 function cancelMoveToFechado() {
     if (pendingMoveData) {
         // Reverter o card para a posição original
-        const evt = pendingMoveData.evt;
-        evt.from.insertBefore(evt.item, evt.from.children[evt.oldIndex] || null);
-        updateColumnCounts();
+        revertCardMove(pendingMoveData.evt);
         pendingMoveData = null;
     }
     bootstrap.Modal.getInstance(document.getElementById('moveClosedByModal')).hide();
 }
 
+// Badge = total da coluna no banco (não só os carregados); "Carregar mais" mostra quantos faltam.
 function updateColumnCounts() {
     document.querySelectorAll('.crm-column').forEach(col => {
         const list = col.querySelector('.crm-cards-list');
-        const badge = col.querySelector('.badge');
-        if (list && badge) badge.textContent = list.querySelectorAll('.crm-card').length;
+        const badge = col.querySelector('.crm-col-count');
+        const total = parseInt(col.dataset.total || '0', 10);
+        if (badge) badge.textContent = total;
+        const more = col.querySelector('.crm-load-more');
+        if (list && more) {
+            const left = Math.max(0, total - list.querySelectorAll('.crm-card').length);
+            more.classList.toggle('d-none', left === 0);
+            const n = more.querySelector('.crm-load-more-count');
+            if (n) n.textContent = '(' + left + ')';
+        }
     });
+}
+
+// Filtro atual da busca do quadro (vale para "Carregar mais" e para recarregar as colunas).
+function boardFilterParams() {
+    const p = new URLSearchParams();
+    const q = (document.getElementById('board-search').value || '').trim();
+    const label = document.getElementById('board-label-filter').value;
+    if (q) p.set('q', q);
+    if (label) p.set('label', label);
+    return p;
+}
+
+// Busca a página de cards da coluna. replace=true troca a lista (filtro novo).
+function fetchColumnCards(columnId, offset, replace) {
+    const col = columnEl(columnId);
+    const list = col.querySelector('.crm-cards-list');
+    const btn = col.querySelector('.crm-load-more');
+    const p = boardFilterParams();
+    p.set('offset', offset);
+    if (btn) btn.disabled = true;
+    return fetch(BASE + 'crm/columnCards/' + columnId + '?' + p.toString(), { headers: {'X-Requested-With': 'XMLHttpRequest'} })
+        .then(r => r.json())
+        .then(d => {
+            if (btn) btn.disabled = false;
+            if (!d.success) { alert(d.error || 'Não foi possível carregar os cards.'); return; }
+            if (replace) list.innerHTML = '';
+            const tmp = document.createElement('div');
+            tmp.innerHTML = d.html;
+            // Não repete card que já está na tela (ex.: arrastado para cá enquanto isso).
+            [...tmp.children].forEach(el => {
+                if (!document.querySelector(`.crm-card[data-card-id="${el.dataset.cardId}"]`)) list.appendChild(el);
+            });
+            col.dataset.total = d.total;
+            updateColumnCounts();
+        })
+        .catch(() => { if (btn) btn.disabled = false; alert('Não foi possível carregar os cards. Tente de novo.'); });
+}
+
+function loadMoreCards(columnId) {
+    const list = columnEl(columnId).querySelector('.crm-cards-list');
+    fetchColumnCards(columnId, list.querySelectorAll('.crm-card').length, false);
 }
 
 // =========================================
@@ -625,19 +667,19 @@ function callFromCardDetail(btn) {
     callFromCard(parseInt(contactId), document.getElementById('card-title').value, document.getElementById('card-phone').value, btn);
 }
 
+// Busca/etiqueta no banco (a tela só tem parte dos cards): recarrega cada coluna
+// com o filtro. Espera a digitação parar para não disparar uma busca por tecla.
+let boardFilterTimer = null;
 function filterBoardCards() {
-    const q = (document.getElementById('board-search').value || '').trim().toLowerCase();
-    const label = document.getElementById('board-label-filter').value;
-    let shown = 0, total = 0;
-    document.querySelectorAll('.crm-card[data-card-id]').forEach(el => {
-        total++;
-        const okText = !q || (el.dataset.search || '').includes(q);
-        const okLabel = !label || (el.dataset.labels || '').split(',').includes(label);
-        const ok = okText && okLabel;
-        el.style.display = ok ? '' : 'none';
-        if (ok) shown++;
-    });
-    document.getElementById('board-filter-count').textContent = (q || label) ? (shown + ' de ' + total + ' cards') : '';
+    clearTimeout(boardFilterTimer);
+    boardFilterTimer = setTimeout(() => {
+        const filtering = boardFilterParams().toString() !== '';
+        const cols = [...document.querySelectorAll('.crm-column')];
+        Promise.all(cols.map(c => fetchColumnCards(c.dataset.columnId, 0, true))).then(() => {
+            const found = cols.reduce((s, c) => s + parseInt(c.dataset.total || '0', 10), 0);
+            document.getElementById('board-filter-count').textContent = filtering ? (found + ' card(s) encontrado(s)') : '';
+        });
+    }, 300);
 }
 
 function moveColumn(ev, columnId, dir) {
@@ -660,6 +702,7 @@ function openCardDetail(cardId) {
     .then(r => r.json())
     .then(data => {
         const card = data.card;
+        currentCard = card;
         // Título do lead = nome atual do contato do WhatsApp (se vinculado), senão o título do card
         const displayTitle = card.contact_name || card.title || '';
         const titleEl = document.getElementById('card-detail-title');
@@ -732,10 +775,95 @@ function openCardDetail(cardId) {
         renderLeadProfile(data.profile || {}, data.origin || null);
         prepareCardEmails(cardId, data.email_summary || null);
         loadLeadEngagement('card-engagement', card.contact_id || null);
+        loadCardMeetings(cardId);
 
-        new bootstrap.Modal(document.getElementById('cardDetailModal')).show();
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('cardDetailModal')).show();
     });
 }
+
+// =========================================
+// ABA AGENDAMENTOS DO CARD: reuniões do lead e "Agendar reunião" com o mesmo
+// formulário da Agenda (agenda/_modal.php). O card fecha enquanto o formulário está
+// aberto e volta sozinho, já com a lista atualizada.
+// =========================================
+let currentCard = null;
+let cardMeetingReturn = false; // reabrir o card quando o formulário de reunião fechar
+const MEETING_STATUS = { a_agendar: ['A agendar', 'bg-secondary'], agendada: ['Agendada', 'bg-primary'], confirmada: ['Confirmada', 'bg-info text-dark'],
+    realizada: ['Realizada', 'bg-success'], convertida: ['Convertida', 'bg-success'], remarcada: ['Remarcada', 'bg-warning text-dark'], cancelada: ['Cancelada', 'bg-danger'] };
+const MEETING_TYPE = { comercial: 'Comercial', operacional: 'Operacional', externo: 'Convite externo', interno: 'Interno' };
+
+function loadCardMeetings(cardId) {
+    const box = document.getElementById('card-meetings-content');
+    const badge = document.getElementById('card-meetings-count');
+    box.innerHTML = '<div class="text-muted small text-center py-4">Carregando agendamentos...</div>';
+    document.getElementById('card-meeting-new').style.display = 'none';
+    fetch(BASE + 'crm/cardMeetings/' + cardId, { headers: {'X-Requested-With': 'XMLHttpRequest'} })
+        .then(r => r.json())
+        .then(d => { if (currentCardId === cardId) renderCardMeetings(d); })
+        .catch(() => { box.innerHTML = '<div class="text-danger small text-center py-4">Não foi possível carregar os agendamentos.</div>'; if (badge) badge.style.display = 'none'; });
+}
+
+function renderCardMeetings(d) {
+    const box = document.getElementById('card-meetings-content');
+    const badge = document.getElementById('card-meetings-count');
+    const list = (d && d.meetings) || [];
+    const canSchedule = !!(d && d.can_schedule) && typeof openMeetingModalForContact === 'function';
+    if (badge) { badge.textContent = list.length; badge.style.display = list.length ? '' : 'none'; }
+    document.getElementById('card-meeting-new').style.display = (canSchedule && d.has_contact) ? '' : 'none';
+    if (!d || !d.success) { box.innerHTML = '<div class="text-danger small text-center py-4">' + ceEsc((d && d.error) || 'Não foi possível carregar os agendamentos.') + '</div>'; return; }
+    if (!d.has_contact) { box.innerHTML = '<div class="text-muted small text-center py-4">Este card não tem um lead vinculado, então não dá para agendar por aqui.</div>'; return; }
+    if (!list.length) {
+        box.innerHTML = '<div class="text-muted small text-center py-4">Nenhuma reunião com este lead ainda.' + (canSchedule ? ' Use "Agendar reunião".' : '') + '</div>';
+        return;
+    }
+    box.innerHTML = '<div class="list-group" id="card-meetings-list">' + list.map(m => {
+        const st = MEETING_STATUS[m.status] || [m.status || '—', 'bg-secondary'];
+        const when = m.meeting_at ? ceDate(m.meeting_at) : 'Sem data';
+        const tag = canSchedule ? 'button type="button"' : 'div';
+        const close = canSchedule ? 'button' : 'div';
+        return `<${tag} class="list-group-item list-group-item-action d-flex justify-content-between align-items-start gap-2" data-meeting-id="${m.id}" ${canSchedule ? `onclick="cardOpenMeeting(${parseInt(m.id, 10)})"` : ''}>
+            <div class="text-start">
+                <div class="fw-semibold small">${ceEsc(m.title || 'Reunião')}</div>
+                <div class="text-muted" style="font-size:0.75rem;"><i class="bi bi-clock"></i> ${when} · ${ceEsc(MEETING_TYPE[m.meeting_type] || m.meeting_type || '')}${m.assigned_name ? ' · ' + ceEsc(m.assigned_name) : ''}</div>
+                ${m.meet_link ? `<a href="${ceEsc(m.meet_link)}" target="_blank" rel="noopener" class="small" onclick="event.stopPropagation()"><i class="bi bi-camera-video"></i> Link da reunião</a>` : ''}
+            </div>
+            <span class="badge ${st[1]}">${ceEsc(st[0])}</span>
+        </${close}>`;
+    }).join('') + '</div>';
+}
+
+// Fecha o card, abre o formulário da Agenda e marca para o card voltar depois.
+function openMeetingFromCard(openFn) {
+    if (typeof openMeetingModal !== 'function') { alert('Você não tem acesso à Agenda.'); return; }
+    cardMeetingReturn = true;
+    const el = document.getElementById('cardDetailModal');
+    el.addEventListener('hidden.bs.modal', () => openFn(), { once: true });
+    bootstrap.Modal.getOrCreateInstance(el).hide();
+}
+function cardScheduleMeeting() {
+    if (!currentCard || !currentCard.contact_id) return;
+    const c = currentCard;
+    openMeetingFromCard(() => openMeetingModalForContact({
+        contact_id: c.contact_id, name: c.contact_name || c.title || '', email: c.lead_email || '',
+        phone: c.contact_phone || c.phone || '', assigned_to: c.assigned_to || null,
+    }));
+}
+function cardOpenMeeting(id) { openMeetingFromCard(() => openMeetingModal(id)); }
+
+// Salvou/excluiu no formulário: o próprio formulário fecha; aqui só não recarrega a página.
+window.onMeetingSaved = function () {};
+document.addEventListener('DOMContentLoaded', () => {
+    const mm = document.getElementById('meetingModal');
+    if (!mm) return;
+    mm.addEventListener('hidden.bs.modal', () => {
+        if (!cardMeetingReturn) return;
+        cardMeetingReturn = false;
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('cardDetailModal')).show();
+        const tabBtn = document.getElementById('tab-card-meetings-btn');
+        if (tabBtn) bootstrap.Tab.getOrCreateInstance(tabBtn).show();
+        if (currentCardId) loadCardMeetings(currentCardId);
+    });
+});
 
 // =========================================
 // ABA E-MAILS DO CARD: enviados, respostas do lead e nossas respostas
@@ -1192,4 +1320,14 @@ function formatTime(datetime) {
 <?php if (in_array($user['role'] ?? '', ['super_admin', 'comercial'], true)) { $importDefaultBoardId = (int) $board['id']; require APP_PATH . '/views/crm/_import_sheet_modal.php'; } ?>
 
 <?php require APP_PATH . '/views/crm/_lead_engagement.php'; ?>
+<?php
+// Formulário "Nova reunião" da Agenda (o mesmo arquivo), para a aba Agendamentos do card.
+if (!empty($meetingModal)) {
+    $team = $meetingModal['team'];
+    $leads = $meetingModal['leads'];
+    $companies = $meetingModal['companies'];
+    $participants = $meetingModal['participants'];
+    require APP_PATH . '/views/agenda/_modal.php';
+}
+?>
 <?php require APP_PATH . '/views/layouts/footer.php'; ?>

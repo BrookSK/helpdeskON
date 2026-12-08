@@ -511,7 +511,31 @@ function renderHealth(sum) {
     }
     if ((s.stopped_reasons || []).length) {
         h += '<div class="fw-semibold mt-2 mb-1">Por que saíram antes de receber</div><ul class="small mb-0" id="prog-stopped">';
-        s.stopped_reasons.forEach(r => { h += '<li><strong>' + r.count + '</strong> — ' + escapeHtml(r.label) + '</li>'; });
+        s.stopped_reasons.forEach(r => {
+            // Link para Meus Leads com o motivo: lá dá para marcar todos e mover para "Perdido"/"Sem Interesse".
+            const link = r.reason
+                ? ' · <a target="_blank" class="prog-stop-link" data-reason="' + escapeHtml(r.reason) + '" href="' + BASE + 'crm/leads?sequence=' + s.sequence_id + '&stop=' + encodeURIComponent(r.reason) + '">ver estes leads em Meus Leads</a>'
+                : '';
+            h += '<li data-reason="' + escapeHtml(r.reason || '') + '"><strong>' + r.count + '</strong> — ' + escapeHtml(r.label) + link + '</li>';
+        });
+        h += '</ul>';
+        if (s.stopped_reasons.some(r => r.reason === 'bounce' || r.reason === 'unsubscribed')) {
+            h += '<div class="small text-muted mt-1">Em Meus Leads aparecem os ativos e os descadastrados juntos; marque todos e mova para "Perdido" ou "Sem Interesse" para dar como perdido no CRM.</div>';
+        }
+    }
+    // Onde terminaram os que concluíram (quantos e-mails receberam e o último bloco).
+    if ((s.endings || []).length) {
+        h += '<div class="fw-semibold mt-2 mb-1">Onde terminaram os que concluíram a sequência</div><ul class="small mb-0" id="prog-endings">';
+        s.endings.forEach(e => {
+            h += '<li><strong>' + e.count + '</strong> — receberam ' + e.emails + ' e-mail(s); o último bloco foi "' + escapeHtml(e.last) + '"'
+                + (e.why ? '<div class="text-danger">' + escapeHtml(e.why) + '</div>' : '') + '</li>';
+        });
+        h += '</ul>';
+    }
+    // O que no desenho do fluxo faz o lead terminar antes ou receber menos e-mails.
+    if ((s.graph_issues || []).length) {
+        h += '<div class="fw-semibold mt-2 mb-1">Pontos do fluxo para conferir (Editar a sequência)</div><ul class="small mb-0" id="prog-graph-issues">';
+        s.graph_issues.forEach(g => { h += '<li data-code="' + escapeHtml(g.code) + '"><i class="bi bi-exclamation-triangle text-warning"></i> ' + escapeHtml(g.text) + '</li>'; });
         h += '</ul>';
     }
     box.innerHTML = h;

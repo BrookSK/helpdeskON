@@ -111,10 +111,14 @@ class CrmController extends Controller
         // Mover para a primeira coluna os cards com retomada de contato vencida
         $this->boardModel->processFollowUps();
 
+        // Cada coluna abre com os primeiros cards (na ordem do gestor); "Carregar mais"
+        // busca o resto (columnCards). Carregar 1000+ cards de uma vez travava a tela.
         $columns = $this->boardModel->getColumns($boardId);
         foreach ($columns as &$col) {
-            $col['cards'] = $this->boardModel->getCards($col['id']);
+            $col['cards'] = $this->boardModel->getCards($col['id'], CrmBoard::CARDS_PAGE_SIZE, 0);
+            $col['total'] = $this->boardModel->countCards($col['id']);
         }
+        unset($col);
 
         $db = Database::getInstance();
         $userModel = new User();
@@ -126,15 +130,20 @@ class CrmController extends Controller
         // Etiquetas disponíveis para vincular a colunas/cards
         $labels = $db->fetchAll("SELECT * FROM whatsapp_labels ORDER BY name ASC");
         // Etiquetas de cada lead do board (filtro por tag na barra de busca)
-        $contactLabels = [];
-        $contactIds = [];
-        foreach ($columns as $c) foreach ($c['cards'] as $cd) if (!empty($cd['contact_id'])) $contactIds[] = (int) $cd['contact_id'];
-        $contactIds = array_values(array_unique($contactIds));
-        if ($contactIds) {
-            $ph = implode(',', array_fill(0, count($contactIds), '?'));
-            foreach ($db->fetchAll("SELECT contact_id, label_id FROM whatsapp_contact_labels WHERE contact_id IN ($ph)", $contactIds) ?: [] as $r) {
-                $contactLabels[(int) $r['contact_id']][] = (int) $r['label_id'];
-            }
+        $allCards = [];
+        foreach ($columns as $c) foreach ($c['cards'] as $cd) $allCards[] = $cd;
+        $contactLabels = $this->contactLabelsFor($allCards);
+
+        // Aba Agendamentos do card: o mesmo formulário de reunião da Agenda (agenda/_modal.php),
+        // com os mesmos dados. Só para quem tem acesso à Agenda.
+        $meetingModal = null;
+        if (Permissions::canAccess($user['role'] ?? null, 'agenda')) {
+            $meetingModal = [
+                'team' => $userModel->getByRoles(['super_admin', 'comercial', 'marketing']),
+                'leads' => (new WhatsappContact())->getLeadsForSelect(),
+                'companies' => (new Company())->getAll(),
+                'participants' => $userModel->getGroupedByRole(['super_admin', 'attendant', 'developer', 'analyst', 'comercial', 'marketing', 'whatsapp_agent']),
+            ];
         }
 
         $this->view('crm/board', [
@@ -144,7 +153,75 @@ class CrmController extends Controller
             'teamMembers' => $teamMembers,
             'labels' => $labels,
             'contactLabels' => $contactLabels,
+            'meetingModal' => $meetingModal,
         ]);
+    }
+
+    /** Etiquetas dos leads dos cards: [contact_id => label_id[]]. */
+    private function contactLabelsFor(array $cards): array
+    {
+        $contactIds = [];
+        foreach ($cards as $cd) if (!empty($cd['contact_id'])) $contactIds[] = (int) $cd['contact_id'];
+        $contactIds = array_values(array_unique($contactIds));
+        $out = [];
+        if ($contactIds) {
+            $ph = implode(',', array_fill(0, count($contactIds), '?'));
+            foreach (Database::getInstance()->fetchAll("SELECT contact_id, label_id FROM whatsapp_contact_labels WHERE contact_id IN ($ph)", $contactIds) ?: [] as $r) {
+                $out[(int) $r['contact_id']][] = (int) $r['label_id'];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * API: próxima página de cards de uma coluna do quadro ("Carregar mais") e a busca
+     * do quadro (q, label), que roda no banco porque a tela só tem parte dos cards.
+     * GET crm/columnCards/{columnId}?offset=50&q=...&label=...
+     */
+    public function columnCards($columnId = null)
+    {
+        $this->requireRole(['super_admin', 'attendant', 'whatsapp_agent', 'comercial']);
+        $column = $columnId ? $this->boardModel->findColumn((int) $columnId) : null;
+        if (!$column) $this->json(['success' => false, 'error' => 'Coluna não encontrada.'], 404);
+
+        $filter = [
+            'q' => mb_substr(trim((string) ($_GET['q'] ?? '')), 0, 100),
+            'label' => max(0, (int) ($_GET['label'] ?? 0)),
+        ];
+        $offset = max(0, (int) ($_GET['offset'] ?? 0));
+        $cards = $this->boardModel->getCards((int) $columnId, CrmBoard::CARDS_PAGE_SIZE, $offset, $filter);
+        $total = $this->boardModel->countCards((int) $columnId, $filter);
+        $contactLabels = $this->contactLabelsFor($cards);
+
+        ob_start();
+        foreach ($cards as $card) require APP_PATH . '/views/crm/_board_card.php';
+        $html = ob_get_clean();
+
+        $this->json([
+            'success' => true,
+            'html' => $html,
+            'count' => count($cards),
+            'total' => $total,
+            'has_more' => $offset + count($cards) < $total,
+        ]);
+    }
+
+    /**
+     * API: reuniões do lead do card (aba Agendamentos). Agendar e editar usam o mesmo
+     * formulário e as mesmas rotas da Agenda.
+     * GET crm/cardMeetings/{cardId}
+     */
+    public function cardMeetings($cardId = null)
+    {
+        $this->requireRole(['super_admin', 'attendant', 'whatsapp_agent', 'comercial']);
+        $card = $cardId ? $this->boardModel->findCard((int) $cardId) : null;
+        if (!$card) $this->json(['success' => false, 'error' => 'Card não encontrado.'], 404);
+        $canSchedule = Permissions::canAccess($this->currentUser()['role'] ?? null, 'agenda');
+        if (empty($card['contact_id'])) {
+            $this->json(['success' => true, 'meetings' => [], 'can_schedule' => $canSchedule, 'has_contact' => false]);
+        }
+        $meetings = (new AgendaMeeting())->getForContact((int) $card['contact_id']);
+        $this->json(['success' => true, 'meetings' => $meetings, 'can_schedule' => $canSchedule, 'has_contact' => true]);
     }
 
     /**
@@ -449,9 +526,13 @@ class CrmController extends Controller
         $user = $this->currentUser();
         $closedBy = !empty($_POST['closed_by']) ? intval($_POST['closed_by']) : null;
 
+        // Onde o gestor soltou: entre o card de cima e o de baixo (a tela tem só parte da coluna).
+        $before = CrmCardOrderRules::neighbor($_POST['before_card_id'] ?? null);
+        $after = CrmCardOrderRules::neighbor($_POST['after_card_id'] ?? null);
+
         // Regras de fechamento/perda/reabertura ficam em CrmCardMover (usadas também
         // pela ação em massa de Meus Leads).
-        $res = (new CrmCardMover($this->boardModel))->move((int) $cardId, (int) $columnId, $position, $closedBy, (int) $user['id']);
+        $res = (new CrmCardMover($this->boardModel))->move((int) $cardId, (int) $columnId, $position, $closedBy, (int) $user['id'], $before, $after);
         if (!$res['ok']) {
             $payload = ['error' => $res['error']];
             if (!empty($res['requires_closed_by'])) $payload['requires_closed_by'] = true;
@@ -585,11 +666,12 @@ class CrmController extends Controller
 
         $isComercial = ($user['role'] === 'comercial');
 
-        $showArchived = !empty($_GET['archived']);
+        $leadView = LeadListRules::view($_GET);
+        $showArchived = ($leadView === 'archived');
 
         // Filtros da tela (os mesmos valem para a ação em massa "todos do filtro").
         $ui = LeadListRules::parse($_GET);
-        $filters = $this->leadQueryFilters($ui, $user, $showArchived);
+        $filters = $this->leadQueryFilters($ui, $user, $leadView);
 
         $contactModel = new WhatsappContact();
         $total = $contactModel->countManagedLeads($filters);
@@ -613,6 +695,7 @@ class CrmController extends Controller
             'total' => $total,
             'pg' => $pg,
             'showArchived' => $showArchived,
+            'leadView' => $leadView,
             'boards' => $boards,
             'sequences' => $db->fetchAll("SELECT id, name, is_active FROM email_sequences ORDER BY is_active DESC, name ASC"),
             'labels' => $db->fetchAll("SELECT id, name, color FROM whatsapp_labels ORDER BY name ASC"),
@@ -621,11 +704,43 @@ class CrmController extends Controller
     }
 
     /**
+     * Histórico de exclusões de leads/contatos (só o administrador): dados do contato na
+     * hora, quem excluiu, data/hora, de onde, IP e se o contato voltou (importado/captado).
+     * GET crm/deletions?q=&user=&from=&to=&page=
+     */
+    public function deletions()
+    {
+        $this->requireRole(['super_admin']);
+        $f = [
+            'q' => trim((string) ($_GET['q'] ?? '')),
+            'user' => ctype_digit((string) ($_GET['user'] ?? '')) ? (string) $_GET['user'] : '',
+            'from' => preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) ($_GET['from'] ?? '')) ? (string) $_GET['from'] : '',
+            'to' => preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) ($_GET['to'] ?? '')) ? (string) $_GET['to'] : '',
+        ];
+        $svc = new ContactDeletion();
+        $rows = [];
+        $total = 0;
+        $available = ContactDeletion::available();
+        if ($available) {
+            $total = $svc->countHistory($f);
+            $pg = LeadListRules::paginate($total, max(1, (int) ($_GET['page'] ?? 1)), 100);
+            $rows = $svc->history($f, $pg['limit'], $pg['offset']);
+        } else {
+            $pg = LeadListRules::paginate(0, 1, 100);
+        }
+        $users = Database::getInstance()->fetchAll("SELECT id, name FROM users WHERE role <> 'client' ORDER BY name ASC");
+        $this->view('crm/deletions', [
+            'user' => $this->currentUser(), 'rows' => $rows, 'total' => $total, 'pg' => $pg,
+            'f' => $f, 'users' => $users, 'available' => $available,
+        ]);
+    }
+
+    /**
      * Filtro de consulta de Meus Leads a partir do que veio da tela, já com o escopo do
      * usuário aplicado. Comercial só vê os leads atribuídos a ele ou que ele mesmo
      * inscreveu em sequência; a escolha de "Responsável" só vale para quem vê todos.
      */
-    private function leadQueryFilters(array $ui, array $user, bool $showArchived): array
+    private function leadQueryFilters(array $ui, array $user, string $leadView): array
     {
         $isComercial = ($user['role'] === 'comercial');
         $filters = [
@@ -636,10 +751,12 @@ class CrmController extends Controller
             'sequence' => $ui['sequence'],
             'seq_status' => $ui['seq_status'],
             'wa' => $ui['wa'],
+            'stop' => $ui['stop'],
             'column' => $ui['column'],
             'label' => $ui['label'],
             'owner' => $isComercial ? '' : $ui['owner'],
-            'archived' => $showArchived ? 1 : 0,
+            'archived' => $leadView === 'archived' ? 1 : 0,
+            'unsubscribed' => $leadView === 'unsubscribed' ? 1 : 0,
         ];
         if ($isComercial) {
             $filters['scope_user'] = $user['id'];
@@ -669,7 +786,7 @@ class CrmController extends Controller
         // Quais leads: sempre limitados ao que o usuário pode ver (comercial: os dele).
         $target = LeadListRules::bulkTarget($_POST);
         $contactModel = new WhatsappContact();
-        $scope = $this->leadQueryFilters(LeadListRules::parse($_POST), $user, !empty($_POST['archived']));
+        $scope = $this->leadQueryFilters(LeadListRules::parse($_POST), $user, LeadListRules::view($_POST));
         if ($target['mode'] === 'filter') {
             $ids = $contactModel->getManagedLeadIds($scope, LeadListRules::BULK_MAX);
         } else {
@@ -680,6 +797,38 @@ class CrmController extends Controller
 
         $bulk = new LeadBulkActions($this->boardModel, $contactModel);
         $uid = (int) $user['id'];
+
+        if ($action === 'set_temperature') {
+            $temp = (string) $_POST['temperature'];
+            $r = $bulk->setTemperature($ids, $temp, $uid);
+            $this->json(['success' => true, 'total' => count($ids), 'changed' => $r['changed'],
+                'message' => $r['changed'] . ' lead(s) com a temperatura "' . LeadListRules::BULK_TEMPERATURES[$temp] . '"'
+                    . ($r['unchanged'] ? ' (' . $r['unchanged'] . ' já estavam assim)' : '') . '.']);
+        }
+
+        if ($action === 'move_sequence') {
+            $seq = Database::getInstance()->fetch("SELECT id, name FROM email_sequences WHERE id = ?", [(int) $_POST['sequence_id']]);
+            if (!$seq) $this->json(['error' => 'Sequência não encontrada.'], 422);
+            $r = $bulk->moveSequence($ids, (int) $seq['id'], $uid);
+            $why = [];
+            foreach (array_slice($r['errors'], 0, 3, true) as $msg => $n) $why[] = $n . ' — ' . $msg;
+            $this->json(['success' => true, 'total' => count($ids), 'changed' => $r['moved'],
+                'message' => $r['moved'] . ' lead(s) colocado(s) na sequência "' . $seq['name'] . '".'
+                    . ($r['failed'] ? ' ' . $r['failed'] . ' não puderam: ' . implode('; ', $why) . '.' : '')]);
+        }
+
+        if ($action === 'delete') {
+            // Exclusão lógica com histórico: o administrador ou quem tem a permissão no cadastro.
+            if (!(new ContactDeletion())->userCanDelete($user)) $this->json(['error' => 'Você não tem permissão para excluir leads e contatos.'], 403);
+            try {
+                $r = $bulk->deleteContacts($ids, ['id' => $uid, 'name' => $user['name'] ?? null]);
+            } catch (\Throwable $e) {
+                $this->json(['error' => $e->getMessage()], 500);
+            }
+            Logger::info('Meus Leads: exclusão em massa', ['user' => $uid, 'deleted' => $r['deleted'], 'ids' => array_slice($ids, 0, 50)]);
+            $this->json(['success' => true, 'total' => count($ids), 'changed' => $r['deleted'],
+                'message' => $r['deleted'] . ' lead(s) excluído(s). O administrador vê os dados no histórico de exclusões.']);
+        }
 
         if ($action === 'move_stage') {
             $r = $bulk->moveToColumn($ids, (int) $_POST['column_id'], $uid);
@@ -1524,46 +1673,26 @@ class CrmController extends Controller
         $this->requireRole(['super_admin', 'attendant', 'whatsapp_agent', 'comercial']);
         $user = $this->currentUser();
 
+        // Pessoa escolhida no filtro (só o administrador escolhe): todos os números passam
+        // a ser dos leads em que ela é a responsável (OwnerScope), como no Dashboard Comercial.
+        $ownerId = CommercialDashboardRules::ownerFilter($_GET, $user['role'] ?? null);
+        $filterUsers = ($user['role'] ?? '') === 'super_admin'
+            ? (new User())->getByRoles(CommercialDashboardRules::FILTER_ROLES) : [];
+        $ownerName = null;
+        foreach ($filterUsers as $fu) if ((int) $fu['id'] === (int) $ownerId) $ownerName = $fu['name'];
+        if ($ownerId && $ownerName === null) $ownerId = null; // id que não é de usuário interno: ignora
+
         // Processa retomadas pendentes ao abrir o dashboard
         $this->boardModel->processFollowUps();
 
-        $stats = $this->boardModel->getDashboardStats();
-        $trend = $this->boardModel->getMonthlyTrend(6);
-
-        // Métricas de e-mail: relatório do período (EmailReport) + série de 6 meses.
-        // Sempre exibe a seção; se o módulo ainda não foi migrado, mostra o aviso.
-        $emailTrend = [];
-
-        // Detecta a existência da tabela de forma independente (não depende da query)
-        $emailModuleReady = false;
-        try {
-            $chk = Database::getInstance()->fetch(
-                "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'email_messages'"
-            );
-            $emailModuleReady = (bool) $chk;
-        } catch (\Throwable $e) { $emailModuleReady = false; }
-
-        $abResults = [];
-        // Relatório de e-mails do período (por dia, por etapa, por e-mail, por campanha).
+        // Leads, valores, e-mails e WhatsApp do período: mesmos dados que a
+        // Performance Comercial mostra (CrmDashboardReport).
         $period = EmailReportRules::period($_GET, time());
-        $emailReport = null;
-        if ($emailModuleReady) {
-            try {
-                $seqModel = new EmailSequence();
-                $emailTrend = $seqModel->emailMonthlyTrend(6);
-                $abResults = $seqModel->abResults();
-                $emailReport = (new EmailReport())->build($period['start'], $period['end']);
-            } catch (\Throwable $e) {
-                // Tabela existe mas a query falhou: loga e mantém zeros (não escondemos a seção)
-                Logger::error('emailDashboard falhou', ['error' => $e->getMessage()]);
-            }
-        }
+        $crm = (new CrmDashboardReport())->build($ownerId, $period);
 
-        $this->view('crm/dashboard', [
-            'user' => $user, 'stats' => $stats, 'trend' => $trend,
-            'emailTrend' => $emailTrend,
-            'emailModuleReady' => $emailModuleReady, 'abResults' => $abResults,
-            'period' => $period, 'emailReport' => $emailReport,
+        $this->view('crm/dashboard', $crm + [
+            'ownerId' => $ownerId, 'ownerName' => $ownerName, 'filterUsers' => $filterUsers,
+            'user' => $user,
         ]);
     }
 
@@ -2065,7 +2194,7 @@ class CrmController extends Controller
                 $update['phone'] = $digits;
                 // Se o JID é sintético, regenera para o número real (aparece no chat)
                 if (preg_match('/^(lead_|manual_)/', (string) $contact['remote_jid'])) {
-                    $realJid = $digits . '@s.whatsapp.net';
+                    $realJid = WhatsappNumberRules::normalize($digits) . '@s.whatsapp.net'; // com o 55
                     $dup = $db->fetch(
                         "SELECT id FROM whatsapp_contacts WHERE instance_id = ? AND remote_jid = ? AND id <> ?",
                         [$contact['instance_id'], $realJid, $contactId]
@@ -3049,7 +3178,8 @@ class CrmController extends Controller
                 WHERE COALESCE(c.is_group,0)=0
                   AND $channelSql
                   AND COALESCE(c.email_bounced,0)=0
-                  AND COALESCE(c.crm_archived,0)=0";
+                  AND COALESCE(c.crm_archived,0)=0
+                  AND " . ContactDeletion::aliveSql('c');
         $params = [];
 
         if (!empty($_GET['search'])) {
@@ -3057,7 +3187,8 @@ class CrmController extends Controller
             $s = '%' . trim($_GET['search']) . '%';
             $params[] = $s; $params[] = $s; $params[] = $s;
         }
-        if (!empty($_GET['temperature'])) { $sql .= " AND b.lead_temperature = ?"; $params[] = $_GET['temperature']; }
+        // Temperatura que vale (briefing ou pontos): lead sem interação nenhuma é "frio".
+        if (!empty($_GET['temperature'])) { $sql .= " AND " . LeadTemperatureRules::effectiveSql('b', 'c') . " = ?"; $params[] = $_GET['temperature']; }
         if (!empty($_GET['source']))      { $sql .= " AND b.lead_source = ?";      $params[] = $_GET['source']; }
         if (!empty($_GET['assigned_to'])) { $sql .= " AND c.assigned_to = ?";       $params[] = intval($_GET['assigned_to']); }
 

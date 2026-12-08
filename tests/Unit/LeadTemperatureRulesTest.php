@@ -37,6 +37,32 @@ final class LeadTemperatureRulesTest extends TestCase
         $this->assertSame('6 pts', LeadTemperatureRules::shortReason('quente', 6));
     }
 
+    public function testLeadSemTemperaturaGravadaEhFrioOuPelosPontos(): void
+    {
+        // Nunca interagiu: sem briefing e sem pontos => frio (antes aparecia "—")
+        $this->assertSame('frio', LeadTemperatureRules::effective(null, null));
+        $this->assertSame('frio', LeadTemperatureRules::effective('', 0));
+        $this->assertSame('morno', LeadTemperatureRules::effective(null, 2));
+        $this->assertSame('quente', LeadTemperatureRules::effective('', 7));
+        // Gravada (automática ou à mão) vale
+        $this->assertSame('quente', LeadTemperatureRules::effective('quente', 0));
+        $this->assertSame('frio', LeadTemperatureRules::effective('engajado', 0), 'valor estranho: vale a dos pontos');
+
+        $this->assertSame('0 pt', LeadTemperatureRules::shortReason(null, null));
+        $this->assertStringStartsWith('Frio: o lead ainda não abriu', LeadTemperatureRules::explain(null, null));
+        $this->assertStringStartsWith('Morno: 2 pontos', LeadTemperatureRules::explain('', 2));
+    }
+
+    public function testSqlDaTemperaturaUsaOsMesmosLimites(): void
+    {
+        $sql = LeadTemperatureRules::effectiveSql('b', 'c');
+        $this->assertStringContainsString("b.lead_temperature IN ('frio','morno','quente')", $sql);
+        $this->assertStringContainsString(">= 5 THEN 'quente'", $sql);
+        $this->assertStringContainsString(">= 1 THEN 'morno'", $sql);
+        $this->assertStringContainsString("ELSE 'frio'", $sql);
+        $this->assertStringContainsString('lst.contact_id = c.id', $sql);
+    }
+
     public function testLegendaTemARegra(): void
     {
         $l = LeadTemperatureRules::legend();

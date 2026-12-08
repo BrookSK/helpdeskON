@@ -155,8 +155,8 @@ class WhatsappContact
     {
         return $this->db->fetchAll(
             "SELECT id, contact_name, phone, lead_email
-             FROM whatsapp_contacts
-             WHERE COALESCE(is_group, 0) = 0
+             FROM whatsapp_contacts wc
+             WHERE COALESCE(is_group, 0) = 0 AND " . ContactDeletion::aliveSql('wc') . "
              ORDER BY contact_name IS NULL, contact_name ASC"
         );
     }
@@ -169,7 +169,7 @@ class WhatsappContact
      *
      * $filters (todos opcionais; ver LeadListRules::parse):
      *   search, temperature, source, assigned_to (estrito), scope_user (atribuído OU inscrito por ele),
-     *   archived, channel, sequence ('any'|'none'|id), seq_status, wa, column ('none'|id),
+     *   archived, unsubscribed (sem 'archived': 1 = só descadastrados; vazio = só não descadastrados), channel, sequence ('any'|'none'|id), seq_status, wa, column ('none'|id),
      *   label ('none'|id), owner ('none'|id), limit, offset
      */
     public function getManagedLeads($filters = [])
@@ -243,11 +243,24 @@ class WhatsappContact
      */
     private function managedLeadsWhere(array $filters, array &$params): string
     {
-        $w = ["COALESCE(c.is_group, 0) = 0"];
+        // Excluídos (exclusão lógica) não aparecem em nenhuma aba nem nas ações em massa.
+        $w = ["COALESCE(c.is_group, 0) = 0", ContactDeletion::aliveSql('c')];
 
         // Arquivados no CRM (campo dedicado — não afeta o arquivamento do chat).
         // Por padrão só mostra ativos; com 'archived' mostra só os arquivados.
-        $w[] = !empty($filters['archived']) ? "c.crm_archived = 1" : "COALESCE(c.crm_archived, 0) = 0";
+        if (!empty($filters['archived'])) {
+            $w[] = "c.crm_archived = 1";
+        } else {
+            $w[] = "COALESCE(c.crm_archived, 0) = 0";
+            // Descadastrados (unsubscribed=1) não recebem envios automáticos, então não
+            // contam como leads ativos; ficam na aba própria ('unsubscribed').
+            // Com o filtro "Saiu da sequência por", mostra os dois juntos: quem saiu por
+            // e-mail inválido continua "ativo" e quem saiu por "sem interesse" pode estar
+            // em qualquer uma das abas; o objetivo é achar todos para agir sobre eles.
+            if (empty($filters['stop'])) {
+                $w[] = !empty($filters['unsubscribed']) ? "c.unsubscribed = 1" : "COALESCE(c.unsubscribed, 0) = 0";
+            }
+        }
 
         // Só estes leads (ação em massa sobre os marcados)
         if (!empty($filters['ids']) && is_array($filters['ids'])) {
@@ -277,7 +290,8 @@ class WhatsappContact
         }
 
         if (!empty($filters['temperature'])) {
-            $w[] = "b.lead_temperature = ?";
+            // Temperatura que vale (briefing ou pontos): lead sem interação nenhuma é "frio".
+            $w[] = LeadTemperatureRules::effectiveSql('b', 'c') . " = ?";
             $params[] = $filters['temperature'];
         }
         if (!empty($filters['source'])) {
@@ -307,6 +321,14 @@ class WhatsappContact
             if ($seq !== '' && $seq !== 'any') { $cond .= " AND sp.sequence_id = ?"; $params[] = (int)$seq; }
             if ($seqStatus !== '') { $cond .= " AND sp.status = ?"; $params[] = $seqStatus; }
             $w[] = "EXISTS (SELECT 1 FROM sequence_participants sp WHERE {$cond})";
+        }
+
+        // Por que saiu da sequência (na sequência escolhida, ou em qualquer uma)
+        if (!empty($filters['stop'])) {
+            $cond = "sps.contact_id = c.id AND sps.stop_reason = ?";
+            $params[] = (string)$filters['stop'];
+            if ($seq !== '' && $seq !== 'any' && $seq !== 'none') { $cond .= " AND sps.sequence_id = ?"; $params[] = (int)$seq; }
+            $w[] = "EXISTS (SELECT 1 FROM sequence_participants sps WHERE {$cond})";
         }
 
         // WhatsApp: já enviado / ainda não / respondeu (mensagens reais do chat)
@@ -409,7 +431,8 @@ class WhatsappContact
         if (!$instance) return null; // sem instância não é possível criar contato
 
         $digits = preg_replace('/\D/', '', (string) $phone);
-        $jid = ($digits !== '' ? $digits : 'manual_' . uniqid()) . '@s.whatsapp.net';
+        $waDigits = WhatsappNumberRules::normalize($digits); // com o 55 (o WhatsApp exige)
+        $jid = ($waDigits !== '' ? $waDigits : 'manual_' . uniqid()) . '@s.whatsapp.net';
 
         // Evita duplicar contato existente com o mesmo jid
         $existing = $this->findByJid($instance['id'], $jid);
@@ -599,7 +622,7 @@ class WhatsappContact
                         GROUP BY contact_id
                     ) m2 ON m1.contact_id = m2.contact_id AND m1.id = m2.max_id
                 ) lm ON lm.contact_id = c.id
-                WHERE 1=1";
+                WHERE " . ContactDeletion::aliveSql('c');
         $params = [];
 
         // Filtro por instância(s)
