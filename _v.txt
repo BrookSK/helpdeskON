@@ -1,0 +1,6 @@
+PHP 8.4.15 (cli) (built: Nov 18 2025 18:38:40) (ZTS Visual C++ 2022 x64)
+Copyright (c) The PHP Group
+Zend Engine v4.4.15, Copyright (c) Zend Technologies
+    with Zend OPcache v8.4.15, Copyright (c), by Zend Technologies
+    with Xdebug v3.4.7, Copyright (c) 2002-2025, by Derick Rethans
+No syntax errors detected in app\core\SequenceEngine.php

@@ -396,6 +396,27 @@ class SequencesController extends Controller
             $data['reply_creates_activity'] = !empty($_POST['reply_creates_activity']) ? 1 : 0;
         }
 
+        // Trava: salvar um grafo sem os blocos onde há leads parados deixaria esses
+        // leads sem caminho (bug do Fluxo 1 LRV). Exige confirmação explícita.
+        if ($id && $graphRaw !== '' && empty($_POST['confirm_orphans'])) {
+            $rows = Database::getInstance()->fetchAll(
+                "SELECT current_node FROM sequence_participants
+                 WHERE sequence_id = ? AND status IN ('active','paused') AND current_node IS NOT NULL",
+                [$id]
+            );
+            $orphans = SequenceGraphRules::orphanedPositions(array_column($rows, 'current_node'), $graph);
+            if ($orphans) {
+                $total = array_sum($orphans);
+                $this->json([
+                    'error' => 'orphans',
+                    'orphans_total' => $total,
+                    'message' => $total . ' lead(s) estão parados em blocos que você removeu ou recolou. '
+                        . 'Se salvar assim, eles ficam PAUSADOS (não recebem os próximos passos) até serem reposicionados. '
+                        . 'Dica: para mover blocos, arraste em vez de recortar/colar.',
+                ], 409);
+            }
+        }
+
         if ($id) {
             $this->model->update($id, $data);
         } else {

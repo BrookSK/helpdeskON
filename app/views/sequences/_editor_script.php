@@ -1009,7 +1009,7 @@ function buildGraph() {
     const start = nodes.length ? nodes[0].id : null;
     return { start, nodes: nodes.map(n => ({ id:n.id, type:n.type, x:n.x, y:n.y, data:n.data, next:n.next, nextYes:n.nextYes, nextNo:n.nextNo, nextReply:n.nextReply })) };
 }
-function saveSeq() {
+function saveSeq(confirmOrphans) {
     const name = document.getElementById('seq-name').value.trim();
     if (!name) { alert('Informe o nome da sequência.'); return; }
     const fd = new FormData();
@@ -1028,8 +1028,14 @@ function saveSeq() {
     if (replyAct) fd.append('reply_creates_activity', replyAct.checked ? 1 : 0);
     fd.append('is_active', document.getElementById('seq-active').checked ? 1 : 0);
     fd.append('graph', JSON.stringify(buildGraph()));
+    if (confirmOrphans) fd.append('confirm_orphans', 1);
     fetch(BASE + 'sequences/save', { method:'POST', body:fd, headers:{'X-Requested-With':'XMLHttpRequest'} })
         .then(r=>r.json()).then(d=>{
+            // Leads parados em blocos removidos: avisa e só salva se confirmar.
+            if (d.error === 'orphans') {
+                if (confirm('ATENÇÃO: ' + d.message + '\n\nSalvar mesmo assim?')) saveSeq(true);
+                return;
+            }
             if (d.error) { alert(d.error); return; }
             if (!SEQ_ID) { location.href = BASE + 'sequences/edit/' + d.id; return; }
             const btn = document.querySelector('[onclick="saveSeq()"]');

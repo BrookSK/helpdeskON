@@ -925,7 +925,10 @@ class SequenceEngine
 
         // Nó atual: se null, começa pelo start
         $nodeId = $participant['current_node'] ?: ($graph['start'] ?? ($graph['nodes'][0]['id'] ?? null));
-        if (!$nodeId || !isset($nodes[$nodeId])) { $this->finish($participant, 'completed'); return 'finished'; }
+        if (!$nodeId) { $this->finish($participant, 'completed'); return 'finished'; }
+        // Bloco removido do fluxo (edição com leads no meio): NÃO é conclusão.
+        // Pausa o lead mantendo o id antigo para poder reposicioná-lo.
+        if (!isset($nodes[$nodeId])) { $this->pauseMissingNode($participant, $nodeId); return 'skipped'; }
 
         // Revalida: lead respondeu/descadastrou/bounce? interrompe
         $contact = $this->db->fetch("SELECT unsubscribed, email_bounced FROM whatsapp_contacts WHERE id = ?", [$participant['contact_id']]);
@@ -2813,8 +2816,13 @@ class SequenceEngine
 
     private function advance($participant, $nextNodeId, $nodes)
     {
-        if (!$nextNodeId || !isset($nodes[$nextNodeId])) {
+        $decision = SequenceGraphRules::nextDecision($nextNodeId, $nodes);
+        if ($decision === SequenceGraphRules::END) {
             $this->finish($participant, 'completed');
+            return;
+        }
+        if ($decision === SequenceGraphRules::MISSING) {
+            $this->pauseMissingNode($participant, $nextNodeId);
             return;
         }
         // Próximo nó roda na sequência imediatamente (mesma passada do cron não reprocessa
@@ -2823,6 +2831,22 @@ class SequenceEngine
             'current_node' => $nextNodeId,
             'next_run_at' => date('Y-m-d H:i:s'),
         ], 'id = ?', [$participant['id']]);
+    }
+
+    /**
+     * Lead aponta para um bloco que não existe mais no grafo. Pausa (não conclui,
+     * não mexe no CRM) e guarda o id ausente em current_node para reposicionar.
+     */
+    private function pauseMissingNode($participant, $missingNodeId)
+    {
+        $this->db->update('sequence_participants', [
+            'status' => 'paused', 'current_node' => (string) $missingNodeId,
+            'next_run_at' => null, 'stop_reason' => SequenceGraphRules::REASON_MISSING_NODE,
+        ], 'id = ?', [$participant['id']]);
+        $this->logExec($participant['id'], (string) $missingNodeId, 'missing', 'skipped', SequenceGraphRules::missingNodeLabel());
+        Logger::error('SequenceEngine bloco ausente no fluxo', [
+            'participant' => $participant['id'], 'sequence' => $participant['sequence_id'] ?? null, 'node' => $missingNodeId,
+        ]);
     }
 
     private function reschedule($participant, $when)
@@ -3609,7 +3633,9 @@ class SequenceEngine
         } elseif ($status === 'failed') {
             $alerts[] = ['level' => 'danger', 'text' => 'Execução falhou' . ($reason ? ' — ' . $reason : '') . '.'];
         } elseif ($status === 'paused') {
-            if (($curNode['type'] ?? '') === 'linkedin') {
+            if ($reason === SequenceGraphRules::REASON_MISSING_NODE) {
+                $alerts[] = ['level' => 'danger', 'text' => SequenceGraphRules::missingNodeLabel()];
+            } elseif (($curNode['type'] ?? '') === 'linkedin') {
                 $alerts[] = ['level' => 'warning', 'text' => 'Pausado no LinkedIn: uma tarefa manual foi criada em CRM → Minhas Ações. A sequência só avança quando o vendedor confirmar o envio.'];
             } else {
                 $alerts[] = ['level' => 'warning', 'text' => 'Participante pausado.'];
@@ -3670,6 +3696,7 @@ class SequenceEngine
         if ($status === 'stopped') return 'Interrompido' . (!empty($participant['stop_reason']) ? ' — ' . $participant['stop_reason'] : '');
         if ($status === 'failed') return 'Falhou' . (!empty($participant['stop_reason']) ? ' — ' . $participant['stop_reason'] : '');
         if ($status === 'paused') {
+            if (($participant['stop_reason'] ?? '') === SequenceGraphRules::REASON_MISSING_NODE) return 'Pausado — bloco removido do fluxo';
             if ($type === 'linkedin') return 'Aguardando ação no LinkedIn (Minhas Ações)';
             return 'Pausado';
         }
