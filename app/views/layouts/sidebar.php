@@ -256,11 +256,22 @@
             <?php $canLinkedin = Permissions::canAccess($role, 'linkedin'); ?>
             <?php $canLeadcapture = Permissions::canAccess($role, 'leadcapture'); ?>
             <?php $canLeadcaptureAdmin = Permissions::canAccess($role, 'leadcapture_admin'); ?>
-            <?php // "Atividades do dia" (activities) saiu do menu a pedido; a tela continua no endereço /activities. ?>
+            <?php
+            // Atividades do dia: quantas abertas até hoje (atrasadas + de hoje).
+            $activitiesOpen = 0;
+            try {
+                if (class_exists('SalesActivity') && SalesActivity::isAvailable() && !empty($_SESSION['user_id'])) {
+                    $activitiesOpen = (new SalesActivity())->countOpenUntilToday((int) $_SESSION['user_id']);
+                }
+            } catch (\Throwable $e) { $activitiesOpen = 0; }
+            ?>
             <?php $crmSectionActive = in_array($currentPage ?? '', ['crm', 'crm_dashboard', 'crm_activities', 'crm_commissions', 'crm_leads', 'crm_calls', 'crm_capture', 'crm_prospecting', 'crm_no_interest', 'sequences', 'linkedin_queue', 'linkedin_run', 'leadcapture_opps', 'leadcapture_config', 'leadcapture_health']); ?>
             <li class="nav-item">
                 <a class="nav-link d-flex align-items-center justify-content-between <?= ($currentPage ?? '') === 'crm' ? 'active' : '' ?>" href="<?= baseUrl('crm') ?>">
                     <span class="nav-link-body"><i class="bi bi-kanban"></i> <span class="nav-text">CRM</span></span>
+                    <?php if ($activitiesOpen > 0): ?>
+                    <span class="badge rounded-pill bg-danger ms-auto me-1" id="nav-crm-activities-badge" style="font-size:0.62rem;" title="Atividades do dia abertas (atrasadas + de hoje)"><?= $activitiesOpen > 99 ? '99+' : $activitiesOpen ?></span>
+                    <?php endif; ?>
                     <i class="bi bi-chevron-down crm-caret <?= $crmSectionActive ? '' : 'collapsed-caret' ?>" onclick="event.preventDefault();event.stopPropagation();toggleCrmSub(this);" style="font-size:0.7rem;padding:4px;cursor:pointer;transition:transform 0.2s;"></i>
                 </a>
             </li>
@@ -274,6 +285,14 @@
                     </a>
                 </li>
                 <?php endif; ?>
+                <li class="nav-item">
+                    <a class="nav-link d-flex align-items-center <?= ($currentPage ?? '') === 'crm_activities' ? 'active' : '' ?>" href="<?= baseUrl('activities') ?>" style="padding-left:2.6rem;font-size:0.85rem;" id="nav-activities">
+                        <span><i class="bi bi-list-check"></i> Atividades do dia</span>
+                        <?php if ($activitiesOpen > 0): ?>
+                        <span class="badge rounded-pill bg-danger ms-auto" style="font-size:0.62rem;" title="Atividades abertas até hoje"><?= $activitiesOpen > 99 ? '99+' : $activitiesOpen ?></span>
+                        <?php endif; ?>
+                    </a>
+                </li>
                 <?php if ($canApollo): ?>
                 <li class="nav-item">
                     <a class="nav-link <?= ($currentPage ?? '') === 'crm_capture' ? 'active' : '' ?>" href="<?= baseUrl('crm/capture') ?>" style="padding-left:2.6rem;font-size:0.85rem;">
