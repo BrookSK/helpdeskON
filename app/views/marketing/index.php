@@ -29,7 +29,10 @@ $socialNetworks = ['Instagram', 'Facebook', 'LinkedIn', 'TikTok', 'YouTube', 'X 
             <button class="btn btn-outline-secondary btn-sm" onclick="openZernioModal()" title="Contas Zernio e regras de aprovação"><i class="bi bi-plug"></i> Contas Zernio</button>
             <button class="btn btn-outline-secondary btn-sm" onclick="openHolidaysModal()" title="Buscar datas comemorativas com IA"><i class="bi bi-stars"></i> Datas com IA</button>
             <?php endif; ?>
-            <button class="btn btn-primary btn-sm" onclick="openItemModal()"><i class="bi bi-plus-lg"></i> Nova demanda</button>
+            <button class="btn btn-outline-primary btn-sm" onclick="openItemModal()" title="Demanda interna, sem publicar numa rede"><i class="bi bi-plus-lg"></i> Nova demanda</button>
+            <?php if (!empty($zernioAccounts)): ?>
+            <a class="btn btn-primary btn-sm" href="<?= baseUrl('marketing/compose') ?>"><i class="bi bi-send-plus"></i> Nova publicação</a>
+            <?php endif; ?>
         </div>
     </div>
 
@@ -171,6 +174,12 @@ $socialNetworks = ['Instagram', 'Facebook', 'LinkedIn', 'TikTok', 'YouTube', 'X 
 
 <script>
 const BASE = '<?= baseUrl("") ?>';
+const HAS_ZERNIO = <?= !empty($zernioAccounts) ? 'true' : 'false' ?>;
+// "+" do calendário: com contas Zernio abre a tela de nova publicação; sem, o pop-up.
+function newPost(dayStr) {
+    if (HAS_ZERNIO) { location.href = BASE + 'marketing/compose' + (dayStr ? '?date=' + dayStr : ''); return; }
+    openItemModal(null, dayStr);
+}
 const IS_ADMIN = <?= $isAdmin ? 'true' : 'false' ?>;
 const CURRENT_USER_ID = <?= intval($user['id']) ?>;
 const STATUS_META = <?= json_encode($statusMeta) ?>;
@@ -279,7 +288,7 @@ function renderCalendar(start, end) {
                 const isToday = dayStr === todayStr;
                 html += `<td class="${isOther ? 'other-month' : ''} ${isToday ? 'today' : ''}">
                     <span class="cal-daynum">${cur.getDate()}</span>
-                    <i class="bi bi-plus-circle-fill cal-cell-add" onclick="openItemModal(null,'${dayStr}')" title="Criar demanda"></i>
+                    <i class="bi bi-plus-circle-fill cal-cell-add" onclick="newPost('${dayStr}')" title="Criar publicação"></i>
                     <div class="cal-cell-body">${renderDayContent(dayStr)}</div>
                 </td>`;
                 cur.setDate(cur.getDate() + 1);
@@ -303,7 +312,7 @@ function renderCalendar(start, end) {
             const dayStr = fmtDate(cur);
             const isToday = dayStr === todayStr;
             html += `<td class="${isToday ? 'today' : ''}">
-                <i class="bi bi-plus-circle-fill cal-cell-add" onclick="openItemModal(null,'${dayStr}')" title="Criar demanda"></i>
+                <i class="bi bi-plus-circle-fill cal-cell-add" onclick="newPost('${dayStr}')" title="Criar publicação"></i>
                 <div class="cal-cell-body">${renderDayContent(dayStr)}</div>
             </td>`;
             cur.setDate(cur.getDate() + 1);

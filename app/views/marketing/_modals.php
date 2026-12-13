@@ -41,6 +41,10 @@
                             <option value="image">Post (1 imagem)</option>
                             <option value="carousel">Carrossel (2 a 20 mídias)</option>
                             <option value="video">Vídeo / Reels (1 vídeo)</option>
+                            <option value="story">Story (1 imagem ou vídeo)</option>
+                            <option value="reel">Reel (1 vídeo vertical)</option>
+                            <option value="short">Short do YouTube (1 vídeo vertical)</option>
+                            <option value="document">Documento do LinkedIn (1 PDF)</option>
                         </select>
                         <small class="text-muted" id="item-type-hint"></small>
                     </div>
@@ -354,7 +358,11 @@ function applyRoleUiForNew() {
 const TYPE_HINTS = {
     image: 'Anexe 1 imagem.',
     carousel: 'Anexe de 2 a 20 imagens/vídeos, na ordem desejada.',
-    video: 'Anexe 1 vídeo (no Instagram será publicado como Reels).'
+    video: 'Anexe 1 vídeo (no Instagram será publicado como Reels).',
+    story: 'Anexe 1 imagem ou vídeo vertical (9:16). Story não mostra legenda.',
+    reel: 'Anexe 1 vídeo vertical (9:16).',
+    short: 'Anexe 1 vídeo vertical de até 3 minutos.',
+    document: 'Anexe 1 PDF, PPT ou DOC (LinkedIn).'
 };
 function updateTypeHint() {
     const h = document.getElementById('item-type-hint');

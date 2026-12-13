@@ -189,7 +189,7 @@ class MarketingItem
     public function getAttachments($itemId)
     {
         return $this->db->fetchAll(
-            "SELECT * FROM marketing_attachments WHERE item_id = ? ORDER BY created_at ASC",
+            "SELECT * FROM marketing_attachments WHERE item_id = ? ORDER BY created_at ASC, id ASC",
             [$itemId]
         );
     }

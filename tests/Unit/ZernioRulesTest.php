@@ -150,6 +150,59 @@ class ZernioRulesTest extends TestCase
         $this->assertFalse(\Router::isInternal('ZernioController', 'syncMetrics'));
     }
 
+    public function testTiposNovosValidamMidia(): void
+    {
+        $img = ['kind' => 'image']; $vid = ['kind' => 'video']; $doc = ['kind' => 'document'];
+        $this->assertNull(ZernioRules::validateMedia('story', [$img]));
+        $this->assertNull(ZernioRules::validateMedia('story', [$vid]));
+        $this->assertNotNull(ZernioRules::validateMedia('story', [$img, $img]));
+        $this->assertNull(ZernioRules::validateMedia('reel', [$vid]));
+        $this->assertNotNull(ZernioRules::validateMedia('reel', [$img]));
+        $this->assertNull(ZernioRules::validateMedia('short', [$vid]));
+        $this->assertNull(ZernioRules::validateMedia('document', [$doc]));
+        $this->assertNotNull(ZernioRules::validateMedia('document', [$img]));
+        $this->assertSame('story', ZernioRules::normalizeType('story'));
+        $this->assertSame('image', ZernioRules::normalizeType('banner'));
+    }
+
+    public function testSoAMidiaQueOTipoPublica(): void
+    {
+        $atts = [
+            ['id' => 1, 'file_name' => 'briefing.pdf', 'file_type' => 'application/pdf'],
+            ['id' => 2, 'file_name' => 'arte.jpg', 'file_type' => 'image/jpeg'],
+            ['id' => 3, 'file_name' => 'notas.txt', 'file_type' => 'text/plain'],
+        ];
+        $this->assertSame([2], array_map(fn($m) => $m['att']['id'], ZernioRules::selectMedia('image', $atts)), 'PDF de briefing não vai no post de imagem');
+        $this->assertSame([1], array_map(fn($m) => $m['att']['id'], ZernioRules::selectMedia('document', $atts)));
+        $this->assertSame('document', ZernioRules::attachmentKind('deck.PPTX', null));
+        $this->assertNull(ZernioRules::mediaKind('a.pdf', 'application/pdf'), 'mediaKind continua sem documento');
+    }
+
+    public function testPayloadPorFormato(): void
+    {
+        $ig = ['platform' => 'instagram', 'zernio_account_id' => 'ig1'];
+        $img = [['kind' => 'image', 'url' => 'https://cdn/x.jpg']];
+        $vid = [['kind' => 'video', 'url' => 'https://cdn/v.mp4']];
+
+        $p = ZernioRules::buildPayload(['post_type' => 'story', 'copy' => 'oi'], $ig, $img);
+        $this->assertSame(['contentType' => 'story'], $p['platforms'][0]['platformSpecificData']);
+
+        $p = ZernioRules::buildPayload(['post_type' => 'reel'], $ig, $vid);
+        $this->assertSame(['shareToFeed' => true], $p['platforms'][0]['platformSpecificData']);
+
+        $p = ZernioRules::buildPayload(['post_type' => 'image'], $ig, $img);
+        $this->assertArrayNotHasKey('platformSpecificData', $p['platforms'][0]);
+
+        $yt = ['platform' => 'youtube', 'zernio_account_id' => 'yt1'];
+        $p = ZernioRules::buildPayload(['post_type' => 'short', 'title' => str_repeat('a', 120)], $yt, $vid);
+        $this->assertSame(100, mb_strlen($p['platforms'][0]['platformSpecificData']['title']));
+
+        $li = ['platform' => 'linkedin', 'zernio_account_id' => 'li1'];
+        $p = ZernioRules::buildPayload(['post_type' => 'document', 'title' => 'Apresentação ON'], $li, [['kind' => 'document', 'url' => 'https://cdn/d.pdf']]);
+        $this->assertSame('document', $p['mediaItems'][0]['type']);
+        $this->assertSame('Apresentação ON', $p['platforms'][0]['platformSpecificData']['documentTitle']);
+    }
+
     public function testNewStatusesAreValidInMarketingRules(): void
     {
         $this->assertTrue(MarketingRules::isValidStatus('falhou'));

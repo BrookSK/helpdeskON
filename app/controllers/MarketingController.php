@@ -52,6 +52,59 @@ class MarketingController extends Controller
         ]);
     }
 
+    /**
+     * Tela "Nova publicação": várias contas, formato por rede, pré-visualização e
+     * ajuste de mídia. Cada conta+formato vira um item (via create/upload/submit).
+     * GET marketing/compose?date=Y-m-d
+     */
+    public function compose()
+    {
+        $this->requireRole($this->accessRoles);
+        $accounts = $this->safeZernioAccounts();
+        $date = (string) ($_GET['date'] ?? '');
+        $this->view('marketing/compose', [
+            'user' => $this->currentUser(),
+            'isAdmin' => $this->isAdmin(),
+            'accounts' => $accounts,
+            'formats' => SocialFormatRules::catalog(array_column($accounts, 'platform')),
+            'canReframe' => VideoReframer::available(),
+            'prefillDate' => preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) ? $date : '',
+        ]);
+    }
+
+    /**
+     * Ajusta a proporção de um vídeo anexado ao formato (FFmpeg) e troca o arquivo.
+     * POST marketing/reframeVideo/{attId}  w, h, fit (fill|fit), fx, fy (0..1)
+     */
+    public function reframeVideo($attId = null)
+    {
+        $this->requireRole($this->accessRoles);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$attId) $this->json(['error' => 'Requisição inválida'], 400);
+        $att = $this->itemModel->findAttachment($attId);
+        if (!$att) $this->json(['error' => 'Anexo não encontrado'], 404);
+        $item = $this->itemModel->findById($att['item_id']);
+        if (!$this->canManage($item)) $this->json(['error' => 'Sem permissão'], 403);
+        if (ZernioRules::attachmentKind($att['file_name'], $att['file_type']) !== 'video') $this->json(['error' => 'O anexo não é um vídeo.'], 422);
+
+        $w = (int) ($_POST['w'] ?? 0);
+        $h = (int) ($_POST['h'] ?? 0);
+        if ($w < 100 || $h < 100 || $w > 4096 || $h > 4096) $this->json(['error' => 'Tamanho inválido.'], 422);
+        $fit = ($_POST['fit'] ?? 'fill') === 'fit' ? 'fit' : 'fill';
+
+        $in = PUBLIC_PATH . '/' . ltrim($att['file_path'], '/');
+        $rel = 'uploads/marketing/' . uniqid() . '_' . time() . '_' . $w . 'x' . $h . '.mp4';
+        $r = VideoReframer::run($in, PUBLIC_PATH . '/' . $rel, $w, $h, $fit, (float) ($_POST['fx'] ?? 0.5), (float) ($_POST['fy'] ?? 0.5));
+        if (!$r['ok']) $this->json(['error' => $r['error']], 422);
+
+        $name = preg_replace('/\.[^.]+$/', '', (string) $att['file_name']) . '.mp4';
+        Database::getInstance()->update('marketing_attachments', [
+            'file_path' => $rel, 'file_name' => $name, 'file_type' => 'video/mp4', 'file_size' => (int) filesize(PUBLIC_PATH . '/' . $rel),
+        ], 'id = ?', [(int) $attId]);
+        @unlink($in);
+        $this->itemModel->addHistory($att['item_id'], $this->currentUser()['id'], 'updated', "Vídeo ajustado para {$w}×{$h} (" . ($fit === 'fit' ? 'com bordas' : 'cortado') . ').');
+        $this->json(['success' => true, 'attachment' => $this->itemModel->findAttachment($attId)]);
+    }
+
     // API: eventos do calendário + datas comemorativas (JSON)
     public function calendar()
     {
@@ -536,12 +589,9 @@ class MarketingController extends Controller
         $account = !empty($item['zernio_account_id']) ? (new ZernioAccount())->findById($item['zernio_account_id']) : null;
         if (!$account) $this->json(['error' => 'Selecione a conta onde o post será publicado.'], 422);
 
-        $media = [];
-        foreach ($this->itemModel->getAttachments($id) as $att) {
-            $kind = ZernioRules::mediaKind($att['file_name'] ?? null, $att['file_type'] ?? null);
-            if ($kind) $media[] = ['kind' => $kind];
-        }
-        $err = ZernioRules::validateMedia(ZernioRules::normalizeType($item['post_type'] ?? 'image'), $media);
+        $type = ZernioRules::normalizeType($item['post_type'] ?? 'image');
+        $media = ZernioRules::selectMedia($type, $this->itemModel->getAttachments($id));
+        $err = ZernioRules::validateMedia($type, $media);
         if ($err) $this->json(['error' => $err], 422);
 
         $user = $this->currentUser();

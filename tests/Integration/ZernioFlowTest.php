@@ -140,6 +140,42 @@ final class ZernioFlowTest extends TestCase
         $this->assertSame('2099-01-01T10:00:00-03:00', $body['scheduledFor']);
     }
 
+    /** Change marketing-compositor-posts: Story do Instagram com contentType. */
+    public function testStorySaiComoStory(): void
+    {
+        $id = $this->novoItem(['post_type' => 'story']);
+        $this->anexo($id);
+        $this->anexo($id, 'pdf', 'application/pdf'); // briefing anexado não é publicado
+        $this->fake(array_merge($this->uploadOk(), [
+            ['http' => 201, 'body' => json_encode(['id' => 'post_s', 'status' => 'scheduled'])],
+        ]));
+        $r = ZernioPublisher::schedule($id, $this->userId);
+        $this->assertTrue($r['ok'], (string)$r['error']);
+        $this->assertCount(4, $this->calls, 'um upload (3 chamadas) + criar post: o PDF não sobe');
+        $body = json_decode(end($this->calls)['body'], true);
+        $this->assertSame('story', $body['platforms'][0]['platformSpecificData']['contentType']);
+        $this->assertCount(1, $body['mediaItems']);
+    }
+
+    /** Change marketing-compositor-posts: documento (PDF) do LinkedIn. */
+    public function testDocumentoDoLinkedin(): void
+    {
+        $this->db->update('zernio_accounts', ['platform' => 'linkedin'], 'id = ?', [$this->accId]);
+        $id = $this->novoItem(['post_type' => 'document', 'title' => 'Apresentação ON']);
+        $this->anexo($id, 'pdf', 'application/pdf');
+        $this->anexo($id); // arte anexada não entra no post de documento
+        $this->fake(array_merge($this->uploadOk(), [
+            ['http' => 201, 'body' => json_encode(['id' => 'post_d', 'status' => 'scheduled'])],
+        ]));
+        $r = ZernioPublisher::schedule($id, $this->userId);
+        $this->assertTrue($r['ok'], (string)$r['error']);
+        $start = json_decode($this->calls[0]['body'], true);
+        $this->assertSame('application/pdf', $start['contentType']);
+        $body = json_decode(end($this->calls)['body'], true);
+        $this->assertSame('document', $body['mediaItems'][0]['type']);
+        $this->assertSame('Apresentação ON', $body['platforms'][0]['platformSpecificData']['documentTitle']);
+    }
+
     public function testScheduleApiErrorMarksFalhou(): void
     {
         $id = $this->novoItem();

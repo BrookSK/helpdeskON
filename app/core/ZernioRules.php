@@ -7,12 +7,16 @@
  */
 class ZernioRules
 {
-    public const TYPES = ['image', 'carousel', 'video'];
+    public const TYPES = ['image', 'carousel', 'video', 'story', 'reel', 'short', 'document'];
 
     public const TYPE_LABELS = [
         'image' => 'Post (imagem)',
         'carousel' => 'Carrossel',
         'video' => 'Vídeo',
+        'story' => 'Story',
+        'reel' => 'Reel',
+        'short' => 'Short',
+        'document' => 'Documento (PDF)',
     ];
 
     /** Tipos de aprovação gravados no item. */
@@ -55,11 +59,51 @@ class ZernioRules
                 if ($images + $videos > 20) return 'Carrossel aceita no máximo 20 mídias.';
                 return null;
             case 'video':
+            case 'reel':
+            case 'short':
                 if ($videos !== 1) return 'Post de vídeo exige exatamente um vídeo anexado.';
                 if ($images > 0) return 'Post de vídeo não aceita imagens junto. Use apenas o vídeo.';
                 return null;
+            case 'story':
+                if ($images + $videos !== 1) return 'Story exige exatamente uma imagem ou um vídeo.';
+                return null;
+            case 'document':
+                $docs = 0;
+                foreach ($media as $m) if (($m['kind'] ?? '') === 'document') $docs++;
+                if ($docs !== 1) return 'Documento exige exatamente um arquivo PDF, PPT ou DOC anexado.';
+                return null;
         }
         return 'Tipo de post inválido.';
+    }
+
+    /**
+     * Classifica o anexo como image|video|document|null. Diferente de mediaKind,
+     * reconhece documento (PDF, PPT, DOC), usado no post de documento do LinkedIn.
+     */
+    public static function attachmentKind(?string $fileName, ?string $fileType): ?string
+    {
+        $kind = self::mediaKind($fileName, $fileType);
+        if ($kind) return $kind;
+        if ($fileName && preg_match('/\.(pdf|pptx?|docx?)$/i', $fileName)) return 'document';
+        if ($fileType && preg_match('#^application/(pdf|msword|vnd\.ms-powerpoint|vnd\.openxmlformats-officedocument\.(presentationml|wordprocessingml))#', $fileType)) return 'document';
+        return null;
+    }
+
+    /**
+     * Só a mídia que o tipo publica, na ordem: documento usa só documento; os
+     * demais só imagem/vídeo (um PDF de briefing anexado não vai num post de imagem).
+     * $attachments: linhas de marketing_attachments. Retorna [['kind','att']].
+     */
+    public static function selectMedia(string $type, array $attachments): array
+    {
+        $out = [];
+        foreach ($attachments as $att) {
+            $kind = self::attachmentKind($att['file_name'] ?? null, $att['file_type'] ?? null);
+            if (!$kind) continue;
+            if (($type === 'document') !== ($kind === 'document')) continue;
+            $out[] = ['kind' => $kind, 'att' => $att];
+        }
+        return $out;
     }
 
     /** Classifica o anexo como image|video|null a partir do nome/MIME. */
@@ -92,7 +136,8 @@ class ZernioRules
         $type = self::normalizeType($item['post_type'] ?? 'image');
         $items = [];
         foreach ($mediaUrls as $m) {
-            $items[] = ['type' => $m['kind'] === 'video' ? 'video' : 'image', 'url' => $m['url']];
+            $kind = in_array($m['kind'], ['video', 'document'], true) ? $m['kind'] : 'image';
+            $items[] = ['type' => $kind, 'url' => $m['url']];
         }
         $payload = [
             'content' => (string)($item['copy'] ?? ''),
@@ -109,10 +154,23 @@ class ZernioRules
         } else {
             $payload['publishNow'] = true;
         }
-        if ($type === 'video' && $account['platform'] === 'instagram') {
+        $platform = strtolower((string) $account['platform']);
+        $specific = [];
+        if ($platform === 'instagram') {
             // Vídeo único no Instagram vira Reel; também aparece no feed.
-            $payload['platforms'][0]['platformSpecificData'] = ['shareToFeed' => true];
+            if ($type === 'video' || $type === 'reel') $specific['shareToFeed'] = true;
+            // Story não mostra legenda; a Zernio usa só a primeira mídia.
+            if ($type === 'story') $specific['contentType'] = 'story';
         }
+        if ($platform === 'youtube' && in_array($type, ['video', 'short'], true)) {
+            // Short: a Zernio classifica sozinha (vertical/quadrado até 3 min).
+            $title = trim((string) ($item['title'] ?? ''));
+            if ($title !== '') $specific['title'] = mb_substr($title, 0, 100);
+        }
+        if ($platform === 'linkedin' && $type === 'document') {
+            $specific['documentTitle'] = mb_substr(trim((string) ($item['title'] ?? '')) ?: 'Documento', 0, 400);
+        }
+        if ($specific) $payload['platforms'][0]['platformSpecificData'] = $specific;
         return $payload;
     }
 

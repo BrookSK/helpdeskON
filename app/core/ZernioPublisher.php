@@ -23,13 +23,9 @@ class ZernioPublisher
         $api = (new ZernioConnection())->apiFor($account['connection_id']);
         if (!$api) return self::fail($items, $item, $actorId, 'API key da conta Zernio indisponível.');
 
-        // Mídias anexadas, na ordem de envio.
-        $media = [];
-        foreach ($items->getAttachments($itemId) as $att) {
-            $kind = ZernioRules::mediaKind($att['file_name'] ?? null, $att['file_type'] ?? null);
-            if ($kind) $media[] = ['kind' => $kind, 'att' => $att];
-        }
+        // Mídias anexadas que o tipo publica, na ordem de envio.
         $type = ZernioRules::normalizeType($item['post_type'] ?? 'image');
+        $media = ZernioRules::selectMedia($type, $items->getAttachments($itemId));
         $err = ZernioRules::validateMedia($type, $media);
         if ($err) return self::fail($items, $item, $actorId, $err);
 
@@ -38,7 +34,7 @@ class ZernioPublisher
             $att = $m['att'];
             $full = PUBLIC_PATH . '/' . ltrim($att['file_path'], '/');
             if (!is_file($full)) return self::fail($items, $item, $actorId, 'Arquivo não encontrado no servidor: ' . $att['file_name']);
-            $mime = $att['file_type'] ?: ($m['kind'] === 'video' ? 'video/mp4' : 'image/jpeg');
+            $mime = $att['file_type'] ?: ['video' => 'video/mp4', 'document' => 'application/pdf'][$m['kind']] ?? 'image/jpeg';
             $up = $api->uploadMedia($full, $mime, $att['file_name']);
             if (!$up['ok']) return self::fail($items, $item, $actorId, $up['error'] ?: 'Falha no upload de mídia.');
             $urls[] = ['kind' => $m['kind'], 'url' => $up['data']['url']];
