@@ -159,9 +159,9 @@ class SequencesController extends Controller
         // Etiquetas existentes no CRM (para o dropdown do bloco "tag")
         $labels = $db->fetchAll("SELECT id, name, color FROM whatsapp_labels ORDER BY name");
 
-        // Outras sequências (para o bloco "Conexão de sequência")
+        // Outras sequências (bloco "Conexão de sequência" e destino após e-mail devolvido)
         $otherSeqs = $db->fetchAll(
-            "SELECT id, name FROM email_sequences" . ($id ? " WHERE id <> " . (int)$id : "") . " ORDER BY name"
+            "SELECT id, name, COALESCE(channel_type, 'email') AS channel_type, is_active FROM email_sequences" . ($id ? " WHERE id <> " . (int)$id : "") . " ORDER BY name"
         );
 
         $this->view('sequences/edit', [
@@ -390,6 +390,24 @@ class SequencesController extends Controller
             [$gapMin, $gapMax] = WhatsappPacingRules::normalize($_POST['wa_gap_min_minutes'], $_POST['wa_gap_max_minutes'] ?? null);
             $data['wa_gap_min_minutes'] = $gapMin;
             $data['wa_gap_max_minutes'] = $gapMax;
+        }
+        // Ritmo de envio de e-mail (migration 184). Sem a coluna, não grava.
+        if (array_key_exists('email_batch_size', $_POST) && SchemaInfo::hasColumn('email_sequences', 'email_batch_size')) {
+            [$bSize, $bInterval] = EmailPacingRules::normalize($_POST['email_batch_size'], $_POST['email_batch_interval_minutes'] ?? null);
+            $data['email_batch_size'] = $bSize;
+            $data['email_batch_interval_minutes'] = $bInterval;
+        }
+        // Destino quando o e-mail do lead voltar (migration 184): só mista/WhatsApp,
+        // porque sequência só de e-mail não aceita lead com e-mail devolvido.
+        if (array_key_exists('bounce_target_sequence_id', $_POST) && SchemaInfo::hasColumn('email_sequences', 'bounce_target_sequence_id')) {
+            $target = (int) $_POST['bounce_target_sequence_id'];
+            if ($target > 0) {
+                if ($id && $target === $id) $this->json(['error' => 'A sequência de destino após e-mail devolvido não pode ser a própria sequência.'], 400);
+                $t = Database::getInstance()->fetch("SELECT COALESCE(channel_type, 'email') AS channel_type FROM email_sequences WHERE id = ?", [$target]);
+                if (!$t) $this->json(['error' => 'Sequência de destino após e-mail devolvido não encontrada.'], 400);
+                if ($t['channel_type'] === 'email') $this->json(['error' => 'A sequência de destino após e-mail devolvido precisa ser mista ou de WhatsApp: uma sequência só de e-mail não aceita lead com e-mail devolvido.'], 400);
+            }
+            $data['bounce_target_sequence_id'] = $target > 0 ? $target : null;
         }
         // Lead respondeu → atividade "Responder o cliente" (migration 176).
         if (array_key_exists('reply_creates_activity', $_POST) && SchemaInfo::hasColumn('email_sequences', 'reply_creates_activity')) {

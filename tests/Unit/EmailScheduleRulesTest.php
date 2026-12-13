@@ -34,6 +34,19 @@ class EmailScheduleRulesTest extends TestCase
         $this->assertSame(3, $r['later']);
     }
 
+    public function testRitmoDeEnvioLimitaOQueSaiHoje(): void
+    {
+        // 30 min de janela com 8 a cada 10 min = 32; limite diário sobraria 100.
+        $r = EmailScheduleRules::summarize([['id' => 1, 'name' => 'A', 'pending' => 100, 'daily_limit' => 100, 'sent_today' => 0, 'window_open_today' => true, 'pacing_capacity' => 32]]);
+        $this->assertSame(32, $r['today']);
+        $this->assertSame(68, $r['later']);
+        $this->assertSame('ritmo de envio da sequência', $r['sequences'][0]['reason']);
+        // Sem ritmo (null): só o limite diário conta, como antes.
+        $r = EmailScheduleRules::summarize([['id' => 1, 'name' => 'A', 'pending' => 100, 'daily_limit' => 50, 'sent_today' => 0, 'window_open_today' => true, 'pacing_capacity' => null]]);
+        $this->assertSame(50, $r['today']);
+        $this->assertSame('limite diário da sequência', $r['sequences'][0]['reason']);
+    }
+
     public function testVazio(): void
     {
         $this->assertSame(['today' => 0, 'later' => 0, 'sequences' => []], EmailScheduleRules::summarize([]));

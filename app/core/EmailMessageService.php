@@ -585,7 +585,8 @@ class EmailMessageService
     {
         if ($hard) {
             $this->db->update('whatsapp_contacts', ['email_bounced' => 1], 'id = ?', [$contactId]);
-            (new SequenceEngine())->stopForContact($contactId, 'bounce');
+            // Sai das sequências e, se a sequência tiver destino, entra nele (ex.: LinkedIn).
+            (new SequenceEngine())->stopForBounce((int) $contactId);
         }
         $title = $hard ? 'E-mail devolvido (definitivo)' : 'E-mail devolvido (temporário)';
         if ($detail) $title .= ': ' . $detail;

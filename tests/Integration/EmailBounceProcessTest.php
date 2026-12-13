@@ -211,6 +211,81 @@ final class EmailBounceProcessTest extends TestCase
         $this->assertStringStartsWith('Devolvido: Caixa de entrada do lead cheia', $this->db->fetch("SELECT error_message FROM email_messages WHERE id = ?", [$sent['message_id']])['error_message']);
     }
 
+    /**
+     * Change ritmo-email-e-devolucao-sequencias: o servidor do lead recusou (5.7.1).
+     * O lead sai das sequências e entra na de destino configurada (ex.: LinkedIn);
+     * lá, com o e-mail devolvido, o bloco de e-mail é pulado e a sequência segue.
+     */
+    public function testRecusaTiraEPassaParaASequenciaDeDestino(): void
+    {
+        if (!SchemaInfo::hasColumn('email_sequences', 'bounce_target_sequence_id')) $this->markTestSkipped('Migration 184 não aplicada.');
+        $target = (int) $this->db->insert('email_sequences', [
+            'name' => "Seq Bounce Destino LinkedIn {$this->u}", 'is_active' => 1, 'created_by' => $this->userId,
+            'channel_type' => 'mixed', 'window_start' => '00:00:00', 'window_end' => '23:59:59', 'send_weekends' => 1,
+            'graph' => json_encode(['start' => 's1', 'nodes' => [
+                ['id' => 's1', 'type' => 'send', 'data' => ['subject' => 'Oi', 'body' => 'Olá'], 'next' => 'w1'],
+                ['id' => 'w1', 'type' => 'wait', 'data' => ['amount' => 1, 'unit' => 'days'], 'next' => 'e1'],
+                ['id' => 'e1', 'type' => 'end'],
+            ]]),
+        ]);
+        $this->seqIds[] = $target;
+        $this->db->update('email_sequences', ['bounce_target_sequence_id' => $target], 'id = ?', [$this->seqIds[0]]);
+        $this->db->update('whatsapp_contacts', ['linkedin_url' => "https://www.linkedin.com/in/cestari-{$this->u}"], 'id = ?', [$this->contactId]);
+
+        $sent = $this->send($this->contactId, $this->leadEmail);
+        $mid = $this->db->fetch("SELECT message_id FROM email_messages WHERE id = ?", [$sent['message_id']])['message_id'];
+        [$m, $text] = $this->gmailDsn($this->leadEmail, $mid, '5.7.1');
+        $m['subject'] = 'Undelivered Mail Returned to Sender';
+        $text = str_replace("Address not found\nYour message wasn't delivered to {$this->leadEmail} because the address couldn't be found.\n",
+            "<{$this->leadEmail}>: host mx.clubmed.test said: 554 5.7.1 Recipient address rejected: Access denied\n", $text);
+        $r = $this->service()->processBounce($m, $text, $this->accountId);
+
+        $this->assertTrue($r['hard']);
+        $this->assertSame('Servidor do lead recusou o e-mail (5.7.1)', $r['reason']);
+        $this->assertSame(['stopped:bounce', 'stopped:bounce', 'active:'], $this->participantStatus($this->contactId), 'saiu das 2 e entrou no destino');
+        $this->assertSame(['stopped:bounce'], $this->participantStatus($this->dupContactId), 'a sequência do duplicado não tem destino');
+        $tl = $this->db->fetch("SELECT description FROM lead_timeline WHERE contact_id = ? AND event_type = 'sequence_move' ORDER BY id DESC LIMIT 1", [$this->contactId]);
+        $this->assertStringContainsString('lead passado para a sequência "Seq Bounce Destino LinkedIn', $tl['description'] ?? '');
+
+        // Na sequência de destino o lead NÃO é encerrado pelo e-mail devolvido:
+        // o bloco de e-mail é pulado e ele segue para a espera.
+        $sender = new class { public int $calls = 0; public function send(array $p): array { $this->calls++; return ['success' => true]; } };
+        (new SequenceEngine($sender))->processDue(50, $target);
+        $p = $this->db->fetch("SELECT id, status, current_node FROM sequence_participants WHERE contact_id = ? AND sequence_id = ?", [$this->contactId, $target]);
+        $this->assertSame('active', $p['status']);
+        $this->assertSame('e1', $p['current_node'], 'passou do e-mail e está na espera');
+        $this->assertSame(0, $sender->calls);
+        $skip = $this->db->fetch("SELECT result, detail FROM sequence_executions WHERE participant_id = ? AND node_id = 's1'", [$p['id']]);
+        $this->assertSame('skipped', $skip['result']);
+        $this->assertStringContainsString('Lead sem e-mail', $skip['detail']);
+        $this->db->delete('sequence_executions', 'participant_id = ?', [$p['id']]);
+    }
+
+    public function testDestinoJaPercorridoNaoReiniciaEExplica(): void
+    {
+        if (!SchemaInfo::hasColumn('email_sequences', 'bounce_target_sequence_id')) $this->markTestSkipped('Migration 184 não aplicada.');
+        $target = (int) $this->db->insert('email_sequences', [
+            'name' => "Seq Bounce Destino Ja {$this->u}", 'is_active' => 1, 'created_by' => $this->userId,
+            'channel_type' => 'mixed', 'graph' => json_encode(['start' => null, 'nodes' => []]),
+        ]);
+        $this->seqIds[] = $target;
+        $this->db->update('email_sequences', ['bounce_target_sequence_id' => $target], 'id = ?', [$this->seqIds[0]]);
+        $this->db->update('whatsapp_contacts', ['linkedin_url' => "https://www.linkedin.com/in/c-{$this->u}"], 'id = ?', [$this->contactId]);
+        $this->db->insert('sequence_participants', [
+            'sequence_id' => $target, 'contact_id' => $this->contactId, 'status' => 'finished', 'stop_reason' => 'completed', 'added_by' => $this->userId,
+        ]);
+
+        $sent = $this->send($this->contactId, $this->leadEmail);
+        $mid = $this->db->fetch("SELECT message_id FROM email_messages WHERE id = ?", [$sent['message_id']])['message_id'];
+        [$m, $text] = $this->gmailDsn($this->leadEmail, $mid);
+        $this->service()->processBounce($m, $text, $this->accountId);
+
+        $this->assertSame(['stopped:bounce', 'stopped:bounce', 'finished:completed'], $this->participantStatus($this->contactId));
+        $tl = $this->db->fetch("SELECT description FROM lead_timeline WHERE contact_id = ? AND event_type = 'sequence_move' ORDER BY id DESC LIMIT 1", [$this->contactId]);
+        $this->assertStringContainsString('não entrou na sequência', $tl['description'] ?? '');
+        $this->assertStringContainsString('já participou', $tl['description'] ?? '');
+    }
+
     public function testDevolucaoDeEmailQueNaoEnviamosEIgnorada(): void
     {
         [$m, $text] = $this->gmailDsn("ninguem_{$this->u}@nada.test", '<seq-ffffffffffffffffffffffffffffffff@x.test>');

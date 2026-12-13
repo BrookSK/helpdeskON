@@ -70,7 +70,6 @@ final class EmailBounceRulesTest extends TestCase
         $cases = [
             ['Delivery Status Notification (Delay)', "Message delivery to x@y.example delayed\nWill retry for 46 more hours.\nStatus: 4.4.1", 'Falha temporária'],
             ['Mail delivery failed', "550 5.2.2 The email account that you tried to reach is over quota.\nStatus: 5.2.2", 'Caixa de entrada do lead cheia'],
-            ['Delivery Status Notification (Failure)', "Message blocked. 550 5.7.1 Our system has detected that this message is likely unsolicited mail.\nStatus: 5.7.1", 'política/spam'],
             ['Undeliverable', 'Delivery has failed to these recipients. Please try again later.', 'Falha temporária'],
             ['Delivery Status Notification (Delay)', "Address not found yet, still trying to deliver", 'Entrega atrasada'],
             ['Returned mail', 'Something went wrong.', 'sem motivo claro'],
@@ -80,6 +79,28 @@ final class EmailBounceRulesTest extends TestCase
             $this->assertFalse($p['hard'], $subject . ' / ' . $text);
             $this->assertStringContainsString($expected, $p['reason']);
         }
+    }
+
+    /**
+     * Change ritmo-email-e-devolucao-sequencias: recusa permanente do servidor do
+     * lead (5.7.x e outros 5.x.x) agora tira o lead. Antes ficava como temporária.
+     */
+    public function testRecusaPermanenteDoServidorTiraOLead(): void
+    {
+        $cases = [
+            ['Delivery Status Notification (Failure)', "Message blocked. 550 5.7.1 Our system has detected that this message is likely unsolicited mail.\nStatus: 5.7.1", '5.7.1'],
+            ['Undelivered Mail Returned to Sender', "<lead@empresa.example>: host mx.empresa.example said: 554 5.7.1 <lead@empresa.example>: Recipient address rejected: Access denied\nStatus: 5.7.1", '5.7.1'],
+            ['Problema ao entregar o e-mail - retorno ao remetente / Undelivered Mail Returned to Sender', "Final-Recipient: rfc822; lead@empresa.example\nAction: failed\nStatus: 5.0.0", '5.0.0'],
+        ];
+        foreach ($cases as [$subject, $text, $code]) {
+            $p = EmailBounceRules::parse(['subject' => $subject], $text);
+            $this->assertTrue($p['hard'], $subject);
+            $this->assertSame($code, $p['status']);
+            $this->assertStringContainsString('Servidor do lead recusou o e-mail (' . $code . ')', $p['reason']);
+        }
+        // Endereço inexistente continua com o motivo próprio.
+        $p = EmailBounceRules::parse(['subject' => 'Undelivered Mail Returned to Sender'], "Status: 5.1.1\nuser unknown");
+        $this->assertStringContainsString('Endereço de e-mail não existe (5.1.1)', $p['reason']);
     }
 
     public function testIpNaoViraCodigoDeStatus(): void

@@ -1005,6 +1005,18 @@ function seqGapHint() {
 }
 seqGapHint();
 
+// Explica o ritmo dos e-mails com o volume por hora.
+function seqBatchHint() {
+    const el = document.getElementById('seq-batch-hint');
+    if (!el) return;
+    const n = parseInt(document.getElementById('seq-batch-size').value, 10) || 0;
+    const m = parseInt(document.getElementById('seq-batch-interval').value, 10) || 0;
+    if (n <= 0 || m <= 0) { el.textContent = 'Sem ritmo: os e-mails saem todos de uma vez quando a janela abre (risco de spam).'; el.className = 'd-block text-danger small'; return; }
+    el.className = 'd-block text-muted small';
+    el.textContent = `Saem ${n} e-mail(s), a conta espera ${m} min e saem os próximos ${n}. Cerca de ${Math.floor(60 / m * n)} por hora, somando todas as sequências desta conta.`;
+}
+seqBatchHint();
+
 function buildGraph() {
     const start = nodes.length ? nodes[0].id : null;
     return { start, nodes: nodes.map(n => ({ id:n.id, type:n.type, x:n.x, y:n.y, data:n.data, next:n.next, nextYes:n.nextYes, nextNo:n.nextNo, nextReply:n.nextReply })) };
@@ -1024,6 +1036,10 @@ function saveSeq(confirmOrphans) {
     fd.append('send_weekends', document.getElementById('seq-weekends').checked ? 1 : 0);
     const gapMin = document.getElementById('seq-gap-min'), gapMax = document.getElementById('seq-gap-max');
     if (gapMin && gapMax) { fd.append('wa_gap_min_minutes', gapMin.value); fd.append('wa_gap_max_minutes', gapMax.value); }
+    const batchSize = document.getElementById('seq-batch-size'), batchInt = document.getElementById('seq-batch-interval');
+    if (batchSize && batchInt) { fd.append('email_batch_size', batchSize.value); fd.append('email_batch_interval_minutes', batchInt.value); }
+    const bounceTarget = document.getElementById('seq-bounce-target');
+    if (bounceTarget) fd.append('bounce_target_sequence_id', bounceTarget.value);
     const replyAct = document.getElementById('seq-reply-activity');
     if (replyAct) fd.append('reply_creates_activity', replyAct.checked ? 1 : 0);
     fd.append('is_active', document.getElementById('seq-active').checked ? 1 : 0);
@@ -1081,7 +1097,7 @@ function addSelectedLead() {
 let PARTICIPANTS = [];
 const PART_STATUS = {active:['Ativo','success'],finished:['Concluído','secondary'],stopped:['Interrompido','warning'],failed:['Falha','danger'],paused:['Pausado','info']};
 const PART_REASON = { completed:'Concluiu o fluxo', replied:'Respondeu', unsubscribed:'Descadastrado', manual:'Removido à mão',
-    bounce:'E-mail inválido (voltou)', no_email:'Sem e-mail', no_account:'Sem conta de envio', connected:'Foi para outra sequência', no_interest:'Sem interesse' };
+    bounce:'E-mail voltou (inválido ou recusado)', no_email:'Sem e-mail', no_account:'Sem conta de envio', connected:'Foi para outra sequência', no_interest:'Sem interesse' };
 
 function loadParticipants() {
     fetch(BASE + 'sequences/detail/' + SEQ_ID, {headers:{'X-Requested-With':'XMLHttpRequest'}})

@@ -800,6 +800,46 @@ class SequenceEngine
     }
 
     /**
+     * E-mail do lead voltou (definitivo): encerra as sequências ativas dele e, para
+     * cada uma que tenha "sequência de destino" (bounce_target_sequence_id), inscreve
+     * o lead nela (ex.: contato por LinkedIn). Quem já passou pelo destino não é
+     * reiniciado; o motivo fica no histórico do lead.
+     * @return array {stopped:int, moved:int[] ids das sequências em que entrou}
+     */
+    public function stopForBounce(int $contactId): array
+    {
+        $targets = [];
+        if (SchemaInfo::hasColumn('email_sequences', 'bounce_target_sequence_id')) {
+            foreach ($this->db->fetchAll(
+                "SELECT sp.sequence_id, s.bounce_target_sequence_id AS target
+                 FROM sequence_participants sp JOIN email_sequences s ON s.id = sp.sequence_id
+                 WHERE sp.contact_id = ? AND sp.status IN ('active','paused')",
+                [$contactId]
+            ) as $r) {
+                $t = (int) ($r['target'] ?? 0);
+                if ($t > 0 && $t !== (int) $r['sequence_id']) $targets[$t] = true;
+            }
+        }
+
+        $stopped = $this->stopForContact($contactId, 'bounce');
+
+        $moved = [];
+        $timeline = new LeadTimelineService();
+        foreach (array_keys($targets) as $t) {
+            $seq = $this->db->fetch("SELECT name FROM email_sequences WHERE id = ?", [$t]);
+            $name = $seq['name'] ?? ('#' . $t);
+            $r = $this->enroll($t, $contactId, null, false);
+            if (!empty($r['success'])) {
+                $moved[] = $t;
+                $timeline->add($contactId, 'sequence_move', 'E-mail voltou: lead passado para a sequência "' . $name . '".', ['sequence_id' => $t, 'reason' => 'bounce']);
+            } else {
+                $timeline->add($contactId, 'sequence_move', mb_substr('E-mail voltou, mas o lead não entrou na sequência "' . $name . '": ' . ($r['error'] ?? 'erro desconhecido'), 0, 250), ['sequence_id' => $t, 'reason' => 'bounce']);
+            }
+        }
+        return ['stopped' => $stopped, 'moved' => $moved];
+    }
+
+    /**
      * Move o card do lead para a coluna "Respondeu" da campanha de prospecção
      * associada (se houver) e aplica a etiqueta correspondente. Silencioso se não
      * houver campanha/coluna configurada.
@@ -1149,7 +1189,11 @@ class SequenceEngine
         // Revalida: lead respondeu/descadastrou/bounce? interrompe
         $contact = $this->db->fetch("SELECT unsubscribed, email_bounced FROM whatsapp_contacts WHERE id = ?", [$participant['contact_id']]);
         $noInterest = WhatsappContact::isNoInterest($participant['contact_id']);
-        if ($contact && (!empty($contact['unsubscribed']) || !empty($contact['email_bounced']) || $noInterest)) {
+        // E-mail devolvido só encerra sequência de e-mail. Nas mistas/WhatsApp (ex.: a
+        // de LinkedIn para onde o lead vai depois da devolução) o lead segue "sem
+        // e-mail": os blocos de e-mail são pulados (contactHasChannel).
+        $bouncedStops = !empty($contact['email_bounced']) && ($seq['channel_type'] ?? 'email') === 'email';
+        if ($contact && (!empty($contact['unsubscribed']) || $bouncedStops || $noInterest)) {
             $this->finish($participant, (!empty($contact['unsubscribed']) || $noInterest) ? 'unsubscribed' : 'bounce');
             return 'skipped';
         }
@@ -1186,6 +1230,18 @@ class SequenceEngine
                     if ($this->sentToday($seq['id']) + $sentByAccount[$key] >= (int) $seq['daily_limit']) {
                         $this->reschedule($participant, date('Y-m-d H:i:s', strtotime('+1 hour')));
                         return 'skipped';
+                    }
+                    // Ritmo de envio por conta (no máximo N e-mails a cada M min, anti-spam).
+                    // Vale também no "Executar agora". Um e-mail já montado neste lead
+                    // (blocos de e-mail seguidos) não é barrado: sai como um só.
+                    if (empty($this->emailBuffer[$participant['id']])) {
+                        $waitUntil = $this->emailPacingWaitUntil($seq);
+                        if ($waitUntil !== null) {
+                            $this->reschedule($participant, date('Y-m-d H:i:s', $waitUntil));
+                            [$bSize, $bInterval] = EmailPacingRules::normalize($seq['email_batch_size'] ?? null, $seq['email_batch_interval_minutes'] ?? null);
+                            $this->logExec($participant['id'], $nodeId, $type, 'skipped', EmailPacingRules::waitLabel($waitUntil, time(), $bSize, $bInterval));
+                            return 'skipped';
+                        }
                     }
                     $sentByAccount[$key] = ($sentByAccount[$key] ?? 0) + 1;
                 }
@@ -3162,10 +3218,11 @@ class SequenceEngine
      */
     private function contactHasChannel($contactId, $channel)
     {
-        $c = $this->db->fetch("SELECT lead_email, phone FROM whatsapp_contacts WHERE id = ?", [$contactId]);
+        $c = $this->db->fetch("SELECT lead_email, phone, email_bounced FROM whatsapp_contacts WHERE id = ?", [$contactId]);
         if (!$c) return false;
         if ($channel === 'whatsapp') return !empty($c['phone']);
-        return !empty($c['lead_email']); // email (padrão)
+        // email (padrão): e-mail que voltou não conta como e-mail do lead.
+        return !empty($c['lead_email']) && empty($c['email_bounced']);
     }
 
     /**
@@ -3510,6 +3567,32 @@ class SequenceEngine
     }
 
     /**
+     * Ritmo de envio de e-mail por conta: no máximo N e-mails de sequência (de
+     * qualquer sequência) a cada M minutos, com o N/M desta sequência.
+     * Respostas manuais pela Caixa de entrada não contam (origin = 'manual').
+     * @param array $seq linha de email_sequences
+     * @return int|null timestamp até quando esperar; null = pode enviar agora
+     */
+    public function emailPacingWaitUntil(array $seq, ?int $nowTs = null): ?int
+    {
+        [$size, $interval] = EmailPacingRules::normalize($seq['email_batch_size'] ?? null, $seq['email_batch_interval_minutes'] ?? null);
+        if (!EmailPacingRules::isEnabled($size, $interval)) return null;
+        $acc = $this->resolveAccount($seq['email_account_id'] ?? null);
+        if (!$acc) return null; // sem conta: doSend já encerra e avisa
+        $now = $nowTs ?? time();
+        $rows = $this->db->fetchAll(
+            "SELECT sent_at FROM email_messages
+             WHERE email_account_id = ? AND direction = 'outbound' AND origin = 'sequence'
+               AND sent_at IS NOT NULL AND sent_at > ?
+             ORDER BY sent_at DESC LIMIT " . (int) $size,
+            [(int) $acc['id'], date('Y-m-d H:i:s', $now - $interval * 60)]
+        );
+        $ts = array_map(fn($r) => (int) strtotime($r['sent_at']), $rows);
+        $allowed = EmailPacingRules::nextAllowedTs($ts, $size, $interval, $now);
+        return $allowed > 0 ? $allowed : null;
+    }
+
+    /**
      * E-mails das sequências que ainda saem HOJE por uma conta de e-mail
      * (Caixa de Entrada → "programados até o fim do dia").
      *
@@ -3528,9 +3611,11 @@ class SequenceEngine
             $first = $this->db->fetch("SELECT id FROM email_accounts WHERE is_active = 1 ORDER BY id ASC LIMIT 1");
             $isFallback = $first && (int) $first['id'] === $accountId;
             $hasDays = SchemaInfo::hasColumn('email_sequences', 'days_of_week');
+            $hasPacing = SchemaInfo::hasColumn('email_sequences', 'email_batch_size');
             $seqs = $this->db->fetchAll(
                 "SELECT s.id, s.name, s.graph, s.daily_limit, s.window_start, s.window_end, s.send_weekends,
-                        s.email_account_id, ea.is_active AS account_active" . ($hasDays ? ', s.days_of_week' : '') . "
+                        s.email_account_id, ea.is_active AS account_active" . ($hasDays ? ', s.days_of_week' : '')
+                        . ($hasPacing ? ', s.email_batch_size, s.email_batch_interval_minutes' : '') . "
                  FROM email_sequences s
                  LEFT JOIN email_accounts ea ON ea.id = s.email_account_id
                  WHERE s.is_active = 1 AND COALESCE(s.channel_type, 'email') <> 'whatsapp'"
@@ -3577,10 +3662,14 @@ class SequenceEngine
                     $s['window_start'] ?? '08:00:00', $s['window_end'] ?? '18:00:00',
                     $s['days_of_week'] ?? null, !empty($s['send_weekends']), $now
                 );
+                // Ritmo de envio: quantos lotes cabem do próximo envio até o fim da janela de hoje.
+                [$bSize, $bInterval] = EmailPacingRules::normalize($s['email_batch_size'] ?? null, $s['email_batch_interval_minutes'] ?? null);
+                $windowEnd = strtotime(date('Y-m-d', $now) . ' ' . ($s['window_end'] ?? '18:00:00'));
                 $rows[] = [
                     'id' => $sid, 'name' => $s['name'], 'pending' => $n,
                     'daily_limit' => (int) $s['daily_limit'], 'sent_today' => $this->sentToday($sid),
                     'window_open_today' => EmailScheduleRules::windowOpenToday($next, $now),
+                    'pacing_capacity' => EmailPacingRules::capacity($windowEnd - max($now, $next), $bSize, $bInterval),
                 ];
             }
             return EmailScheduleRules::summarize($rows);

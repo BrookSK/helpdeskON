@@ -86,7 +86,7 @@ final class SequenceBuckets
         $map = [
             'replied' => 'Respondeu antes do WhatsApp',
             'unsubscribed' => 'Pediu para sair / sem interesse',
-            'bounce' => 'E-mail inválido (voltou)',
+            'bounce' => 'E-mail voltou (inválido ou recusado)',
             'no_email' => 'Sem e-mail para a sequência',
             'no_account' => 'Sem conta de envio',
             'booked' => 'Agendou reunião',

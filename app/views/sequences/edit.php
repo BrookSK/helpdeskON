@@ -107,6 +107,30 @@
                         </div>
                         <small class="text-muted d-block" id="seq-gap-hint"></small>
                     </div>
+                    <?php [$batchSize, $batchInterval] = EmailPacingRules::normalize($sequence['email_batch_size'] ?? null, $sequence['email_batch_interval_minutes'] ?? null); ?>
+                    <div class="col-12" id="seq-email-pacing">
+                        <div class="d-flex align-items-center gap-1 flex-wrap">
+                            <label class="small fw-medium me-1" for="seq-batch-size"><i class="bi bi-envelope text-primary"></i> Ritmo dos e-mails (proteção contra spam): no máximo</label>
+                            <input type="number" id="seq-batch-size" class="form-control form-control-sm" style="width:4.5rem;" min="0" max="<?= EmailPacingRules::MAX_SIZE ?>" value="<?= $batchSize ?>" oninput="seqBatchHint()">
+                            <span class="small">e-mails a cada</span>
+                            <input type="number" id="seq-batch-interval" class="form-control form-control-sm" style="width:4.5rem;" min="0" max="<?= EmailPacingRules::MAX_INTERVAL ?>" value="<?= $batchInterval ?>" oninput="seqBatchHint()">
+                            <span class="small">minutos, por conta de e-mail</span>
+                        </div>
+                        <small class="text-muted d-block" id="seq-batch-hint"></small>
+                    </div>
+                    <?php $bounceTarget = (int) ($sequence['bounce_target_sequence_id'] ?? 0); ?>
+                    <div class="col-12" id="seq-bounce-target-wrap">
+                        <div class="d-flex align-items-center gap-1 flex-wrap">
+                            <label class="small fw-medium me-1" for="seq-bounce-target"><i class="bi bi-envelope-x text-danger"></i> Quando o e-mail do lead voltar, tirar da sequência e passar para:</label>
+                            <select id="seq-bounce-target" class="form-select form-select-sm" style="width:auto;max-width:22rem;">
+                                <option value="">Nenhuma (só tirar da sequência)</option>
+                                <?php foreach (($sequencesList ?? []) as $s): if (($s['channel_type'] ?? 'email') === 'email') continue; ?>
+                                <option value="<?= (int) $s['id'] ?>" <?= $bounceTarget === (int) $s['id'] ? 'selected' : '' ?>><?= escape($s['name']) ?> · <?= ($s['channel_type'] ?? '') === 'whatsapp' ? 'WhatsApp' : 'Mista' ?><?= empty($s['is_active']) ? ' (inativa)' : '' ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                        <small class="text-muted d-block">Vale quando o endereço não existe ou o servidor do lead recusa o e-mail. Só aparecem sequências mistas ou de WhatsApp (ex.: contato por LinkedIn): sequência só de e-mail não aceita lead com e-mail devolvido.</small>
+                    </div>
                     <?php $replyActivity = !$sequence || !array_key_exists('reply_creates_activity', $sequence) || !empty($sequence['reply_creates_activity']); ?>
                     <div class="col-12" id="seq-reply-activity-wrap">
                         <div class="form-check form-switch mb-0">
@@ -218,7 +242,7 @@
                         <option value="paused">Pausados</option>
                         <option value="finished">Concluídos</option>
                         <option value="stopped">Interrompidos</option>
-                        <option value="bounce">E-mail inválido (voltou)</option>
+                        <option value="bounce">E-mail voltou (inválido ou recusado)</option>
                         <option value="failed">Falha</option>
                     </select>
                     <small class="text-muted ms-auto" id="part-count"></small>

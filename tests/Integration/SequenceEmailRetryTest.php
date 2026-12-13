@@ -116,7 +116,7 @@ final class SequenceEmailRetryTest extends TestCase
         return $this->db->fetch("SELECT * FROM sequence_executions WHERE participant_id = ? AND node_id = ? ORDER BY id DESC LIMIT 1", [$pid, $node]) ?: null;
     }
 
-    private function run(FakeEmailSender $sender, ?int $seq = null): void
+    private function runEngine(FakeEmailSender $sender, ?int $seq = null): void
     {
         (new SequenceEngine($sender))->processDue(50, $seq ?? $this->seq, true);
     }
@@ -131,7 +131,7 @@ final class SequenceEmailRetryTest extends TestCase
         $a = $this->lead('Ana', self::ago(5));
         $b = $this->lead('Bia', self::ago(4));
         $sender = self::failing(self::LIMIT);
-        $this->run($sender);
+        $this->runEngine($sender);
 
         $this->assertCount(1, $sender->calls, 'bateu no limite: não tenta de novo pela mesma conta nesta passada');
         $pa = $this->part($a);
@@ -158,7 +158,7 @@ final class SequenceEmailRetryTest extends TestCase
         $new = $this->lead('Novo', self::ago(120));
 
         $sender = self::ok();
-        $this->run($sender);
+        $this->runEngine($sender);
 
         $this->assertCount(2, $sender->calls);
         $this->assertSame((int) $this->part($retry)['contact_id'], (int) $sender->calls[0]['contact_id'], 'o e-mail que falhou vai primeiro');
@@ -180,7 +180,7 @@ final class SequenceEmailRetryTest extends TestCase
         $new = $this->lead('Novo', self::ago(1));
 
         $sender = self::ok();
-        $this->run($sender);
+        $this->runEngine($sender);
 
         $this->assertCount(0, $sender->calls, 'a cota que voltar é dos e-mails que falharam');
         $p = $this->part($new);
@@ -197,7 +197,7 @@ final class SequenceEmailRetryTest extends TestCase
         $new = $this->lead('Novo', self::ago(1));
 
         $sender = self::ok();
-        $this->run($sender);
+        $this->runEngine($sender);
         $this->assertCount(1, $sender->calls, 'caixa cheia de um lead não é problema da conta');
         $this->assertSame('s2', $this->part($new)['current_node']);
     }
@@ -210,14 +210,14 @@ final class SequenceEmailRetryTest extends TestCase
         ]]);
         $pid = $this->lead('Fim', self::ago(1), null, $seq);
 
-        $this->run(self::failing(self::LIMIT), $seq);
+        $this->runEngine(self::failing(self::LIMIT), $seq);
         $p = $this->part($pid);
         $this->assertSame('active', $p['status'], 'não encerra (nem vira "Sem resposta") sem o lead ter recebido');
         $this->assertSame('s1', $p['current_node']);
 
         $this->db->update('sequence_participants', ['next_run_at' => self::ago(1)], 'id = ?', [$pid]);
         $sender = self::ok();
-        $this->run($sender, $seq);
+        $this->runEngine($sender, $seq);
         $this->assertCount(1, $sender->calls);
         $p = $this->part($pid);
         $this->assertSame(['finished', 'completed'], [$p['status'], $p['stop_reason']]);
@@ -226,7 +226,7 @@ final class SequenceEmailRetryTest extends TestCase
     public function testDestinatarioInexistenteSegueOFluxoComFalhaRegistrada(): void
     {
         $pid = $this->lead('Inexistente', self::ago(1));
-        $this->run(self::failing('550 5.1.1 User unknown'));
+        $this->runEngine(self::failing('550 5.1.1 User unknown'));
         $p = $this->part($pid);
         $this->assertSame('s2', $p['current_node'], 'reenviar não adianta: segue como antes');
         $ex = $this->lastExec($pid, 's1');
@@ -241,7 +241,7 @@ final class SequenceEmailRetryTest extends TestCase
             $this->db->insert('sequence_executions', ['participant_id' => $pid, 'node_id' => 's1', 'node_type' => 'send', 'attempt' => $i,
                 'result' => 'retry', 'detail' => EmailSendRetryRules::retryLabel($i, 60, self::LIMIT)]);
         }
-        $this->run(self::failing(self::LIMIT));
+        $this->runEngine(self::failing(self::LIMIT));
         $p = $this->part($pid);
         $this->assertSame(['failed', 'email_failed', 's1'], [$p['status'], $p['stop_reason'], $p['current_node']]);
         $this->assertSame('failed', $this->lastExec($pid, 's1')['result']);

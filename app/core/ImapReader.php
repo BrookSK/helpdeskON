@@ -88,7 +88,7 @@ class ImapReader
                 'from' => isset($headerInfo->from[0]) ? $this->formatAddress($headerInfo->from[0]) : '—',
                 'from_email' => isset($headerInfo->from[0]) ? ($headerInfo->from[0]->mailbox . '@' . $headerInfo->from[0]->host) : '',
                 'to' => isset($headerInfo->to[0]) ? $this->formatAddress($headerInfo->to[0]) : '—',
-                'date' => isset($ov->date) ? date('Y-m-d H:i:s', strtotime($ov->date)) : null,
+                'date' => ImapDateRules::toSql($ov->date ?? null, isset($ov->udate) ? (int) $ov->udate : null),
                 'seen' => isset($ov->seen) && $ov->seen,
                 'flagged' => isset($ov->flagged) && $ov->flagged,
                 'size' => $ov->size ?? 0,
@@ -123,7 +123,7 @@ class ImapReader
                 'subject' => isset($ov->subject) ? $this->decodeMime($ov->subject) : '(Sem assunto)',
                 'from' => isset($headerInfo->from[0]) ? $this->formatAddress($headerInfo->from[0]) : '—',
                 'from_email' => isset($headerInfo->from[0]) ? ($headerInfo->from[0]->mailbox . '@' . $headerInfo->from[0]->host) : '',
-                'date' => isset($ov->date) ? date('Y-m-d H:i:s', strtotime($ov->date)) : null,
+                'date' => ImapDateRules::toSql($ov->date ?? null, isset($ov->udate) ? (int) $ov->udate : null),
             ];
         }
         return $messages;
@@ -186,7 +186,7 @@ class ImapReader
                 'reply_to' => $h['reply-to'] ?? '',
                 'delivered_to' => $h['delivered-to'] ?? '',
                 'subject' => isset($ov->subject) ? $this->decodeMime($ov->subject) : ($h['subject'] ?? ''),
-                'date' => isset($ov->date) ? date('Y-m-d H:i:s', strtotime($ov->date)) : null,
+                'date' => ImapDateRules::toSql($ov->date ?? null, isset($ov->udate) ? (int) $ov->udate : null),
                 'message_id' => $h['message-id'] ?? '',
                 'in_reply_to' => $h['in-reply-to'] ?? '',
                 'references' => $h['references'] ?? '',

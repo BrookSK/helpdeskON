@@ -6,12 +6,13 @@
  * Outlook) manda de volta uma notificação de falha. Esta classe decide:
  *  - se a mensagem recebida é uma notificação de falha de entrega;
  *  - para qual endereço o e-mail não foi entregue;
- *  - se é DEFINITIVA (endereço não existe → o lead sai das sequências e o
- *    e-mail fica bloqueado) ou TEMPORÁRIA (caixa cheia, bloqueio por política,
- *    atraso → só registra, o lead continua).
+ *  - se é DEFINITIVA (endereço não existe, ou o servidor do lead recusou de
+ *    vez: qualquer 5.x.x, inclusive bloqueio por política/spam 5.7.x → o lead
+ *    sai das sequências e o e-mail fica bloqueado) ou TEMPORÁRIA (4.x.x, caixa
+ *    cheia 5.2.2, atraso, sem motivo claro → só registra, o lead continua).
  *
- * Só é definitiva quando há certeza de que o ENDEREÇO é inválido. Bloqueio por
- * spam/política (5.7.x) não prova que o e-mail está errado, então não remove.
+ * Recusa por política (5.7.x) não prova que o endereço está errado, mas
+ * continuar mandando para quem recusa é o que leva a nossa conta para o spam.
  */
 class EmailBounceRules
 {
@@ -157,7 +158,10 @@ class EmailBounceRules
                     : 'Endereço de e-mail não existe' . $code];
             }
             if (strpos($status, '5.2.2') === 0) return [false, 'Caixa de entrada do lead cheia' . $code . '. O lead continua.'];
-            if (strpos($status, '5.7.') === 0) return [false, 'Servidor do lead recusou por política/spam' . $code . '. O e-mail pode estar certo; o lead continua.'];
+            // Qualquer outra recusa permanente (5.x.x), inclusive bloqueio por
+            // política/spam (5.7.x): continuar mandando para quem recusa é o que
+            // leva a nossa conta para o spam. O lead sai da sequência.
+            if ($status[0] === '5') return [true, 'Servidor do lead recusou o e-mail' . $code];
         }
 
         // Atraso não é falha definitiva, mesmo com frases de "não encontrado" no corpo.

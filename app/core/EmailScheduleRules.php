@@ -8,13 +8,15 @@
  * só saem hoje se:
  *  - a janela de envio da sequência ainda abre hoje (dia permitido e antes do
  *    horário de fim);
- *  - sobra limite diário (o limite conta e-mails e WhatsApps já enviados hoje).
+ *  - sobra limite diário (o limite conta e-mails e WhatsApps já enviados hoje);
+ *  - cabe no ritmo de envio (N e-mails a cada M min) no tempo que resta da janela.
  */
 final class EmailScheduleRules
 {
     /**
      * @param array $rows cada item: ['id','name','pending'(int),'daily_limit'(int),
-     *                    'sent_today'(int),'window_open_today'(bool)]
+     *                    'sent_today'(int),'window_open_today'(bool),
+     *                    'pacing_capacity'(int|null, opcional: quantos o ritmo deixa sair hoje)]
      * @return array ['today' => int, 'later' => int, 'sequences' => [...]] em que
      *               cada sequência ganha 'today', 'later' e 'reason' (por que parte
      *               fica para depois; '' se sai tudo hoje).
@@ -28,12 +30,15 @@ final class EmailScheduleRules
             $pending = max(0, (int) ($r['pending'] ?? 0));
             if ($pending === 0) continue;
             $capacity = max(0, (int) ($r['daily_limit'] ?? 0) - (int) ($r['sent_today'] ?? 0));
+            $pacing = isset($r['pacing_capacity']) ? max(0, (int) $r['pacing_capacity']) : null;
             $windowOpen = !empty($r['window_open_today']);
-            $n = $windowOpen ? min($pending, $capacity) : 0;
+            $n = $windowOpen ? min($pending, $capacity, $pacing ?? PHP_INT_MAX) : 0;
             $rest = $pending - $n;
             $reason = '';
             if ($rest > 0) {
-                $reason = !$windowOpen ? 'fora do horário de envio hoje' : 'limite diário da sequência';
+                if (!$windowOpen) $reason = 'fora do horário de envio hoje';
+                elseif ($pacing !== null && $pacing < $capacity) $reason = 'ritmo de envio da sequência';
+                else $reason = 'limite diário da sequência';
             }
             $today += $n;
             $later += $rest;

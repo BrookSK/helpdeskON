@@ -50,7 +50,7 @@ final class LeadListRules
      * abas. Arquivados continuam só na aba Arquivados.
      */
     public const STOP_REASONS = [
-        'bounce'       => 'E-mail inválido (voltou)',
+        'bounce'       => 'E-mail voltou (inválido ou recusado)',
         'unsubscribed' => 'Pediu para sair / sem interesse',
         'completed'    => 'Terminou a sequência',
         'replied'      => 'Respondeu',
