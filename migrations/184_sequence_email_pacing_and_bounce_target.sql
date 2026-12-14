@@ -13,30 +13,16 @@
 --                                 sai desta sequência e entra nesta (ex.: LinkedIn).
 --                                 NULL = só sai.
 --
--- Idempotente (checa information_schema) para reexecução segura.
+-- Um único ALTER (as três colunas entram juntas ou nenhuma). Se já foi aplicada,
+-- avisa "Duplicate column name" e pode ser ignorado. Não usa information_schema
+-- (o usuário do banco em produção não tem acesso).
 -- Aplique no banco correto pela CONEXÃO (não força USE).
 -- =====================================================================
 
-SET @c := (SELECT COUNT(*) FROM information_schema.COLUMNS
-    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'email_sequences' AND COLUMN_NAME = 'email_batch_size');
-SET @s := IF(@c = 0,
-    "ALTER TABLE email_sequences ADD COLUMN email_batch_size SMALLINT UNSIGNED NOT NULL DEFAULT 8 COMMENT 'E-mail: no máximo N envios por conta a cada intervalo'",
-    'SELECT 1');
-PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st;
-
-SET @c := (SELECT COUNT(*) FROM information_schema.COLUMNS
-    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'email_sequences' AND COLUMN_NAME = 'email_batch_interval_minutes');
-SET @s := IF(@c = 0,
-    "ALTER TABLE email_sequences ADD COLUMN email_batch_interval_minutes SMALLINT UNSIGNED NOT NULL DEFAULT 10 COMMENT 'E-mail: intervalo do lote (min)'",
-    'SELECT 1');
-PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st;
-
-SET @c := (SELECT COUNT(*) FROM information_schema.COLUMNS
-    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'email_sequences' AND COLUMN_NAME = 'bounce_target_sequence_id');
-SET @s := IF(@c = 0,
-    "ALTER TABLE email_sequences ADD COLUMN bounce_target_sequence_id INT NULL DEFAULT NULL COMMENT 'Sequência de destino quando o e-mail do lead voltar'",
-    'SELECT 1');
-PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st;
+ALTER TABLE email_sequences
+    ADD COLUMN email_batch_size SMALLINT UNSIGNED NOT NULL DEFAULT 8 COMMENT 'E-mail: no máximo N envios por conta a cada intervalo',
+    ADD COLUMN email_batch_interval_minutes SMALLINT UNSIGNED NOT NULL DEFAULT 10 COMMENT 'E-mail: intervalo do lote (min)',
+    ADD COLUMN bounce_target_sequence_id INT NULL DEFAULT NULL COMMENT 'Sequência de destino quando o e-mail do lead voltar';
 
 -- Conferência
 SELECT id, name, email_batch_size, email_batch_interval_minutes, bounce_target_sequence_id FROM email_sequences ORDER BY id;

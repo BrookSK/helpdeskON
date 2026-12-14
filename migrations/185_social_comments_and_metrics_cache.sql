@@ -1,6 +1,7 @@
 -- Migration 185: Comentários e DMs pela Zernio (respostas, regras automáticas,
 -- webhook) e cache das Métricas Sociais.
--- Idempotente: pode ser executada mais de uma vez (MySQL/MariaDB, phpMyAdmin).
+-- Pode ser executada mais de uma vez (MySQL/MariaDB, phpMyAdmin). Não usa
+-- information_schema (o usuário do banco em produção não tem acesso).
 
 -- Comentários recebidos (webhook ou consulta) e o que o sistema fez com cada um.
 -- Unicidade por conta + id do comentário na rede: base da trava "uma resposta
@@ -66,11 +67,6 @@ CREATE TABLE IF NOT EXISTS social_comment_rule_runs (
     KEY idx_rule_run_rule (rule_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Webhook da Zernio por conexão (id do cadastro e segredo da assinatura, criptografado).
-SET @c := (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'zernio_connections' AND COLUMN_NAME = 'webhook_id');
-SET @s := IF(@c = 0, 'ALTER TABLE zernio_connections ADD COLUMN webhook_id VARCHAR(64) NULL, ADD COLUMN webhook_secret_enc TEXT NULL, ADD COLUMN webhook_at DATETIME NULL', 'SELECT 1');
-PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st;
-
 -- Cache das consultas de métricas à Zernio (15 min).
 CREATE TABLE IF NOT EXISTS social_metrics_cache (
     cache_key VARCHAR(190) NOT NULL PRIMARY KEY,
@@ -78,9 +74,14 @@ CREATE TABLE IF NOT EXISTS social_metrics_cache (
     fetched_at DATETIME NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Conferência
-SELECT 'social_comments' AS tabela, COUNT(*) AS existe FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'social_comments'
-UNION ALL SELECT 'social_comment_rules', COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'social_comment_rules'
-UNION ALL SELECT 'social_comment_rule_runs', COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'social_comment_rule_runs'
-UNION ALL SELECT 'social_metrics_cache', COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'social_metrics_cache'
-UNION ALL SELECT 'zernio_connections.webhook_id', COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'zernio_connections' AND COLUMN_NAME = 'webhook_id';
+-- Webhook da Zernio por conexão (id do cadastro e segredo da assinatura, criptografado).
+-- Fica por último: se a migration já foi aplicada, este comando avisa
+-- "Duplicate column name 'webhook_id'" e pode ser ignorado (todo o resto já está feito).
+ALTER TABLE zernio_connections
+    ADD COLUMN webhook_id VARCHAR(64) NULL,
+    ADD COLUMN webhook_secret_enc TEXT NULL,
+    ADD COLUMN webhook_at DATETIME NULL;
+
+-- Conferência (deve listar as 4 tabelas social_* e as 3 colunas webhook_*)
+SHOW TABLES LIKE 'social\\_%';
+SHOW COLUMNS FROM zernio_connections LIKE 'webhook%';
