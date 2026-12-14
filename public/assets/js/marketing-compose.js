@@ -138,9 +138,11 @@
 
     function avatar(acc, size) {
         const st = size ? ` style="width:${size}px;height:${size}px"` : '';
-        // Foto da rede pode expirar (URL assinada): sem ela, fica só o círculo cinza.
-        if (acc.avatar) return `<img class="cmp-avatar" src="${esc(acc.avatar)}" alt=""${st} referrerpolicy="no-referrer" onerror="this.removeAttribute('src')">`;
-        return `<span class="cmp-avatar"${st}>${esc((acc.name || '?').charAt(0).toUpperCase())}</span>`;
+        // A inicial fica por baixo; a foto da rede (URL assinada, que expira) cobre
+        // a inicial quando carrega e some se der erro, sem ícone de imagem quebrada.
+        const initial = esc((acc.name || '?').replace(/[^\p{L}\p{N}]/gu, '').charAt(0).toUpperCase() || '?');
+        const img = acc.avatar ? `<img src="${esc(acc.avatar)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()">` : '';
+        return `<span class="cmp-avatar"${st}>${initial}${img}</span>`;
     }
 
     $('cmp-accounts').addEventListener('click', (e) => {

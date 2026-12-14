@@ -16,7 +16,7 @@ Listas podem atrasar até 10 minutos. Respostas a comentários não são cobrada
 - **Regras no nosso sistema, não nas automações da Zernio.** A Zernio tem "comments-to-DM", mas regras próprias deixam tudo na mesma tela, com histórico e permissões nossas, e funcionam igual em todas as redes.
 - **Cache local dos comentários (`social_comments`).** Unicidade por (conta, id do comentário na rede) garante "uma resposta automática por comentário" entre webhook e cron, e guarda quem respondeu.
 - **Webhook responde rápido e processa depois.** Grava o evento e devolve 200; as regras rodam logo em seguida ou no cron, para não passar dos 5 s.
-- **Regra pura (`CommentRuleMatcher`).** Normaliza texto (minúsculas, sem acento), casa palavra inteira ou frase, ignora comentário da própria conta e escolhe a primeira regra ativa pela ordem.
+- **Regra pura (`SocialCommentRules`).** Normaliza texto (minúsculas, sem acento), casa palavra inteira ou frase, ignora comentário da própria conta e escolhe a primeira regra ativa pela ordem.
 
 ## Risks / Trade-offs
 

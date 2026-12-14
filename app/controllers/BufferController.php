@@ -18,6 +18,8 @@ class BufferController extends Controller
     public function dashboard()
     {
         $this->requireRole($this->accessRoles);
+        // As Métricas Sociais agora vêm só da Zernio, na tela social/metrics.
+        $this->redirect('social/metrics');
         $user = $this->currentUser();
 
         // Período do filtro (padrão: últimos 365 dias, para não zerar)

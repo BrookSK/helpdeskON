@@ -1259,6 +1259,23 @@ class CronController extends Controller
      * GET /cron/contractSignedFiles?token=XXX
      * Tenta de novo baixar da ClickSign os PDFs assinados que ficaram pendentes.
      */
+    /**
+     * GET /cron/socialComments?token=XXX
+     * Reserva do webhook da Zernio: busca os comentários recentes das contas,
+     * guarda e aplica as respostas automáticas (uma vez por comentário).
+     */
+    public function socialComments()
+    {
+        $this->validateStrictToken();
+        @set_time_limit(240);
+        try {
+            $stats = (new SocialCommentService())->syncRecent();
+        } catch (\Throwable $e) {
+            $this->json(['success' => false, 'error' => $e->getMessage()], 500);
+        }
+        $this->json(['success' => true, 'stats' => $stats]);
+    }
+
     public function contractSignedFiles()
     {
         $this->validateToken();
@@ -1360,6 +1377,7 @@ class CronController extends Controller
                 'GET /cron/warrantyWarnings?token=XXX' => 'Aviso 15 dias antes do fim da garantia do projeto (cliente + gestor)',
                 'GET /cron/finalizeRecordings?token=XXX' => 'Publica gravações órfãs e sessões abandonadas e roda um lote da transcrição',
                 'GET /cron/transcribeRecordings?token=XXX' => 'Transcrição no servidor dos segmentos de áudio (a cada 5 min; token obrigatório)',
+                'GET /cron/socialComments?token=XXX' => 'Comentários das redes (Zernio): guarda os novos e aplica as respostas automáticas (a cada 5 min; token obrigatório)',
             ],
             'tip' => 'Configure cron_token em Configurações para proteger este endpoint.',
         ]);

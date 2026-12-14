@@ -6,11 +6,11 @@ A Zernio oferece isso por API: lista de comentários por post, resposta, ocultar
 
 ## What Changes
 
-- **Tela "Acompanhamento"** no Marketing: posts publicados por conta (mídia, legenda, link, curtidas, comentários, alcance) e, ao abrir um post, os comentários em conversa.
+- **Tela "Comentários e DMs"** (menu Marketing): posts com comentários por conta (mídia, legenda, link, curtidas, comentários) e, ao abrir um post, os comentários em conversa.
 - **Responder pelo sistema:** responder um comentário, ocultar e mandar mensagem direta ao autor (resposta privada, Instagram e Facebook, uma por comentário, até 7 dias depois). Nas redes sem DM por API (LinkedIn, YouTube) a opção não aparece.
-- **Respostas automáticas:** regras por conta (e opcionalmente por post): "se o comentário contém [palavras], responder [texto] e/ou mandar DM [texto]". Uma resposta por comentário, registro de tudo o que foi respondido e por qual regra, e liga/desliga por regra.
+- **Respostas automáticas:** regras para todas as contas ou uma conta: "se o comentário contém [palavras], responder [texto] e/ou mandar DM [texto]". Uma resposta por comentário, registro de tudo o que foi respondido e por qual regra, e liga/desliga por regra.
 - **Comentários chegando:** webhook `comment.received` (assinatura HMAC) aplica as regras na hora; o cron consulta os comentários recentes como reserva.
-- Permissão nova para quem cuida das redes sociais responder e configurar regras.
+- Acesso: quem tem o módulo Marketing (e o administrador). Sem permissão nova.
 
 Fora do escopo: caixa de mensagens diretas completa (conversas iniciadas pelo seguidor), automações em várias etapas (workflows da Zernio), anúncios.
 
@@ -26,4 +26,4 @@ Fora do escopo: caixa de mensagens diretas completa (conversas iniciadas pelo se
 
 - Migration: `social_comments` (cache local dos comentários e quem respondeu), `social_comment_rules`, `social_comment_rule_runs`, `zernio_connections.webhook_secret`.
 - `ZernioApi` (inbox de comentários, resposta, ocultar, resposta privada, analytics por post, webhooks), controller e tela de Acompanhamento, endpoint público do webhook, cron.
-- Antes de implementar: conferir com uma API key real os campos do comentário (id, autor, texto, data), a resposta da API v2 e o limite de 7 dias da resposta privada.
+- Campos conferidos na documentação da Zernio (API v1 de inbox, suportada até março de 2027). Sem chave real no ambiente local: os testes usam HTTP simulado com os campos documentados.

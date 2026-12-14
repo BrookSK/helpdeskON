@@ -9,7 +9,8 @@
 .cmp-acc { border:1px solid var(--bs-border-color); border-radius:.5rem; padding:.55rem .65rem; cursor:pointer; transition:border-color .15s, box-shadow .15s; }
 .cmp-acc.on { border-color:var(--primary,#00bfa6); box-shadow:0 0 0 2px rgba(0,191,166,.15); }
 .cmp-acc img, .cmp-avatar { width:30px; height:30px; border-radius:50%; object-fit:cover; background:#e9ecef; flex-shrink:0; }
-.cmp-avatar { display:inline-flex; align-items:center; justify-content:center; font-weight:600; font-size:.8rem; color:#555; }
+.cmp-avatar { display:inline-flex; align-items:center; justify-content:center; font-weight:600; font-size:.8rem; color:#555; position:relative; overflow:hidden; }
+.cmp-avatar img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; border-radius:50%; }
 .cmp-net { font-size:.95rem; }
 .cmp-net-instagram { color:#d6249f; } .cmp-net-facebook { color:#1877f2; } .cmp-net-linkedin { color:#0a66c2; }
 .cmp-net-youtube { color:#ff0000; } .cmp-net-tiktok { color:#000; } .cmp-net-twitter, .cmp-net-x { color:#000; }

@@ -89,11 +89,65 @@ class ZernioApi
     }
 
     /** Resumo de métricas (API v1 de analytics). $platform opcional. */
-    public function analyticsDashboard(string $profileId, string $from, string $to, ?string $platform = null): array
+    public function analyticsDashboard(string $profileId, string $from, string $to, ?string $platform = null, int $topPosts = 0): array
     {
         $q = ['profileId' => $profileId, 'fromDate' => $from, 'toDate' => $to, 'compare' => 'previous_period'];
         if ($platform) $q['platform'] = $platform;
+        if ($topPosts > 0) $q['topPosts'] = $topPosts;
         return $this->request('GET', self::BASE_V1 . '/analytics/dashboard?' . http_build_query($q));
+    }
+
+    /** Métricas e dados de um post (legenda, miniatura, link): GET /v1/analytics?postId=. */
+    public function postAnalytics(string $postId): array
+    {
+        return $this->request('GET', self::BASE_V1 . '/analytics?' . http_build_query(['postId' => $postId]));
+    }
+
+    // ---------- Comentários (inbox v1) ----------
+
+    /** Posts com comentários. $q: accountId, profileId, platform, since, limit, cursor, sortBy, sortOrder. */
+    public function inboxPosts(array $q): array
+    {
+        $q = array_filter($q, fn($v) => $v !== null && $v !== '');
+        return $this->request('GET', self::BASE_V1 . '/inbox/comments?' . http_build_query($q));
+    }
+
+    /** Comentários de um post (com respostas). */
+    public function postComments(string $postId, string $accountId, ?string $cursor = null, ?string $commentId = null): array
+    {
+        $q = array_filter(['accountId' => $accountId, 'cursor' => $cursor, 'commentId' => $commentId, 'limit' => 50], fn($v) => $v !== null && $v !== '');
+        return $this->request('GET', self::BASE_V1 . '/inbox/comments/' . rawurlencode($postId) . '?' . http_build_query($q));
+    }
+
+    /** Responde publicamente (ao post ou a um comentário). */
+    public function replyComment(string $postId, string $accountId, string $message, ?string $commentId, string $idempotencyKey): array
+    {
+        $body = ['accountId' => $accountId, 'message' => $message];
+        if ($commentId) $body['commentId'] = $commentId;
+        return $this->request('POST', self::BASE_V1 . '/inbox/comments/' . rawurlencode($postId), $body, ['Idempotency-Key: ' . $idempotencyKey]);
+    }
+
+    /** Oculta (true) ou volta a mostrar (false) um comentário. */
+    public function setCommentHidden(string $postId, string $commentId, string $accountId, bool $hidden): array
+    {
+        $url = self::BASE_V1 . '/inbox/comments/' . rawurlencode($postId) . '/' . rawurlencode($commentId) . '/hide';
+        return $hidden
+            ? $this->request('POST', $url, ['accountId' => $accountId])
+            : $this->request('DELETE', $url . '?' . http_build_query(['accountId' => $accountId]));
+    }
+
+    /** Mensagem direta ao autor do comentário (Instagram/Facebook; uma por comentário, até 7 dias). */
+    public function privateReply(string $postId, string $commentId, string $accountId, string $message): array
+    {
+        return $this->request('POST', self::BASE_V1 . '/inbox/comments/' . rawurlencode($postId) . '/' . rawurlencode($commentId) . '/private-reply',
+            ['accountId' => $accountId, 'message' => $message]);
+    }
+
+    /** Cadastra o webhook de comentários. */
+    public function createWebhook(string $name, string $url, array $events, string $secret): array
+    {
+        return $this->request('POST', self::BASE_V1 . '/webhooks/settings',
+            ['name' => $name, 'url' => $url, 'events' => array_values($events), 'secret' => $secret, 'isActive' => true]);
     }
 
     // ----------------------------------------------------------------
@@ -118,7 +172,7 @@ class ZernioApi
         $ok = $res['http'] >= 200 && $res['http'] < 300;
         $err = null;
         if (!$ok) {
-            $e = $data['error'] ?? null;
+            $e = $data['error'] ?? ($data['message'] ?? null);
             $err = is_array($e) ? ($e['message'] ?? 'Erro na API Zernio') : (is_string($e) ? $e : ($res['http'] ? 'Erro na API Zernio (HTTP ' . $res['http'] . ')' : 'Sem conexão com a Zernio'));
             if ($res['http'] === 401) $err = 'API key da Zernio inválida ou revogada.';
         }

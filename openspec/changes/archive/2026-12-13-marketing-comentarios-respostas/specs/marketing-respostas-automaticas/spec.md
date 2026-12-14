@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Regras de resposta automática
-O usuário SHALL poder criar regras por conta (e opcionalmente limitadas a um post): palavras-chave, resposta pública e/ou mensagem direta, e liga/desliga. A comparação SHALL ignorar maiúsculas e acentos. A resposta SHALL aceitar o nome do autor (`{nome}`).
+O usuário SHALL poder criar regras para todas as contas ou para uma conta: palavras-chave (contém a palavra ou o comentário é exatamente a palavra), resposta pública e/ou mensagem direta, e liga/desliga. A regra SHALL valer só para comentários feitos depois que ela foi criada (não responde comentários antigos). A comparação SHALL ignorar maiúsculas e acentos. A resposta SHALL aceitar o nome do autor (`{nome}`).
 
 #### Scenario: Comentou "olá"
 - **WHEN** existe a regra "olá → responder 'Oi, {nome}! Te mandei uma mensagem.' e DM 'Segue o link…'" e alguém comenta "Olá!" num post do Instagram
@@ -20,3 +20,7 @@ O sistema SHALL receber o evento `comment.received` da Zernio, conferir a assina
 #### Scenario: Assinatura inválida
 - **WHEN** chega um evento com assinatura que não confere
 - **THEN** o sistema responde 401 e não processa o evento
+
+#### Scenario: Comentário antigo
+- **WHEN** uma regra "olá" é criada hoje e a consulta encontra um "olá" de ontem
+- **THEN** o comentário antigo não recebe resposta automática

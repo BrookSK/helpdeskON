@@ -1,7 +1,13 @@
-## ADDED Requirements
+# marketing-comentarios Specification
 
-### Requirement: Acompanhamento dos posts publicados
-O Marketing SHALL ter uma tela "Acompanhamento" com os posts publicados de cada conta Zernio: mídia, legenda, data, link para a rede e métricas (curtidas, comentários, alcance quando a rede informa). Os posts SHALL poder ser filtrados por conta e ordenados por data ou engajamento.
+## Purpose
+
+TBD - created by archiving change marketing-comentarios-respostas. Update Purpose after archive.
+
+## Requirements
+
+### Requirement: Posts com comentários
+O sistema SHALL ter a tela "Comentários e DMs", acessível a quem tem o módulo Marketing, com os posts com comentários de cada conta Zernio: mídia, legenda, data, link para a rede, curtidas e quantidade de comentários. Os posts SHALL poder ser filtrados por conta.
 
 #### Scenario: Ver posts de uma conta
 - **WHEN** o usuário filtra pela conta do Instagram

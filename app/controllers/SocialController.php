@@ -10,11 +10,162 @@ class SocialController extends Controller
         $this->accounts = new SocialAccount();
     }
 
-    // A gestão das redes agora fica dentro da página de Métricas Sociais (buffer/dashboard).
     public function index()
     {
-        $this->requireRole($this->accessRoles);
-        $this->redirect('buffer/dashboard');
+        $this->requireModule('social');
+        $this->redirect('social/metrics');
+    }
+
+    // ===== Métricas Sociais (100% Zernio) =====
+
+    public function metrics()
+    {
+        $this->requireModule('social');
+        $this->view('social/metrics', [
+            'user' => $this->currentUser(),
+            'presets' => SocialMetricsRules::PRESETS,
+            'defaultDays' => SocialMetricsRules::DEFAULT_DAYS,
+        ]);
+    }
+
+    /** GET social/metricsData?days=7 | from=&to= &account=ID &fresh=1 */
+    public function metricsData()
+    {
+        $this->requireModule('social');
+        @set_time_limit(120);
+        $period = SocialMetricsRules::period($_GET['from'] ?? null, $_GET['to'] ?? null, $_GET['days'] ?? null);
+        $account = !empty($_GET['account']) ? (int) $_GET['account'] : null;
+        try {
+            $data = (new SocialMetricsService())->build($period, $account, !empty($_GET['fresh']));
+        } catch (\Throwable $e) {
+            $this->json(['error' => 'Não foi possível montar as métricas: ' . $e->getMessage()], 500);
+        }
+        $this->json(['success' => true] + $data);
+    }
+
+    // ===== Comentários e DMs (quem tem o módulo Marketing) =====
+
+    public function inbox()
+    {
+        $this->requireModule('marketing');
+        $isAdmin = Permissions::hasFullAccess($_SESSION['user_role'] ?? null);
+        $accounts = [];
+        $connections = [];
+        try {
+            foreach ((new ZernioAccount())->all(true) as $a) {
+                $accounts[] = ['id' => (int) $a['id'], 'name' => $a['display_name'] ?: ($a['username'] ?: ucfirst((string) $a['platform'])),
+                    'username' => $a['username'], 'platform' => $a['platform'], 'avatar' => $a['avatar'], 'connection' => $a['connection_name']];
+            }
+            if ($isAdmin) {
+                $connections = Database::getInstance()->fetchAll(
+                    "SELECT id, name, webhook_at FROM zernio_connections WHERE is_active = 1 ORDER BY name"
+                );
+            }
+        } catch (\Throwable $e) { /* sem tabelas da Zernio: tela mostra o aviso */ }
+        $this->view('social/inbox', [
+            'user' => $this->currentUser(),
+            'accounts' => $accounts,
+            'connections' => $connections,
+            'isAdmin' => $isAdmin,
+            'dmPlatforms' => SocialCommentRules::DM_PLATFORMS,
+        ]);
+    }
+
+    private function inboxAccount(): array
+    {
+        $acc = (new ZernioAccount())->findById((int) ($_GET['account'] ?? $_POST['account'] ?? 0));
+        if (!$acc || empty($acc['is_active'])) $this->json(['error' => 'Conta não encontrada.'], 404);
+        return $acc;
+    }
+
+    /** GET social/inboxPosts?account=ID&cursor= */
+    public function inboxPosts()
+    {
+        $this->requireModule('marketing');
+        $res = (new SocialCommentService())->postsFor($this->inboxAccount(), $_GET['cursor'] ?? null);
+        $this->json($res, $res['ok'] ? 200 : 502);
+    }
+
+    /** GET social/inboxComments?account=ID&post=ID */
+    public function inboxComments()
+    {
+        $this->requireModule('marketing');
+        $post = trim((string) ($_GET['post'] ?? ''));
+        if ($post === '') $this->json(['error' => 'Publicação não informada.'], 400);
+        $res = (new SocialCommentService())->commentsFor($this->inboxAccount(), $post);
+        $this->json($res, $res['ok'] ? 200 : 502);
+    }
+
+    public function commentReply()
+    {
+        $this->requireModule('marketing');
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $res = (new SocialCommentService())->reply((int) ($_POST['row_id'] ?? 0), (string) ($_POST['text'] ?? ''), (int) $_SESSION['user_id']);
+        $this->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    public function commentDm()
+    {
+        $this->requireModule('marketing');
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $res = (new SocialCommentService())->dm((int) ($_POST['row_id'] ?? 0), (string) ($_POST['text'] ?? ''), (int) $_SESSION['user_id']);
+        $this->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    public function commentHide()
+    {
+        $this->requireModule('marketing');
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $res = (new SocialCommentService())->setHidden((int) ($_POST['row_id'] ?? 0), !empty($_POST['hidden']));
+        $this->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    /** GET social/commentRules: regras + últimas execuções. */
+    public function commentRules()
+    {
+        $this->requireModule('marketing');
+        $db = Database::getInstance();
+        $rules = $db->fetchAll(
+            "SELECT r.*, u.name AS created_by_name,
+                    (SELECT COUNT(*) FROM social_comment_rule_runs rr WHERE rr.rule_id = r.id AND rr.status = 'ok') AS runs_ok
+             FROM social_comment_rules r LEFT JOIN users u ON u.id = r.created_by ORDER BY r.position, r.id"
+        );
+        $runs = $db->fetchAll(
+            "SELECT rr.id, rr.action, rr.status, rr.error, rr.text_sent, rr.created_at, r.name AS rule_name,
+                    sc.author_name, sc.author_username, sc.message, sc.platform, za.display_name AS account_name
+             FROM social_comment_rule_runs rr
+             JOIN social_comments sc ON sc.id = rr.comment_row_id
+             LEFT JOIN social_comment_rules r ON r.id = rr.rule_id
+             LEFT JOIN zernio_accounts za ON za.id = sc.account_id
+             ORDER BY rr.id DESC LIMIT 50"
+        );
+        $this->json(['success' => true, 'rules' => $rules, 'runs' => $runs]);
+    }
+
+    public function commentRuleSave($id = null)
+    {
+        $this->requireModule('marketing');
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $res = (new SocialCommentService())->saveRule($_POST, (int) $_SESSION['user_id'], $id ? (int) $id : null);
+        $this->json($res, $res['ok'] ? 200 : 422);
+    }
+
+    public function commentRuleDelete($id = null)
+    {
+        $this->requireModule('marketing');
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$id) $this->json(['error' => 'Requisição inválida'], 400);
+        Database::getInstance()->delete('social_comment_rules', 'id = ?', [(int) $id]);
+        $this->json(['ok' => true]);
+    }
+
+    /** POST social/commentsWebhook (connection_id): liga o aviso da Zernio. Só admin. */
+    public function commentsWebhook()
+    {
+        $this->requireRole(['super_admin']);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $base = trim((string) Config::get('app_public_url')) ?: baseUrl('');
+        $res = (new SocialCommentService())->activateWebhook((int) ($_POST['connection_id'] ?? 0), $base);
+        $this->json($res, $res['ok'] ? 200 : 422);
     }
 
     // Importar páginas do Facebook + contas Instagram do token Meta

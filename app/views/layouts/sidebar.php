@@ -232,10 +232,15 @@
                     <i class="bi bi-megaphone"></i> Marketing
                 </a>
             </li>
+            <li class="nav-item">
+                <a class="nav-link <?= ($currentPage ?? '') === 'social_inbox' ? 'active' : '' ?>" href="<?= baseUrl('social/inbox') ?>">
+                    <i class="bi bi-chat-heart"></i> Comentários e DMs
+                </a>
+            </li>
             <?php endif; ?>
             <?php if (Permissions::canAccess($role, 'social')): ?>
             <li class="nav-item">
-                <a class="nav-link <?= ($currentPage ?? '') === 'buffer_dashboard' ? 'active' : '' ?>" href="<?= baseUrl('buffer/dashboard') ?>">
+                <a class="nav-link <?= ($currentPage ?? '') === 'social_metrics' ? 'active' : '' ?>" href="<?= baseUrl('social/metrics') ?>">
                     <i class="bi bi-graph-up-arrow"></i> Métricas Sociais
                 </a>
             </li>

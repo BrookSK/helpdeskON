@@ -7,7 +7,37 @@
 class ZernioController extends Controller
 {
     /** Públicos só para o cron: não podem ser chamados pela URL (ver Router::isInternal). */
-    public const INTERNAL_METHODS = ['syncAllMetrics'];
+    public const INTERNAL_METHODS = ['syncAllMetrics', 'handleWebhook'];
+
+    /**
+     * POST zernio/webhook/{conexão}: aviso da Zernio (comment.received).
+     * Público (sem sessão); vale só com a assinatura HMAC do segredo da conexão.
+     */
+    public function webhook($connectionId = null)
+    {
+        if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $raw = (string) file_get_contents('php://input');
+        [$code, $body] = self::handleWebhook((int) $connectionId, $raw, $_SERVER['HTTP_X_ZERNIO_SIGNATURE'] ?? null);
+        $this->json($body, $code);
+    }
+
+    /** @return array{0:int,1:array} código HTTP e resposta */
+    public static function handleWebhook(int $connectionId, string $raw, ?string $signature): array
+    {
+        $svc = new SocialCommentService();
+        $secret = $connectionId ? $svc->webhookSecret($connectionId) : null;
+        if (!$secret || !SocialCommentRules::signatureValid($raw, $secret, $signature)) {
+            return [401, ['error' => 'Assinatura inválida']];
+        }
+        $payload = json_decode($raw, true);
+        if (!is_array($payload)) return [400, ['error' => 'JSON inválido']];
+        try {
+            return [200, $svc->ingestWebhook($payload)];
+        } catch (\Throwable $e) {
+            Logger::error('Zernio webhook falhou', ['error' => $e->getMessage()]);
+            return [500, ['error' => 'Falha ao processar']];
+        }
+    }
 
     private $connections;
     private $accounts;
