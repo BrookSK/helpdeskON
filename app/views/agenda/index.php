@@ -665,7 +665,9 @@ function initKanbanDnD() {
             fd.append('status', targetStatus);
             fetch(`${BASE}agenda/updateStatus/${id}`, { method: 'POST', body: fd, headers: {'X-Requested-With':'XMLHttpRequest'} })
                 .then(r => r.json()).then(d => {
-                    if (d.error) { alert(d.error); location.reload(); }
+                    if (d.error) { alert(d.error); location.reload(); return; }
+                    // Reunião de série finalizada: recarrega para a próxima da série aparecer.
+                    if (card.dataset.recurring && ['realizada', 'convertida', 'cancelada'].includes(targetStatus)) location.reload();
                 })
                 .catch(() => { alert('Erro ao mover a reunião.'); location.reload(); });
         });

@@ -45,6 +45,9 @@ foreach ((array) ($grouped ?? []) as $pmList) {
             'category' => $c['category'] ?? null,
             'scope_rejected_reason' => !empty($c['scope_rejected_reason']) ? 1 : null,
             'scope_approved_at' => !empty($c['scope_approved_at']) ? 1 : null,
+            'rec_total' => isset($c['rec_total']) ? (int) $c['rec_total'] : null,
+            'rec_done' => isset($c['rec_done']) ? (int) $c['rec_done'] : null,
+            'rec_label' => $c['rec_label'] ?? null,
         ];
     }
 }
@@ -262,6 +265,7 @@ $pmData = [
             '<span class="pm-check"><i class="bi bi-check-lg"></i></span>' +
             '<div class="c1"><span class="id">#' + c.id + '</span><span class="pr">' + esc(p.l) + '</span></div>' +
             '<h3>' + esc(c.title) + '</h3>' +
+            (Number(c.rec_total) ? '<div class="pl-rec-badge"><i class="bi bi-arrow-repeat"></i> Recorrente · ' + esc(c.rec_label || '') + ' · ' + Number(c.rec_done) + '/' + Number(c.rec_total) + ' feitas</div>' : '') +
             (tags ? '<div class="pm-tags">' + tags + '</div>' : '') +
             '<div class="mrow"><ul class="meta">' + meta.join('') + '</ul>' + due + '</div>' +
             '<div class="acts"><button type="button" class="go" data-go="' + c.id + '">' + g.l + ' <i class="bi ' + g.i + '"></i></button>' +
@@ -341,7 +345,7 @@ $pmData = [
             offsets[from] = Math.max(0, (offsets[from] || 0) - 1);
             offsets[card.status] = (offsets[card.status] || 0) + 1;
         }
-        ['title', 'priority', 'company_name', 'created_by_name', 'assigned_name', 'due_date', 'category', 'scope_rejected_reason', 'scope_approved_at'].forEach(k => {
+        ['title', 'priority', 'company_name', 'created_by_name', 'assigned_name', 'due_date', 'category', 'scope_rejected_reason', 'scope_approved_at', 'rec_total', 'rec_done', 'rec_label'].forEach(k => {
             if (k in card) c[k] = card[k];
         });
         if ('assigned_to' in card) c.assigned_to = card.assigned_to != null ? parseInt(card.assigned_to, 10) : null;
@@ -380,6 +384,30 @@ $pmData = [
             render();
         });
     }
+    // Card de série finalizado: sai da lista e entra a próxima ocorrência da série.
+    function seriesAdvance(id, status, next) {
+        const list = order[status] || [];
+        const i = list.indexOf(id);
+        if (i >= 0) {
+            list.splice(i, 1);
+            counts[status] = Math.max(0, (counts[status] || 0) - 1);
+            offsets[status] = Math.max(0, (offsets[status] || 0) - 1);
+        }
+        cards.delete(id);
+        if (next && next.id) {
+            const nid = parseInt(next.id, 10);
+            next.id = nid;
+            next.assigned_to = next.assigned_to != null ? parseInt(next.assigned_to, 10) : null;
+            if (!cards.has(nid)) {
+                cards.set(nid, next);
+                (order[next.status] = order[next.status] || []).unshift(nid);
+                counts[next.status] = (counts[next.status] || 0) + 1;
+                offsets[next.status] = (offsets[next.status] || 0) + 1;
+            }
+            toast('Feito! Próxima ocorrência: #' + nid);
+        }
+    }
+
     function commitPending(keepalive) {
         if (!pending) return Promise.resolve();
         const p = pending;
@@ -393,6 +421,7 @@ $pmData = [
                 offsets[ch.value] = (offsets[ch.value] || 0) + 1;
             }
             if (d && d.card) mergeCard(d.card);
+            if (d && d.series_done) seriesAdvance(ch.id, ch.value, d.next_card);
         }).catch(err => {
             applyChange(ch, ch.prev);
             render();

@@ -150,6 +150,9 @@ class PlanningCard
             $result[$status] = $this->db->fetchAll($sql, $params);
         }
 
+        if (!empty($filters['collapse_recurrence'])) {
+            foreach ($result as $st => $cards) $result[$st] = $this->withRecurrenceInfo($cards);
+        }
         return $result;
     }
 
@@ -411,6 +414,18 @@ class PlanningCard
             }
         }
 
+        // Séries recorrentes: o Kanban mostra só a ocorrência atual (a primeira
+        // não finalizada; se todas finalizadas, a última) e as que já saíram do
+        // "Aberto". Mesma regra de RecurrenceSeriesRules::cardIsShown.
+        if (!empty($filters['collapse_recurrence']) && SchemaInfo::hasColumn('planning_cards', 'recurrence_group')) {
+            $done = "'" . implode("','", RecurrenceSeriesRules::CARD_DONE) . "'";
+            $sql .= " AND (pc.recurrence_group IS NULL
+                      OR pc.status NOT IN ('" . RecurrenceSeriesRules::CARD_WAITING . "', $done)
+                      OR pc.id = COALESCE(
+                           (SELECT MIN(r.id) FROM planning_cards r WHERE r.recurrence_group = pc.recurrence_group AND r.status NOT IN ($done)),
+                           (SELECT MAX(r.id) FROM planning_cards r WHERE r.recurrence_group = pc.recurrence_group)))";
+        }
+
         return [$sql, $params];
     }
 
@@ -494,7 +509,8 @@ class PlanningCard
         $sql .= " ORDER BY " . $this->kanbanOrderBy($filters['order'] ?? null);
         $sql .= " LIMIT " . ((int) $limit) . " OFFSET " . ((int) $offset);
 
-        return $this->db->fetchAll($sql, $params);
+        $cards = $this->db->fetchAll($sql, $params);
+        return !empty($filters['collapse_recurrence']) ? $this->withRecurrenceInfo($cards) : $cards;
     }
 
     /**
@@ -1010,6 +1026,78 @@ class PlanningCard
                 'status' => $status,
             ], 'id = ?', [$id]);
         }
+    }
+
+    /**
+     * Ocorrências de uma série, em ordem (id = ordem de data na criação).
+     */
+    public function getSeries(?string $group): array
+    {
+        if (!$group || !SchemaInfo::hasColumn('planning_cards', 'recurrence_group')) return [];
+        return $this->db->fetchAll(
+            "SELECT id, title, status, start_date, due_date, end_date, updated_at
+             FROM planning_cards WHERE recurrence_group = ? ORDER BY id ASC",
+            [$group]
+        );
+    }
+
+    /** Data que a série repete: início, senão prazo, senão término. */
+    public static function seriesAnchor(array $card): ?string
+    {
+        foreach (['start_date', 'due_date', 'end_date'] as $f) {
+            if (!empty($card[$f])) return (string) $card[$f];
+        }
+        return null;
+    }
+
+    /**
+     * Acrescenta aos cards de série: rec_total, rec_done e rec_label ("todo mês").
+     */
+    public function withRecurrenceInfo(array $cards): array
+    {
+        $groups = array_values(array_unique(array_filter(array_map(fn($c) => $c['recurrence_group'] ?? null, $cards))));
+        if (!$groups) return $cards;
+        $ph = implode(',', array_fill(0, count($groups), '?'));
+        $bySeries = [];
+        foreach ($this->db->fetchAll(
+            "SELECT id, status, recurrence_group, start_date, due_date, end_date
+             FROM planning_cards WHERE recurrence_group IN ($ph) ORDER BY id ASC",
+            $groups
+        ) as $r) {
+            $bySeries[$r['recurrence_group']][] = $r;
+        }
+        $info = [];
+        foreach ($bySeries as $g => $series) {
+            $p = RecurrenceSeriesRules::progress($series, RecurrenceSeriesRules::CARD_DONE);
+            $info[$g] = [
+                'rec_total' => $p['total'],
+                'rec_done'  => $p['done'],
+                'rec_label' => RecurrenceSeriesRules::rhythm(array_map([self::class, 'seriesAnchor'], array_slice($series, 0, 2))),
+            ];
+        }
+        foreach ($cards as &$c) {
+            $g = $c['recurrence_group'] ?? null;
+            if ($g && isset($info[$g])) $c = $c + $info[$g];
+        }
+        unset($c);
+        return $cards;
+    }
+
+    /**
+     * Ocorrência atual da série quando ela não é a própria $exceptId (para o
+     * Kanban mostrar a próxima no lugar da que acabou de ser finalizada).
+     */
+    public function nextOpenInSeries(?string $group, int $exceptId): ?array
+    {
+        $series = $this->getSeries($group);
+        if (!$series) return null;
+        $currentId = RecurrenceSeriesRules::currentCardId($series);
+        if (!$currentId || $currentId === $exceptId) return null;
+        $current = null;
+        foreach ($series as $r) if ((int) $r['id'] === $currentId) $current = $r;
+        if (!$current || in_array($current['status'], RecurrenceSeriesRules::CARD_DONE, true)) return null;
+        $card = $this->findById($currentId);
+        return $card ? $this->withRecurrenceInfo([$card])[0] : null;
     }
 
     public function delete($id)

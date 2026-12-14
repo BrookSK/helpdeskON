@@ -322,6 +322,9 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
                                     <span class="priority-<?= $card['priority'] ?>" style="font-size:0.7rem"><?= $priorityLabels[$card['priority']] ?? '' ?></span>
                                 </div>
                                 <div class="fw-medium" style="font-size:0.82rem;word-break:break-word;"><?= escape($card['title']) ?></div>
+                                <?php if (!empty($card['rec_total'])): ?>
+                                <div class="pl-rec-badge" title="Card recorrente: aparece uma ocorrência por vez. Ao finalizar, entra a próxima."><i class="bi bi-arrow-repeat"></i> Recorrente · <?= escape($card['rec_label'] ?? '') ?> · <?= (int) $card['rec_done'] ?>/<?= (int) $card['rec_total'] ?> feitas</div>
+                                <?php endif; ?>
                                 <?php
                                 // Tag de MARCO de aprovação (uma só, da mais avançada para a menos):
                                 //  1) Aprovado p/ Produção (status aprovado_producao)
@@ -1353,6 +1356,17 @@ $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'ur
 .tg-ev .tg-ev-sub { font-size: .62rem; opacity: .85; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tg-ev.is-short .tg-ev-sub { display: none; }
 .tg-ev.is-due { border-style: dashed; border-left-width: 3px; }
+/* Card recorrente (série) no Kanban e histórico da série no card */
+.pl-rec-badge { font-size: 0.66rem; color: #1d4ed8; margin-top: 3px; }
+.pl-series { border: 1px solid #dbeafe; background: #f5f9ff; border-radius: 8px; padding: 8px 10px; margin-top: 8px; font-size: 0.78rem; }
+.pl-series-head { display: flex; align-items: center; gap: 6px; color: #1e3a8a; font-weight: 600; }
+.pl-series-list { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; max-height: 190px; overflow-y: auto; }
+.pl-series-item { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 5px; cursor: pointer; color: #334155; }
+.pl-series-item:hover { background: #e0ecff; }
+.pl-series-item.is-here { background: #dbeafe; font-weight: 600; cursor: default; }
+.pl-series-item .pl-s-date { min-width: 74px; font-variant-numeric: tabular-nums; }
+.pl-series-item .pl-s-st { margin-left: auto; font-size: 0.68rem; }
+.pl-series-item.is-done .pl-s-date { color: #15803d; }
 /* Reunião da Agenda e evento do Google */
 .cal-ext-meeting, .tg-ev.ev-meeting { background: #e0f2fe; border-left: 3px solid #0284c7; color: #075985; }
 .cal-ext-google, .tg-ev.ev-google { background: #f1f5f9; border-left: 3px solid #64748b; color: #334155; }
@@ -1623,6 +1637,7 @@ document.querySelectorAll('#kanban-view .kanban-list').forEach(list => {
                         if (!data.success) { evt.from.appendChild(evt.item); updateKanbanCounts(); return; }
                         // Persistir ordem completa da coluna destino
                         reorderColumn(evt.to);
+                        if (data.series_done) advanceSeriesOnBoard(cardId, data.next_card);
                         updateKanbanCounts();
                     })
                     .catch(() => { evt.from.appendChild(evt.item); updateKanbanCounts(); });
@@ -1633,6 +1648,35 @@ document.querySelectorAll('#kanban-view .kanban-list').forEach(list => {
         }
     });
 });
+
+// Card de série finalizado: some do Kanban e entra a próxima ocorrência da série
+// (o Kanban mostra uma ocorrência por série).
+function advanceSeriesOnBoard(doneId, next) {
+    const doneEl = document.querySelector('.planning-card[data-id="' + doneId + '"]');
+    if (doneEl) doneEl.remove();
+    if (next && next.id && !document.querySelector('.planning-card[data-id="' + next.id + '"]')) {
+        addCardToBoard(next);
+    }
+    updateKanbanCounts();
+    showSeriesToast(next);
+}
+
+function showSeriesToast(next) {
+    let t = document.getElementById('pl-series-toast');
+    if (!t) {
+        t = document.createElement('div');
+        t.id = 'pl-series-toast';
+        t.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:2000;background:#1e293b;color:#fff;padding:9px 16px;border-radius:8px;font-size:.85rem;box-shadow:0 6px 20px rgba(0,0,0,.2);max-width:90vw;';
+        document.body.appendChild(t);
+    }
+    let when = '';
+    const d = next ? (next.start_date || next.due_date || next.end_date) : null;
+    if (d) when = ' (' + String(d).slice(0, 10).split('-').reverse().join('/') + ')';
+    t.innerHTML = '<i class="bi bi-check2-circle"></i> Feito! ' + (next ? 'A próxima ocorrência #' + Number(next.id) + when + ' já está no quadro.' : 'Era a última ocorrência da série.');
+    t.style.display = '';
+    clearTimeout(t._h);
+    t._h = setTimeout(() => { t.style.display = 'none'; }, 4500);
+}
 
 // Persiste a ordem completa de uma coluna no backend
 function reorderColumn(listEl) {
@@ -1735,7 +1779,7 @@ function openCreateForDate(ymd, hhmm) {
                 alert(data.error || 'Erro ao criar o card.');
                 return;
             }
-            // Série recorrente: várias ocorrências foram criadas; recarrega para mostrar todas.
+            // Série recorrente: várias ocorrências foram criadas; recarrega (o Kanban mostra a atual com o selo).
             if (data.recurrence_count && data.recurrence_count > 1) {
                 location.reload();
                 return;
@@ -1926,6 +1970,14 @@ document.querySelectorAll('[data-pred-root]').forEach(initPredecessorAutocomplet
 // Espelha exatamente o markup renderizado em PHP no board (inclui tags de
 // categoria e de marco de aprovação), para que criar/atualizar via AJAX gere
 // o mesmo resultado de um reload da página.
+// Selo de card recorrente: o Kanban mostra só a ocorrência atual da série.
+function recurrenceBadgeHtml(card) {
+    if (!card || !Number(card.rec_total)) return '';
+    const label = String(card.rec_label || '').replace(/[&<>"']/g, '');
+    return '<div class="pl-rec-badge" title="Card recorrente: aparece uma ocorrência por vez. Ao finalizar, entra a próxima.">' +
+        '<i class="bi bi-arrow-repeat"></i> Recorrente · ' + label + ' · ' + Number(card.rec_done) + '/' + Number(card.rec_total) + ' feitas</div>';
+}
+
 function buildCardInner(card) {
     const priorityLabelsMap = {low:'Baixa',medium:'Média',high:'Alta',urgent:'Urgente'};
     const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
@@ -1963,6 +2015,7 @@ function buildCardInner(card) {
             '<span class="priority-' + esc(card.priority) + '" style="font-size:0.7rem">' + (priorityLabelsMap[card.priority] || '') + '</span>' +
         '</div>' +
         '<div class="fw-medium" style="font-size:0.82rem;word-break:break-word;">' + esc(card.title) + '</div>' +
+        recurrenceBadgeHtml(card) +
         tagsRow +
         '<div class="text-muted mt-2" style="font-size:0.7rem">' +
             (card.company_name ? '<span><i class="bi bi-building"></i> ' + esc(card.company_name) + '</span><br>' : '') +
@@ -2087,6 +2140,38 @@ function categoryBadgeHtml(cat) {
     return '<span class="badge ' + categoryBadgeClassJs(cat) + '" style="font-size:0.62rem;' + categoryBadgeStyleJs(cat) + '">' + esc(categoryLabelJs(cat)) + '</span>';
 }
 
+// Série do card aberto (planning/get → series), para o Excluir perguntar o escopo.
+let currentCardSeries = null;
+
+// Bloco "Recorrente" no card: ritmo, quantas feitas e a lista das ocorrências.
+function seriesHtml(series, cardId, statusLabels) {
+    if (!series || !Array.isArray(series.items) || !series.items.length) return '';
+    const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+    const done = ['completed', 'denied', 'archived'];
+    const fmt = (d) => d ? String(d).slice(0, 10).split('-').reverse().join('/') : 'sem data';
+    const items = series.items.map((it, i) => {
+        const isHere = Number(it.id) === Number(cardId);
+        const isDone = done.includes(it.status);
+        const isCurrent = Number(it.id) === Number(series.current_id);
+        const icon = isDone ? 'bi-check-circle-fill text-success' : (isCurrent ? 'bi-arrow-right-circle-fill text-primary' : 'bi-circle text-muted');
+        const st = isDone ? (statusLabels[it.status] || it.status) + (it.updated_at ? ' em ' + fmt(it.updated_at) : '')
+                          : (isCurrent ? 'atual' : (it.status === 'open' ? 'prevista' : (statusLabels[it.status] || it.status)));
+        return '<div class="pl-series-item' + (isHere ? ' is-here' : '') + (isDone ? ' is-done' : '') + '"' +
+            (isHere ? '' : ' onclick="openSeriesOccurrence(' + Number(it.id) + ')" title="Abrir a ocorrência #' + Number(it.id) + '"') + '>' +
+            '<i class="bi ' + icon + '"></i><span class="pl-s-date">' + esc(fmt(it.date)) + '</span>' +
+            '<span class="text-muted">#' + Number(it.id) + (isHere ? ' (esta)' : '') + '</span>' +
+            '<span class="pl-s-st">' + esc(st) + '</span></div>';
+    }).join('');
+    return '<div class="pl-series" id="detail-series">' +
+        '<div class="pl-series-head"><i class="bi bi-arrow-repeat"></i> Recorrente · ' + esc(series.label) +
+        '<span class="ms-auto fw-normal text-muted">' + Number(series.done) + ' de ' + Number(series.total) + ' feitas</span></div>' +
+        '<div class="pl-series-list">' + items + '</div></div>';
+}
+
+function openSeriesOccurrence(id) {
+    openCardModal(id);
+}
+
 function openCardModal(id) {
     currentCardId = id;
     fetch(BASE + 'planning/get/' + id).then(r => r.json()).then(data => {
@@ -2175,6 +2260,9 @@ function openCardModal(id) {
         if (c.ticket_id) {
             metaHtml += '<br><i class="bi bi-link-45deg"></i> Vinculado à demanda <a href="'+BASE+'tickets/show/'+c.ticket_id+'" target="_blank" class="text-decoration-none fw-medium" style="color:var(--primary);">#'+c.ticket_id+' <i class="bi bi-box-arrow-up-right" style="font-size:0.65rem;"></i></a>';
         }
+        // Série recorrente: todas as ocorrências, com data e status.
+        currentCardSeries = data.series || null;
+        metaHtml += seriesHtml(data.series, c.id, statusLabelsMap);
         document.getElementById('detail-meta').innerHTML = metaHtml;
 
         // Attachments do card (aba Anexos)
@@ -2440,6 +2528,8 @@ function saveCard() {
                 // Celular: a lista do Planejamento mobile reflete o card salvo
                 // (e os dependentes reagendados) sem recarregar a página.
                 if (window.PM && PM.isActive()) {
+                    // Série finalizada: recarrega para a próxima ocorrência entrar na lista.
+                    if (data.series_done) { location.reload(); return; }
                     PM.onCardSaved(data.card, data.affected_cards || []);
                     return;
                 }
@@ -2452,6 +2542,8 @@ function saveCard() {
                     location.reload();
                     return;
                 }
+                // Card de série finalizado: entra a próxima ocorrência no lugar.
+                if (data.series_done && data.card) advanceSeriesOnBoard(data.card.id, data.next_card);
                 // Cascata da atividade predecessora: o backend pode ter reagendado
                 // cards dependentes. Reflete cada um no board; se algum não estiver
                 // visível, recarrega para garantir consistência.
@@ -2478,12 +2570,21 @@ function saveCard() {
         });
 }
 
-function deleteCard() {
-    if (!confirm('Tem certeza que deseja excluir este card?')) return;
+async function deleteCard() {
+    // Card de série: pergunta se é só este, este e os próximos, ou a série inteira.
+    let scope = 'this';
+    if (currentCardSeries && currentCardSeries.total > 1 && window.askRecurrenceScope) {
+        scope = await window.askRecurrenceScope({ noun: 'card' });
+        if (!scope) return;
+    } else if (!confirm('Tem certeza que deseja excluir este card?')) {
+        return;
+    }
     const formData = new FormData();
+    formData.append('scope', scope);
     fetch(BASE + 'planning/delete/' + currentCardId, { method: 'POST', body: formData, headers: {'X-Requested-With':'XMLHttpRequest'} })
         .then(r => r.json()).then(data => {
             if (data.success) location.reload();
+            else alert(data.error || 'Erro ao excluir.');
         });
 }
 
@@ -4003,7 +4104,35 @@ function renderTimeGrid(container, startDate, numDays) {
     }
 }
 
-// Detalhes de uma reunião da Agenda ou de um evento do Google (somente leitura).
+// Reunião da Agenda pelo Planejamento: fecha o detalhe e abre o formulário da Agenda.
+function editMeetingFromPlanning(id) {
+    const info = document.getElementById('calInfoModal');
+    const open = () => openMeetingModal(id);
+    if (info && info.classList.contains('show')) {
+        info.addEventListener('hidden.bs.modal', open, { once: true });
+        bootstrap.Modal.getOrCreateInstance(info).hide();
+    } else {
+        open();
+    }
+}
+
+// Exclui a reunião (ou parte da série) sem abrir o formulário.
+function deleteMeetingFromPlanning(id) {
+    fetch(BASE + 'agenda/get/' + id, { headers: {'X-Requested-With': 'XMLHttpRequest'} })
+        .then(r => r.json())
+        .then(d => {
+            if (!d || !d.meeting) { alert((d && d.error) || 'Reunião não encontrada.'); return; }
+            const m = d.meeting;
+            deleteMeetingById(id, {
+                hasGoogleEvent: !!m.google_event_id,
+                seriesHasGoogle: !!m.series_has_google,
+                recurrenceGroup: m.recurrence_group || null,
+            });
+        })
+        .catch(() => alert('Não foi possível carregar a reunião.'));
+}
+
+// Detalhes de uma reunião da Agenda ou de um evento do Google.
 function showCalEventInfo(kind, id) {
     const titleEl = document.getElementById('calInfoTitle');
     const bodyEl = document.getElementById('calInfoBody');
@@ -4026,8 +4155,15 @@ function showCalEventInfo(kind, id) {
             row('bi-person-badge', m.client ? 'Cliente: ' + escHtml(m.client) : '') +
             row('bi-person', m.assigned_name ? 'Responsável: ' + escHtml(m.assigned_name) : '') +
             row('bi-people', (m.participants || []).length ? 'Participantes: ' + escHtml(m.participants.join(', ')) : '');
+        if (m.recurrence_group) bodyEl.innerHTML += row('bi-arrow-repeat', 'Reunião recorrente (faz parte de uma série)');
         if (m.meet_link) btns += `<a class="btn btn-sm btn-primary" href="${escAttr(m.meet_link)}" target="_blank" rel="noopener"><i class="bi bi-camera-video"></i> Entrar na reunião</a>`;
-        if (CAN_OPEN_AGENDA) btns += `<a class="btn btn-sm btn-outline-secondary" href="${BASE}agenda"><i class="bi bi-calendar-event"></i> Abrir na Agenda</a>`;
+        // Editar e excluir pelo Planejamento: mesmo formulário da Agenda.
+        if (CAN_OPEN_AGENDA && typeof openMeetingModal === 'function') {
+            btns += `<button type="button" class="btn btn-sm btn-outline-primary" onclick="editMeetingFromPlanning(${Number(m.id)})"><i class="bi bi-pencil"></i> Editar</button>`
+                + `<button type="button" class="btn btn-sm btn-outline-danger" onclick="deleteMeetingFromPlanning(${Number(m.id)})"><i class="bi bi-trash"></i> Excluir</button>`;
+        } else if (CAN_OPEN_AGENDA) {
+            btns += `<a class="btn btn-sm btn-outline-secondary" href="${BASE}agenda"><i class="bi bi-calendar-event"></i> Abrir na Agenda</a>`;
+        }
     } else if (kind === 'unavail') {
         const u = calendarUnavail.find(x => String(x.id) === String(id));
         if (!u) return;
@@ -4231,4 +4367,30 @@ document.getElementById('cardDetailModal').addEventListener('shown.bs.modal', fu
 </script>
 
 <?php require __DIR__ . '/_mobile_script.php'; ?>
+<script src="<?= baseUrl('assets/js/recurrence-scope.js') ?>?v=<?= @filemtime(PUBLIC_PATH . '/assets/js/recurrence-scope.js') ?: 1 ?>"></script>
+<?php
+// Formulário de reunião da Agenda (o mesmo arquivo), para editar e excluir
+// reuniões pelo calendário e pela faixa "Suas próximas reuniões".
+if (!empty($meetingModal)) {
+    $team = $meetingModal['team'];
+    $leads = $meetingModal['leads'];
+    $companies = $meetingModal['companies'];
+    $participants = $meetingModal['participants'];
+    require APP_PATH . '/views/agenda/_modal.php';
+?>
+<script>
+// Salvou ou excluiu uma reunião pelo Planejamento: atualiza o que mostra reuniões.
+window.onMeetingSaved = function () {
+    const info = document.getElementById('calInfoModal');
+    if (info) bootstrap.Modal.getOrCreateInstance(info).hide();
+    const calView = document.getElementById('calendar-view');
+    if (calView && calView.style.display !== 'none' && typeof loadCalendar === 'function') {
+        loadCalendar();
+        if (typeof showToast === 'function') showToast('Reunião atualizada.');
+        return;
+    }
+    location.reload();
+};
+</script>
+<?php } ?>
 <?php require APP_PATH . '/views/layouts/footer.php'; ?>

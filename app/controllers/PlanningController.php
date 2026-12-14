@@ -127,8 +127,23 @@ class PlanningController extends Controller
             unset($ubItem);
         } catch (\Throwable $e) { /* o mural nunca derruba a tela (tabela ausente, etc.) */ }
 
+        // Formulário de reunião da Agenda (agenda/_modal.php), para editar e excluir
+        // reuniões pelo Planejamento. Só para quem tem acesso à Agenda.
+        $meetingModal = null;
+        if (Permissions::canAccess($user['role'], 'agenda')) {
+            try {
+                $meetingModal = [
+                    'team' => $userModel->getByRoles(['super_admin', 'comercial', 'marketing']),
+                    'leads' => (new WhatsappContact())->getLeadsForSelect(),
+                    'companies' => $companyModel->getAll(),
+                    'participants' => $userModel->getGroupedByRole(['super_admin', 'attendant', 'developer', 'analyst', 'comercial', 'marketing', 'whatsapp_agent']),
+                ];
+            } catch (\Throwable $e) { $meetingModal = null; }
+        }
+
         $this->view('planning/index', [
             'user' => $user,
+            'meetingModal' => $meetingModal,
             'pendingClient' => $pendingClient,
             'upcomingMeetings' => $upcomingMeetings,
             'unavailBoard' => $unavailBoard,
@@ -192,6 +207,9 @@ class PlanningController extends Controller
         if ($allowedCompanies !== null) {
             $filters['allowed_companies'] = $allowedCompanies;
         }
+
+        // Séries recorrentes aparecem por uma ocorrência só no Kanban.
+        $filters['collapse_recurrence'] = true;
 
         return $filters;
     }
@@ -1025,7 +1043,26 @@ class PlanningController extends Controller
             'attachments' => $attachments,
             'tasks' => $this->cardModel->getTasks($id),
             'history' => $this->cardModel->getHistory($id),
+            'series' => null,
         ];
+
+        // Série recorrente: todas as ocorrências, com data, status e o ritmo.
+        $series = $this->cardModel->getSeries($card['recurrence_group'] ?? null);
+        if ($series) {
+            $progress = RecurrenceSeriesRules::progress($series, RecurrenceSeriesRules::CARD_DONE);
+            $response['series'] = [
+                'label' => RecurrenceSeriesRules::rhythm(array_map([PlanningCard::class, 'seriesAnchor'], array_slice($series, 0, 2))),
+                'done' => $progress['done'],
+                'total' => $progress['total'],
+                'current_id' => RecurrenceSeriesRules::currentCardId($series),
+                'items' => array_map(fn($r) => [
+                    'id' => (int) $r['id'],
+                    'status' => $r['status'],
+                    'date' => PlanningCard::seriesAnchor($r),
+                    'updated_at' => $r['updated_at'] ?? null,
+                ], $series),
+            ];
+        }
 
         // Se o card está vinculado a uma demanda, buscar dados da demanda
         if (!empty($card['ticket_id'])) {
@@ -1177,7 +1214,10 @@ class PlanningController extends Controller
         // segundos. Aqui o UPDATE (rápido) já foi persistido, então respondemos
         // na hora e disparamos os avisos em segundo plano.
         $updatedCard = $this->cardModel->findById($id);
-        $this->respondAndContinue(['success' => true, 'card' => $updatedCard, 'affected_cards' => $affectedCards]);
+        if ($updatedCard) $updatedCard = $this->cardModel->withRecurrenceInfo([$updatedCard])[0];
+        $seriesAdvance = (isset($data['status']) && $data['status'] !== $card['status'])
+            ? $this->seriesAdvance($card, (string) $data['status']) : [];
+        $this->respondAndContinue(['success' => true, 'card' => $updatedCard, 'affected_cards' => $affectedCards] + $seriesAdvance);
 
         // ===== A partir daqui roda em segundo plano (resposta já enviada) =====
 
@@ -1277,7 +1317,22 @@ class PlanningController extends Controller
             }
         }
 
-        $this->json(['success' => true]);
+        $this->json(['success' => true] + $this->seriesAdvance($card, $status));
+    }
+
+    /**
+     * Card de série que acabou de ser finalizado: devolve a próxima ocorrência,
+     * para o Kanban mostrá-la no lugar (o Kanban só mostra a atual).
+     */
+    private function seriesAdvance(array $card, string $newStatus): array
+    {
+        if (empty($card['recurrence_group']) || !in_array($newStatus, RecurrenceSeriesRules::CARD_DONE, true)) return [];
+        try {
+            $next = $this->cardModel->nextOpenInSeries($card['recurrence_group'], (int) $card['id']);
+        } catch (\Throwable $e) {
+            return [];
+        }
+        return ['series_done' => true, 'next_card' => $next];
     }
 
     // Reordenar cards de uma coluna (persiste a ordem completa)
@@ -1317,8 +1372,15 @@ class PlanningController extends Controller
         $card = $this->cardModel->findById($id);
         if (!$card) $this->json(['error' => 'Card não encontrado'], 404);
 
-        $this->cardModel->delete($id);
-        $this->json(['success' => true]);
+        // Card de série: "this" (só este), "following" (este e os próximos) ou "all".
+        $scope = (string) ($_POST['scope'] ?? 'this');
+        $ids = RecurrenceSeriesRules::scopeIds(
+            $this->cardModel->getSeries($card['recurrence_group'] ?? null), (int) $id, $scope
+        );
+        foreach ($ids as $cardId) {
+            $this->cardModel->delete($cardId);
+        }
+        $this->json(['success' => true, 'deleted' => count($ids)]);
     }
 
     // Excluir permanentemente o card e a demanda vinculada (apenas super_admin)

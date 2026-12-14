@@ -16,7 +16,7 @@ if (empty($um)) return;
     <div class="um-list">
         <?php foreach ($um as $m): ?>
         <?php $day = PlanningMeetingRules::dayLabel($m['meeting_at']); ?>
-        <div class="um-item <?= $day === 'Hoje' ? 'is-today' : '' ?>">
+        <div class="um-item <?= $day === 'Hoje' ? 'is-today' : '' ?><?= !empty($canOpenAgenda) ? ' is-editable' : '' ?>"<?php if (!empty($canOpenAgenda)): ?> role="button" tabindex="0" title="Abrir a reunião para editar" onclick="if (typeof openMeetingModal === 'function') openMeetingModal(<?= (int) $m['id'] ?>)"<?php endif; ?>>
             <div class="um-when">
                 <span class="um-day"><?= escape($day) ?></span>
                 <span class="um-time"><?= escape(PlanningMeetingRules::timeLabel($m['meeting_at'])) ?></span>
@@ -30,7 +30,7 @@ if (empty($um)) return;
                 </div>
             </div>
             <?php if ($m['meet_link'] !== ''): ?>
-            <a class="btn btn-sm btn-outline-primary um-join" href="<?= escape($m['meet_link']) ?>" target="_blank" rel="noopener">Entrar</a>
+            <a class="btn btn-sm btn-outline-primary um-join" href="<?= escape($m['meet_link']) ?>" target="_blank" rel="noopener" onclick="event.stopPropagation()">Entrar</a>
             <?php endif; ?>
         </div>
         <?php endforeach; ?>
@@ -43,6 +43,8 @@ if (empty($um)) return;
 .um-list { display:flex; flex-wrap:wrap; gap:8px; }
 .um-item { display:flex; align-items:center; gap:10px; background:#fff; border:1px solid #dbeafe; border-radius:6px; padding:8px 10px; flex:1 1 280px; max-width:420px; min-width:0; }
 .um-item.is-today { border-color:#2563eb; }
+.um-item.is-editable { cursor:pointer; }
+.um-item.is-editable:hover { border-color:#93c5fd; box-shadow:0 1px 4px rgba(37,99,235,.15); }
 .um-when { text-align:center; min-width:56px; line-height:1.15; }
 .um-day { display:block; font-size:.66rem; color:#555; text-transform:capitalize; }
 .um-time { display:block; font-size:1.05rem; font-weight:700; color:#1e3a8a; }

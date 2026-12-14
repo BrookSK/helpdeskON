@@ -24,8 +24,14 @@ $cardType = $isCommercial ? 'comercial' : 'operacional';
      draggable="true"
      data-id="<?= $m['id'] ?>"
      data-type="<?= $cardType ?>"
+     <?php if (!empty($m['rec_total'])): ?>data-recurring="1"<?php endif; ?>
      onclick="openMeetingModal(<?= $m['id'] ?>)">
     <h6 class="fw-semibold mb-1"><?= escape($m['title']) ?></h6>
+    <?php if (!empty($m['rec_total'])): ?>
+    <div class="small mb-1" style="color:#2563eb;" title="Reunião recorrente: o Kanban mostra a próxima da série. As outras estão no calendário.">
+        <i class="bi bi-arrow-repeat"></i> Recorrente · <?= escape($m['rec_label'] ?? '') ?> · <?= (int) $m['rec_done'] ?>/<?= (int) $m['rec_total'] ?> feitas
+    </div>
+    <?php endif; ?>
     <?php if ($isOperational): ?>
     <div class="small"><span class="agenda-badge" style="background:#455a64;">Operacional</span></div>
     <?php elseif ($isInternal): ?>

@@ -99,6 +99,11 @@ class AgendaController extends Controller
         $meeting['participants'] = $this->model->getParticipants($id);
         // Clientes da reunião (N por reunião). O front repopula as linhas do modal.
         $meeting['clients'] = $this->model->getClients($id);
+        // Série: alguma reunião dela tem evento no Google? (para perguntar ao excluir a série)
+        $meeting['series_has_google'] = false;
+        foreach ($this->model->getSeries($meeting['recurrence_group'] ?? null) as $s) {
+            if (!empty($s['google_event_id'])) { $meeting['series_has_google'] = true; break; }
+        }
 
         // Link para a ata: token da gravação mais recente com ata gerada para esta reunião.
         $minutesToken = $this->model->getLatestMinutesToken($id);
@@ -1417,19 +1422,33 @@ class AgendaController extends Controller
         $meeting = $this->model->findById($id);
         if (!$meeting) $this->json(['error' => 'Reunião não encontrada'], 404);
 
-        // Se há evento no Google Calendar e o usuário pediu para remover
-        if (!empty($meeting['google_event_id']) && !empty($_POST['delete_google_event'])) {
+        // Reunião de série: "this" (só esta), "following" (esta e as próximas) ou "all".
+        $series = $this->model->getSeries($meeting['recurrence_group'] ?? null);
+        $ids = RecurrenceSeriesRules::scopeIds($series, (int) $id, (string) ($_POST['scope'] ?? 'this'));
+        $googleIds = [];
+        foreach ($series as $s) $googleIds[(int) $s['id']] = $s['google_event_id'] ?? null;
+        $googleIds[(int) $id] = $meeting['google_event_id'] ?? null;
+
+        // Se há evento no Google Calendar e o usuário pediu para remover (vale para cada reunião excluída)
+        if (!empty($_POST['delete_google_event'])) {
             $notify = !empty($_POST['notify_participants']);
-            try {
-                $google = new GoogleCalendarApi();
-                if ($google->isConfigured()) {
-                    $google->deleteEvent($meeting['google_event_id'], $notify);
-                }
-            } catch (\Throwable $e) { /* ignora erro na remoção do evento */ }
+            $google = null;
+            foreach ($ids as $meetingId) {
+                $eventId = $googleIds[$meetingId] ?? null;
+                if (empty($eventId)) continue;
+                try {
+                    $google = $google ?? new GoogleCalendarApi();
+                    if ($google->isConfigured()) {
+                        $google->deleteEvent($eventId, $notify);
+                    }
+                } catch (\Throwable $e) { /* ignora erro na remoção do evento */ }
+            }
         }
 
-        $this->model->delete($id);
-        $this->json(['success' => true]);
+        foreach ($ids as $meetingId) {
+            $this->model->delete($meetingId);
+        }
+        $this->json(['success' => true, 'deleted' => count($ids)]);
     }
 
     // ===================================================================

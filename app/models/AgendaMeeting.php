@@ -69,14 +69,60 @@ class AgendaMeeting
         }
     }
 
+    /**
+     * Colunas do Kanban da Agenda. Séries recorrentes aparecem por uma reunião
+     * só (a próxima; ver RecurrenceSeriesRules::currentMeetingId), com o selo
+     * da série (rec_total, rec_done, rec_label).
+     */
     public function getGroupedByStatus($filters = [])
     {
         $grouped = [];
         foreach (self::$statuses as $s) $grouped[$s] = [];
-        foreach ($this->getList($filters) as $m) {
+        $rows = $this->withRecurrenceInfo(RecurrenceSeriesRules::collapseMeetings($this->getList($filters)));
+        foreach ($rows as $m) {
             $grouped[$m['status']][] = $m;
         }
         return $grouped;
+    }
+
+    /** Reuniões de uma série, em ordem (id = ordem de data na criação). */
+    public function getSeries(?string $group): array
+    {
+        if (!$group || !SchemaInfo::hasColumn('agenda_meetings', 'recurrence_group')) return [];
+        return $this->db->fetchAll(
+            "SELECT id, status, meeting_at, google_event_id FROM agenda_meetings WHERE recurrence_group = ? ORDER BY id ASC",
+            [$group]
+        );
+    }
+
+    /** Acrescenta às reuniões de série: rec_total, rec_done e rec_label ("toda semana"). */
+    public function withRecurrenceInfo(array $rows): array
+    {
+        $groups = array_values(array_unique(array_filter(array_map(fn($r) => $r['recurrence_group'] ?? null, $rows))));
+        if (!$groups) return $rows;
+        $ph = implode(',', array_fill(0, count($groups), '?'));
+        $bySeries = [];
+        foreach ($this->db->fetchAll(
+            "SELECT id, status, meeting_at, recurrence_group FROM agenda_meetings WHERE recurrence_group IN ($ph) ORDER BY id ASC",
+            $groups
+        ) as $r) {
+            $bySeries[$r['recurrence_group']][] = $r;
+        }
+        $info = [];
+        foreach ($bySeries as $g => $series) {
+            $p = RecurrenceSeriesRules::progress($series, RecurrenceSeriesRules::MEETING_DONE);
+            $info[$g] = [
+                'rec_total' => $p['total'],
+                'rec_done'  => $p['done'],
+                'rec_label' => RecurrenceSeriesRules::rhythm(array_column(array_slice($series, 0, 2), 'meeting_at')),
+            ];
+        }
+        foreach ($rows as &$r) {
+            $g = $r['recurrence_group'] ?? null;
+            if ($g && isset($info[$g])) $r = $r + $info[$g];
+        }
+        unset($r);
+        return $rows;
     }
 
     public function getForCalendar($start, $end, $filters = [])

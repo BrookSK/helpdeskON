@@ -79,6 +79,9 @@ final class PlanningMeetingRules
             'assigned_name' => (string) ($m['assigned_name'] ?? ''),
             'participants'  => array_values(array_filter(array_map('strval', $participantNames), fn($n) => $n !== '')),
             'meet_link'     => trim((string) ($m['meet_link'] ?? '')),
+            // Para o Excluir pelo Planejamento: série e evento do Google.
+            'recurrence_group' => !empty($m['recurrence_group']) ? (string) $m['recurrence_group'] : null,
+            'has_google'    => !empty($m['google_event_id']),
         ];
     }
 

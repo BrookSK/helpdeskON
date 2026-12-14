@@ -511,8 +511,12 @@
     </div>
 </div>
 
+<script src="<?= baseUrl('assets/js/recurrence-scope.js') ?>?v=<?= @filemtime(PUBLIC_PATH . '/assets/js/recurrence-scope.js') ?: 1 ?>"></script>
 <script>
 let meetingModalInstance = null;
+// Série da reunião aberta (recurrence_group), para perguntar o escopo ao excluir.
+let mtRecurrenceGroup = null;
+let mtSeriesHasGoogle = false;
 function getMeetingModal() {
     if (!meetingModalInstance) meetingModalInstance = new bootstrap.Modal(document.getElementById('meetingModal'));
     return meetingModalInstance;
@@ -521,6 +525,8 @@ function getMeetingModal() {
 const BF_FIELDS = ['need','main_pain','current_solution','expected_goal','urgency','investment_range','decision_level','lead_temperature','lead_source','main_objection','next_step','notes'];
 
 function resetMeetingForm() {
+    mtRecurrenceGroup = null;
+    mtSeriesHasGoogle = false;
     document.getElementById('mt-id').value = '';
     document.getElementById('mt-contact-id').value = '';
     document.getElementById('mt-google-event-id').value = '';
@@ -772,6 +778,8 @@ function openMeetingModal(id = null, dateStr = null) {
 function fillMeeting(m) {
     document.getElementById('meeting-modal-title').textContent = 'Editar reunião';
     document.getElementById('mt-id').value = m.id;
+    mtRecurrenceGroup = m.recurrence_group || null;
+    mtSeriesHasGoogle = !!m.series_has_google;
     const mtType = (m.meeting_type || 'comercial').toString().trim().toLowerCase();
     document.getElementById('mt-type').value = ['operacional','externo','interno'].includes(mtType) ? mtType : 'comercial';
     onMeetingTypeChange();
@@ -1544,28 +1552,52 @@ function resendNotifications() {
 function deleteMeeting() {
     const id = document.getElementById('mt-id').value;
     if (!id) return;
+    deleteMeetingById(id, {
+        hasGoogleEvent: !!document.getElementById('mt-google-event-id').value,
+        seriesHasGoogle: mtSeriesHasGoogle,
+        recurrenceGroup: mtRecurrenceGroup,
+    });
+}
 
-    const hasGoogleEvent = !!document.getElementById('mt-google-event-id').value;
+/**
+ * Exclui uma reunião (ou parte da série dela). Usado pelo formulário e pelo
+ * detalhe da reunião no Planejamento. opts: {hasGoogleEvent, recurrenceGroup}
+ */
+async function deleteMeetingById(id, opts) {
+    opts = opts || {};
+    let scope = 'this';
+    if (opts.recurrenceGroup && window.askRecurrenceScope) {
+        scope = await window.askRecurrenceScope({ noun: 'reunião', feminine: true });
+        if (!scope) return;
+    } else if (!confirm('Excluir esta reunião?')) {
+        return;
+    }
+
     let deleteGoogleEvent = false;
     let notifyParticipants = false;
-
-    if (!confirm('Excluir esta reunião?')) return;
-
-    if (hasGoogleEvent) {
-        deleteGoogleEvent = confirm('Deseja também remover o evento do Google Calendar?');
+    if (scope === 'this' ? opts.hasGoogleEvent : (opts.hasGoogleEvent || opts.seriesHasGoogle)) {
+        deleteGoogleEvent = confirm(scope === 'this'
+            ? 'Deseja também remover o evento do Google Calendar?'
+            : 'Deseja também remover os eventos do Google Calendar das reuniões excluídas?');
         if (deleteGoogleEvent) {
             notifyParticipants = confirm('Notificar os participantes sobre o cancelamento?');
         }
     }
 
     const fd = new FormData();
+    fd.append('scope', scope);
     if (deleteGoogleEvent) fd.append('delete_google_event', '1');
     if (notifyParticipants) fd.append('notify_participants', '1');
 
     fetch(`${BASE}agenda/delete/${id}`, { method: 'POST', body: fd, headers: {'X-Requested-With':'XMLHttpRequest'} })
         .then(r => r.json()).then(d => {
             if (d.error) { alert(d.error); return; }
-            if (typeof window.onMeetingSaved === 'function') { getMeetingModal().hide(); window.onMeetingSaved(d); return; }
+            if (typeof window.onMeetingSaved === 'function') {
+                const el = document.getElementById('meetingModal');
+                if (el && el.classList.contains('show')) getMeetingModal().hide();
+                window.onMeetingSaved(d);
+                return;
+            }
             location.reload();
         });
 }
