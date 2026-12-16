@@ -1546,10 +1546,11 @@ class SequenceEngine
 
         $data = $node['data'] ?? [];
 
-        // Fontes de conteúdo: texto inline OU template cadastrado (template_id / template_id_b).
+        // O texto do bloco (o que a tela mostra) vence; o template vinculado a blocos
+        // antigos só entra quando o bloco não tem texto.
         $subjectSrc = $data['subject'] ?? '(sem assunto)';
         $bodySrc = $data['body'] ?? '';
-        if (!empty($data['template_id'])) {
+        if (!empty($data['template_id']) && trim((string) $bodySrc) === '') {
             $tpl = $this->db->fetch("SELECT subject, body FROM message_templates WHERE id = ?", [(int)$data['template_id']]);
             if ($tpl) { $subjectSrc = $tpl['subject'] ?: $subjectSrc; $bodySrc = $tpl['body']; }
         }
@@ -1557,8 +1558,9 @@ class SequenceEngine
         // Teste A/B PERSISTENTE por participante: a variante é sorteada uma única vez
         // (na primeira mensagem A/B) e gravada em sequence_participants.ab_variant.
         $variant = null;
-        $abEnabled = !empty($data['ab_enabled']) || !empty($data['template_id_b']) || !empty($data['body_b']) || !empty($data['subject_b']);
-        if ($abEnabled) {
+        // Só o botão "Teste A/B" liga o teste: desligar deixa o texto B guardado no bloco,
+        // e ele não pode ser enviado.
+        if (!empty($data['ab_enabled'])) {
             $variant = $participant['ab_variant'] ?? null;
             if (!$variant) {
                 $variant = (random_int(0, 1) === 1) ? 'B' : 'A';
@@ -1611,7 +1613,7 @@ class SequenceEngine
         }
         $data = $node['data'] ?? [];
         $bodySrc = $data['body'] ?? '';
-        if (!empty($data['template_id'])) {
+        if (!empty($data['template_id']) && trim((string) $bodySrc) === '') {
             $tpl = $this->db->fetch("SELECT body FROM message_templates WHERE id = ?", [(int)$data['template_id']]);
             if ($tpl) $bodySrc = $tpl['body'];
         }
@@ -1619,8 +1621,8 @@ class SequenceEngine
         // Teste A/B (WhatsApp): mesma variante persistente do participante. Sorteia
         // uma vez (50/50) se ainda não houver variante e o bloco tiver B configurado.
         $variant = null;
-        $abEnabled = !empty($data['ab_enabled']) || !empty($data['template_id_b']) || !empty($data['body_b']);
-        if ($abEnabled) {
+        // Como no e-mail: só o botão "Teste A/B" liga o teste.
+        if (!empty($data['ab_enabled'])) {
             $variant = $participant['ab_variant'] ?? null;
             if (!$variant) {
                 $variant = (random_int(0, 1) === 1) ? 'B' : 'A';
@@ -1760,7 +1762,7 @@ class SequenceEngine
                     'participant_id' => $participant['id'] ?? null,
                     'node_id' => $node['id'] ?? null,
                     'channel' => 'whatsapp',
-                    'ab_variant' => $variant ?? ($participant['ab_variant'] ?? null),
+                    'ab_variant' => $variant,
                     'subject' => null,
                     'body' => $msg,
                 ]);
@@ -1788,45 +1790,7 @@ class SequenceEngine
      */
     private function resolveWhatsappTarget($api, string $existingJid, ?string $phone): array
     {
-        $synthetic = $existingJid === '' || preg_match('/^(lead_|manual_)/i', $existingJid);
-        $phoneJid = !$synthetic && preg_match('/@s\.whatsapp\.net$/i', $existingJid);
-
-        $numbers = [];
-        foreach ([$phone, $phoneJid ? $api->extractPhone($existingJid) : null] as $raw) {
-            foreach (WhatsappNumberRules::candidates(WhatsappNumberRules::normalize($raw)) as $n) $numbers[] = $n;
-        }
-        $numbers = array_values(array_unique($numbers));
-
-        if (!$numbers) {
-            // Sem número de telefone para conferir: comportamento anterior (JID como está).
-            $jid = $existingJid;
-            $exists = null;
-            try {
-                $check = $api->checkIsWhatsapp([$api->extractPhone($jid)]);
-                foreach (is_array($check) ? $check : [] as $item) {
-                    if (!is_array($item)) continue;
-                    if (array_key_exists('exists', $item)) $exists = !empty($item['exists']);
-                    if (!empty($item['exists']) && !empty($item['jid'])) return ['jid' => $api->normalizeJid($item['jid']), 'exists' => true, 'checked' => []];
-                }
-            } catch (\Throwable $e) { /* segue com o JID */ }
-            return ['jid' => $jid, 'exists' => $exists, 'checked' => []];
-        }
-
-        $exists = null;
-        try {
-            $check = $api->checkIsWhatsapp($numbers);
-            $answered = false;
-            foreach (is_array($check) ? $check : [] as $item) {
-                if (!is_array($item) || !array_key_exists('exists', $item)) continue;
-                $answered = true;
-                // O WhatsApp devolve o JID real (resolve o 9º dígito): é para ele que vai.
-                if (!empty($item['exists']) && !empty($item['jid'])) {
-                    return ['jid' => $api->normalizeJid($item['jid']), 'exists' => true, 'checked' => $numbers];
-                }
-            }
-            if ($answered) $exists = false; // conferiu TODAS as formas e nenhuma existe
-        } catch (\Throwable $e) { /* não conferiu: tenta enviar para a forma principal */ }
-        return ['jid' => $api->normalizeJid($numbers[0]), 'exists' => $exists, 'checked' => $numbers];
+        return WhatsappTargetResolver::resolve($api, $existingJid, $phone);
     }
 
     private function isInstanceConnected($instanceId)

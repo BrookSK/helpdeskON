@@ -790,8 +790,11 @@ class CrmController extends Controller
         if ($target['mode'] === 'filter') {
             $ids = $contactModel->getManagedLeadIds($scope, LeadListRules::BULK_MAX);
         } else {
-            // Só os marcados que estão dentro do escopo do usuário (comercial: os dele).
-            $ids = $target['ids'] ? $contactModel->getManagedLeadIds($scope + ['ids' => $target['ids']], LeadListRules::BULK_MAX) : [];
+            // Os marcados que estão no escopo do usuário (comercial: os dele), em qualquer aba:
+            // com "Saiu da sequência por" a lista mistura ativos e descadastrados.
+            $marked = ['ids' => $target['ids'], 'any_state' => 1];
+            if (!empty($scope['scope_user'])) $marked['scope_user'] = $scope['scope_user'];
+            $ids = $target['ids'] ? $contactModel->getManagedLeadIds($marked, LeadListRules::BULK_MAX) : [];
         }
         if (!$ids) $this->json(['error' => 'Nenhum lead selecionado.'], 422);
 

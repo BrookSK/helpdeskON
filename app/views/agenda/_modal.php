@@ -179,7 +179,7 @@
                         <select id="mt-client" class="form-select form-select-sm" onchange="onClientChange()">
                             <option value="">Selecione um lead do CRM...</option>
                             <?php foreach ($leads as $l): ?>
-                            <option value="<?= $l['id'] ?>"><?= escape($l['contact_name'] ?: ('Contato #' . $l['id'])) ?><?= $l['phone'] ? ' — ' . escape($l['phone']) : '' ?></option>
+                            <option value="<?= $l['id'] ?>" data-name="<?= escape($l['contact_name'] ?: ('Contato #' . $l['id'])) ?>" data-email="<?= escape($l['lead_email'] ?? '') ?>" data-phone="<?= escape($l['phone'] ?? '') ?>"><?= escape($l['contact_name'] ?: ('Contato #' . $l['id'])) ?><?= $l['phone'] ? ' — ' . escape($l['phone']) : '' ?></option>
                             <?php endforeach; ?>
                             <option value="__new__">➕ Cadastrar novo cliente</option>
                         </select>
@@ -321,7 +321,7 @@
                     <!-- Email do cliente (para envio do convite) -->
                     <div class="col-md-6 mt-commercial-only">
                         <label class="form-label small fw-medium">E-mail do cliente</label>
-                        <input type="email" id="mt-client-email" class="form-control form-control-sm" placeholder="cliente@email.com">
+                        <input type="email" id="mt-client-email" class="form-control form-control-sm" placeholder="cliente@email.com" onchange="onClientEmailChange(this.value)">
                     </div>
 
                     <!-- Campos de novo cliente (aparecem ao escolher "Cadastrar novo") -->
@@ -804,7 +804,7 @@ function fillMeeting(m) {
     document.getElementById('mt-status-op').value = opStatus;
     onStatusChange();
     document.getElementById('mt-notes').value = m.notes || '';
-    document.getElementById('mt-client-email').value = m.client_email || '';
+    document.getElementById('mt-client-email').value = (mtClients[0] && mtClients[0].email) || m.client_email || '';
     document.getElementById('mt-google-event-id').value = m.google_event_id || '';
     document.getElementById('mt-meet-link').value = m.meet_link || '';
     // Reflete a opção de reunião já existente (sem regenerar o link).
@@ -889,11 +889,10 @@ function onClientChange() {
     newFields.forEach(el => el.style.display = 'none');
     document.getElementById('mt-contact-id').value = val || '';
     if (val) {
-        // Adiciona o lead escolhido à lista de clientes (snapshot vem do texto da option).
-        const opt = sel.options[sel.selectedIndex];
-        const label = opt ? opt.textContent : '';
-        const name = label.split(' — ')[0].trim();
-        addClient({ contact_id: parseInt(val, 10), name: name, email: '', phone: '' });
+        // Adiciona o lead escolhido à lista de clientes, com o e-mail e o telefone do
+        // cadastro: é para eles que o convite vai.
+        const d = sel.options[sel.selectedIndex].dataset;
+        addClient({ contact_id: parseInt(val, 10), name: d.name || '', email: d.email || '', phone: d.phone || '' });
         // Carrega o briefing do PRIMEIRO cliente (principal) para manter o fluxo atual.
         const primary = mtClients[0];
         const briefingId = primary && primary.contact_id ? primary.contact_id : val;
@@ -1094,8 +1093,17 @@ function addClient(c) {
     renderClients();
 }
 
+// O e-mail digitado passa a ser o do cliente principal.
+function onClientEmailChange(value) {
+    if (!mtClients.length) return;
+    mtClients[0].email = value.trim();
+    renderClients();
+}
+
 function removeClient(index) {
     mtClients.splice(index, 1);
+    // O campo de e-mail é do cliente principal: não pode sobrar o de quem saiu.
+    if (index === 0) document.getElementById('mt-client-email').value = '';
     renderClients();
 }
 
@@ -1122,6 +1130,14 @@ function renderClients() {
             '<button type="button" title="Remover" aria-label="Remover"><i class="bi bi-x-lg"></i></button>';
         chip.querySelector('.mt-client-chip-name').textContent = c.name || ('Contato #' + (c.contact_id || ''));
         if (meta) chip.querySelector('.mt-client-chip-meta').textContent = '— ' + meta;
+        // Sem e-mail/telefone o convite não chega: avisa antes de salvar.
+        const missing = [!c.email && 'sem e-mail', !c.phone && 'sem telefone'].filter(Boolean).join(' e ');
+        if (missing) {
+            const warn = document.createElement('span');
+            warn.className = 'mt-client-chip-missing text-danger ms-1';
+            warn.textContent = '(' + missing + ')';
+            chip.querySelector('button').before(warn);
+        }
         chip.querySelector('button').addEventListener('click', () => removeClient(i));
         wrap.appendChild(chip);
     });
@@ -1225,21 +1241,18 @@ function collectPayload() {
     }
     // Clientes da reunião (N): envia arrays paralelos. O backend usa o primeiro
     // como principal (campos escalares). Convite externo não usa estes campos.
-    // O e-mail digitado manualmente (#mt-client-email) completa o 1º cliente
-    // quando ele ainda não tem e-mail (ex.: lead do CRM sem e-mail no snapshot).
+    // O campo "E-mail do cliente" é o do 1º cliente: o que está digitado nele é o que vale.
     const manualEmail = document.getElementById('mt-client-email').value.trim();
     const clientsPayload = mtClients.map((c, i) => ({ ...c }));
-    if (manualEmail && clientsPayload.length && !clientsPayload[0].email) {
-        clientsPayload[0].email = manualEmail;
-    }
+    if (manualEmail && clientsPayload.length) clientsPayload[0].email = manualEmail;
     clientsPayload.forEach(c => {
         fd.append('client_contact_id[]', c.contact_id ? String(c.contact_id) : '');
         fd.append('client_name[]', c.name || '');
         fd.append('client_email[]', c.email || '');
         fd.append('client_phone[]', c.phone || '');
     });
-    // Compat: ainda envia client_email escalar (usado quando não há cliente na lista).
-    fd.append('client_email', manualEmail);
+    // Escalar só quando não há lista: com os dois, o PHP descarta client_email[].
+    if (!clientsPayload.length) fd.append('client_email', manualEmail);
 
     // Cliente novo (manual): ainda pode ser cadastrado via "Cadastrar novo".
     const clientVal = document.getElementById('mt-client').value;
@@ -1502,6 +1515,7 @@ function saveMeeting() {
     fetch(url, { method: 'POST', body: fd, headers: {'X-Requested-With':'XMLHttpRequest'} })
         .then(r => r.json()).then(d => {
             if (d.error) { alert(d.error); return; }
+            if (d.invite && !d.invite.ok) alert('Reunião salva, mas o convite não chegou a todos:\n\n' + d.invite.text);
             // Outra tela abriu o modal (ex.: aba Agendamentos do card do CRM): ela atualiza
             // o que precisa. Na Agenda, recarrega como sempre.
             if (typeof window.onMeetingSaved === 'function') { getMeetingModal().hide(); window.onMeetingSaved(d); return; }

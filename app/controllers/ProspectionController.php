@@ -481,11 +481,16 @@ class ProspectionController extends Controller
             $this->json(['error' => $result], 500);
         }
 
-        $message = $reader->readMessage($uid);
+        try {
+            $message = $reader->readMessage($uid);
+        } catch (\Throwable $e) {
+            Logger::error('readEmail', ['account' => $accountId, 'uid' => $uid, 'error' => $e->getMessage()]);
+            $this->json(['error' => 'Não foi possível ler este e-mail: ' . $e->getMessage()], 500);
+        }
         $reader->disconnect();
 
         if (!$message) {
-            $this->json(['error' => 'E-mail não encontrado'], 404);
+            $this->json(['error' => 'E-mail não encontrado na caixa. Ele pode ter sido movido ou apagado em outro programa; atualize a página.'], 404);
         }
 
         $this->json(['message' => $message]);

@@ -234,10 +234,13 @@ function openEmail(uid) {
         body: fd,
         headers: {'X-Requested-With': 'XMLHttpRequest'}
     })
-    .then(r => r.json())
+    .then(r => r.text().then(t => {
+        try { return JSON.parse(t); }
+        catch (e) { console.error('readEmail', r.status, t.slice(0, 500)); return { error: `O servidor não devolveu o e-mail (código ${r.status}). Atualize a página e tente de novo.` }; }
+    }))
     .then(d => {
         if (d.error) {
-            body.innerHTML = `<div class="alert alert-danger">${d.error}</div>`;
+            body.innerHTML = `<div class="alert alert-danger">${escapeHtml(d.error)}</div>`;
             title.innerHTML = '<i class="bi bi-envelope-open"></i> Erro';
             return;
         }

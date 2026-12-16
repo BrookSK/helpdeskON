@@ -7,6 +7,9 @@
 class ImapReader
 {
     private $connection = null;
+    /** Todos os UIDs da caixa nesta conexão (a leitura em lotes não refaz a busca). */
+    private $allUids = null;
+    private $lastScannedUid = 0;
     private $host;
     private $port;
     private $encryption;
@@ -148,9 +151,12 @@ class ImapReader
 
         // Todos os UIDs da caixa; filtramos pelo cursor em PHP (portável entre
         // servidores — nem todo IMAP aceita busca por faixa de UID de forma igual).
-        $uids = imap_search($this->connection, 'ALL', SE_UID);
+        if ($this->allUids === null) {
+            $this->allUids = imap_search($this->connection, 'ALL', SE_UID) ?: [];
+            sort($this->allUids); // crescente: processa do mais antigo p/ o mais novo após o cursor
+        }
+        $uids = $this->allUids;
         if (!$uids) return [];
-        sort($uids); // crescente: processa do mais antigo p/ o mais novo após o cursor
 
         if ($minUid > 0) {
             $uids = array_values(array_filter($uids, fn($u) => (int)$u > (int)$minUid));
@@ -162,6 +168,7 @@ class ImapReader
 
         $messages = [];
         foreach ($uids as $uid) {
+            $this->lastScannedUid = max($this->lastScannedUid, (int) $uid);
             $rawHeader = @imap_fetchheader($this->connection, $uid, FT_UID);
             $overview = @imap_fetch_overview($this->connection, (string) $uid, FT_UID);
             if (empty($overview)) continue;
@@ -199,6 +206,23 @@ class ImapReader
             ];
         }
         return $messages;
+    }
+
+    /** Maior UID já percorrido por fetchRepliesSince (inclui os que não deu para ler). */
+    public function lastScannedUid(): int
+    {
+        return $this->lastScannedUid;
+    }
+
+    /**
+     * Próximo UID que o servidor vai usar (0 = não informou). Nunca diminui na mesma
+     * caixa: se for menor ou igual a um UID já lido, a caixa foi recriada.
+     */
+    public function uidNext(): int
+    {
+        if (!$this->connection) return 0;
+        $st = @imap_status($this->connection, $this->buildMailboxString(), SA_UIDNEXT);
+        return $st ? (int) ($st->uidnext ?? 0) : 0;
     }
 
     /**
@@ -289,7 +313,7 @@ class ImapReader
             $val = trim(substr($line, $pos + 1));
             if ($key === '') continue;
             // Se o header repetir, mantém o primeiro (ex.: Received aparece várias vezes).
-            if (!isset($out[$key])) $out[$key] = $val;
+            if (!isset($out[$key])) $out[$key] = MailTextRules::toUtf8($val);
         }
         return $out;
     }
@@ -321,24 +345,29 @@ class ImapReader
         $msgno = imap_msgno($this->connection, $uid);
         if (!$msgno) return null;
 
-        $headerInfo = imap_headerinfo($this->connection, $msgno);
-        $structure = imap_fetchstructure($this->connection, $uid, FT_UID);
+        $headerInfo = @imap_headerinfo($this->connection, $msgno) ?: new \stdClass();
+        $structure = @imap_fetchstructure($this->connection, $uid, FT_UID);
 
         $result = [
             'uid' => $uid,
             'subject' => isset($headerInfo->subject) ? $this->decodeMime($headerInfo->subject) : '(Sem assunto)',
             'from' => isset($headerInfo->from[0]) ? $this->formatAddress($headerInfo->from[0]) : '—',
-            'from_email' => isset($headerInfo->from[0]) ? ($headerInfo->from[0]->mailbox . '@' . $headerInfo->from[0]->host) : '',
+            'from_email' => isset($headerInfo->from[0]) ? MailTextRules::toUtf8(($headerInfo->from[0]->mailbox ?? '') . '@' . ($headerInfo->from[0]->host ?? '')) : '',
             'to' => $this->formatAddressList($headerInfo->to ?? []),
             'cc' => $this->formatAddressList($headerInfo->cc ?? []),
-            'date' => isset($headerInfo->date) ? date('Y-m-d H:i:s', strtotime($headerInfo->date)) : null,
+            'date' => ImapDateRules::toSql($headerInfo->date ?? null, isset($headerInfo->udate) ? (int) $headerInfo->udate : null),
             'body_html' => '',
             'body_text' => '',
             'attachments' => [],
         ];
 
         // Extrair corpo e anexos
-        $this->extractParts($structure, $uid, $result);
+        if ($structure) {
+            $this->extractParts($structure, $uid, $result);
+        } else {
+            // O servidor não descreveu a mensagem: mostra o texto como veio.
+            $result['body_text'] = MailTextRules::toUtf8(@imap_body($this->connection, $uid, FT_UID | FT_PEEK));
+        }
 
         // Marcar como lido
         imap_setflag_full($this->connection, (string)$uid, '\\Seen', ST_UID);
@@ -465,11 +494,22 @@ class ImapReader
     {
         // Mensagem simples (não multipart)
         if (empty($structure->parts)) {
+            // E-mail que é só um arquivo (ex.: PDF): é anexo, não texto.
+            if (($structure->type ?? 0) > 1) {
+                $result['attachments'][] = [
+                    'filename' => $this->getPartFilename($structure) ?: 'anexo',
+                    'size' => $structure->bytes ?? 0,
+                    'part' => $partNumber ?: '1',
+                    'type' => $structure->type,
+                    'subtype' => $structure->subtype ?? '',
+                ];
+                return;
+            }
             $body = $this->fetchPart($uid, $partNumber ?: '1');
             $body = $this->decodePart($body, $structure->encoding ?? 0);
             $body = $this->convertCharset($body, $structure);
 
-            if ($structure->subtype === 'HTML') {
+            if (strtoupper($structure->subtype ?? '') === 'HTML') {
                 $result['body_html'] = $body;
             } else {
                 $result['body_text'] = $body;
@@ -542,22 +582,17 @@ class ImapReader
 
     private function convertCharset($text, $part)
     {
-        $charset = 'UTF-8';
+        $charset = null;
         if (!empty($part->parameters)) {
             foreach ($part->parameters as $param) {
                 if (strtolower($param->attribute) === 'charset') {
-                    $charset = strtoupper($param->value);
+                    $charset = (string) $param->value;
                     break;
                 }
             }
         }
 
-        if ($charset && $charset !== 'UTF-8' && $charset !== 'US-ASCII') {
-            $converted = @iconv($charset, 'UTF-8//IGNORE', $text);
-            if ($converted !== false) return $converted;
-        }
-
-        return $text;
+        return MailTextRules::toUtf8($text, $charset);
     }
 
     private function getPartFilename($part)
@@ -605,12 +640,11 @@ class ImapReader
 
     private function decodeMime($text)
     {
-        $elements = imap_mime_header_decode($text);
+        $elements = @imap_mime_header_decode((string) $text);
+        if (!$elements) return MailTextRules::toUtf8($text);
         $decoded = '';
         foreach ($elements as $el) {
-            $charset = ($el->charset && $el->charset !== 'default') ? $el->charset : 'UTF-8';
-            $part = @iconv($charset, 'UTF-8//IGNORE', $el->text);
-            $decoded .= ($part !== false) ? $part : $el->text;
+            $decoded .= MailTextRules::toUtf8($el->text, $el->charset);
         }
         return $decoded;
     }
@@ -618,7 +652,7 @@ class ImapReader
     private function formatAddress($addr)
     {
         $name = isset($addr->personal) ? $this->decodeMime($addr->personal) : '';
-        $email = ($addr->mailbox ?? '') . '@' . ($addr->host ?? '');
+        $email = MailTextRules::toUtf8(($addr->mailbox ?? '') . '@' . ($addr->host ?? ''));
         return $name ? "{$name} <{$email}>" : $email;
     }
 

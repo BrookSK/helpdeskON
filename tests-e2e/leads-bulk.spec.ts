@@ -171,6 +171,27 @@ test.describe('desktop', () => {
     expect(await rowIds(page)).toEqual(['A', 'B', 'C', 'D', 'F']);
   });
 
+  test('filtro "Saiu da sequência por: pediu para sair": ação em massa vale para ativos e descadastrados', async ({ page }) => {
+    for (const k of ['A', 'B']) php(['stop', JSON.stringify(fx), k, 'unsubscribed']);
+    php(['unsub', JSON.stringify(fx), 'B', '1']);
+    try {
+      await login(page, fx.me);
+      await list(page, '&stop=unsubscribed');
+      expect(await rowIds(page)).toEqual(['A', 'B']);
+      page.on('dialog', d => { void d.accept(); });
+      await page.locator('#sel-page').check();
+      await expect(page.locator('#bulk-count')).toHaveText('2 selecionado(s)');
+      await page.locator('#bulk-stage').selectOption(String(fx.cols.Contatado));
+      await page.locator('#bulk-stage-go').click();
+      await expect(page.locator('#bulk-msg')).toContainText('movido');
+      expect(state().A.column).toBe('Contatado');
+      expect(state().B.column).toBe('Contatado');
+    } finally {
+      for (const k of ['A', 'B']) php(['stop', JSON.stringify(fx), k, '-']);
+      php(['unsub', JSON.stringify(fx), 'B', '0']);
+    }
+  });
+
   test('ação em massa: marcar leads, mudar de etapa no CRM e conferir o resultado', async ({ page }) => {
     await login(page, fx.me);
     await list(page);

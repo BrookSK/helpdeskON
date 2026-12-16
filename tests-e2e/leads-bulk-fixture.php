@@ -10,6 +10,8 @@
  *       Imprime JSON {letra: {column, labels[], card}} com a etapa e as etiquetas atuais de cada lead.
  *   php tests-e2e/leads-bulk-fixture.php unsub '<json>' <letra> <1|0>
  *       Marca/desmarca o lead como descadastrado (unsubscribed).
+ *   php tests-e2e/leads-bulk-fixture.php stop '<json>' <letra> <motivo|->
+ *       Grava (ou limpa, com "-") o motivo da saída do lead na sequência.
  *   php tests-e2e/leads-bulk-fixture.php reset '<json>'
  *       Tira os cards e as etiquetas criados pelos testes (volta ao estado do setup).
  *   php tests-e2e/leads-bulk-fixture.php teardown '<json>'
@@ -47,7 +49,7 @@ $cmd = $argv[1] ?? '';
 
 try {
     $db = Database::getInstance();
-    $needsJson = in_array($cmd, ['state', 'part', 'unsub', 'reset', 'teardown'], true);
+    $needsJson = in_array($cmd, ['state', 'part', 'unsub', 'stop', 'reset', 'teardown'], true);
     $fx = $needsJson ? json_decode($argv[2] ?? '', true) : null;
     if ($needsJson && !is_array($fx)) throw new RuntimeException('json inválido');
 
@@ -146,6 +148,13 @@ try {
     if ($cmd === 'unsub') {
         // Marca (1) ou desmarca (0) o lead $argv[3] como descadastrado.
         $db->update('whatsapp_contacts', ['unsubscribed' => ($argv[4] ?? '1') === '1' ? 1 : 0], 'id = ?', [(int) $fx['contacts'][$argv[3]]]);
+        echo 'ok';
+        exit(0);
+    }
+
+    if ($cmd === 'stop') {
+        $reason = ($argv[4] ?? '-') === '-' ? null : $argv[4];
+        $db->update('sequence_participants', ['stop_reason' => $reason], 'contact_id = ?', [(int) $fx['contacts'][$argv[3]]]);
         echo 'ok';
         exit(0);
     }

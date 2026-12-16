@@ -199,14 +199,14 @@ class AgendaController extends Controller
         // reduzimos os campos escalares do $_POST ao cliente principal (string), de
         // modo que o restante do fluxo (montagem de $data) continue lendo escalares.
         if (!empty($clients)) {
+            // E-mail digitado no formulário completa o principal que veio sem e-mail.
+            $typedEmail = is_array($_POST['client_email'] ?? null) ? '' : trim((string) ($_POST['client_email'] ?? ''));
+            if ($clients[0]['email'] === '' && filter_var($typedEmail, FILTER_VALIDATE_EMAIL)) $clients[0]['email'] = $typedEmail;
             $primary = $clients[0];
             if (!$contactId && $primary['contact_id']) $contactId = (int) $primary['contact_id'];
             $_POST['client_name']  = (string) $primary['name'];
             $_POST['client_phone'] = (string) $primary['phone'];
-            // E-mail: usa o do principal; se vazio, preserva um e-mail escalar
-            // digitado manualmente (quando não veio na lista).
-            $manualEmail = is_array($_POST['client_email'] ?? null) ? '' : trim((string) ($_POST['client_email'] ?? ''));
-            $_POST['client_email'] = $primary['email'] !== '' ? $primary['email'] : $manualEmail;
+            $_POST['client_email'] = $primary['email'];
         } else {
             // Sem lista de clientes: garante que os escalares não sejam arrays.
             foreach (['client_name', 'client_phone', 'client_email'] as $k) {
@@ -386,6 +386,7 @@ class AgendaController extends Controller
             $this->notify($data['assigned_to'], 'Nova reunião na agenda', "{$user['name']} agendou \"{$title}\" com você.");
         }
 
+        $invite = null;
         if ($isOperational) {
             // Reunião operacional: notifica os participantes por WhatsApp + e-mail
             $this->notifyParticipants($id);
@@ -400,7 +401,7 @@ class AgendaController extends Controller
             // gera Meet (nem sobrescreve o link da sala). Em qualquer caso o
             // método envia os convites (e-mail/WhatsApp) com o link existente.
             $createGoogleEvent = AgendaRules::shouldCreateGoogleEvent($meetingMode, $preEventId);
-            $this->createGoogleEventAndInvites($id, $createGoogleEvent);
+            $invite = AgendaRules::inviteSummary($this->createGoogleEventAndInvites($id, $createGoogleEvent));
             $this->notifyParticipants($id);
         }
 
@@ -414,7 +415,7 @@ class AgendaController extends Controller
             $recurrenceCount = $this->createRecurringMeetings((int) $id, $recConfig, $participantIds, $clients);
         }
 
-        $this->json(['success' => true, 'meeting' => $this->model->findById($id), 'recurrence_count' => $recurrenceCount]);
+        $this->json(['success' => true, 'meeting' => $this->model->findById($id), 'recurrence_count' => $recurrenceCount, 'invite' => $invite]);
     }
 
     /**
@@ -847,22 +848,25 @@ class AgendaController extends Controller
             ]);
         } else {
             // Reunião comercial: reenvia convites sem recriar o evento no Google
-            $this->createGoogleEventAndInvites($id, false);
-            $this->json(['success' => true, 'message' => 'Convites reenviados.']);
+            if (empty($meeting['meeting_at'])) $this->json(['error' => 'Informe a data e o horário da reunião antes de enviar o convite.'], 422);
+            $invite = AgendaRules::inviteSummary($this->createGoogleEventAndInvites($id, false));
+            $this->json(['success' => true, 'invite' => $invite,
+                'message' => ($invite['ok'] ? "Convites reenviados.\n" : "Nem todos os convites foram enviados.\n") . $invite['text']]);
         }
     }
 
     /**
      * Cria o evento no Google Agenda (com Meet), salva o link e envia os convites
      * por e-mail (super admin + cliente) e WhatsApp (cliente).
+     * @return array resultado por cliente (ver AgendaRules::inviteSummary)
      */
     private function createGoogleEventAndInvites($meetingId, $createEvent = true)
     {
         $meeting = $this->model->findById($meetingId);
-        if (!$meeting) return;
+        if (!$meeting) return [];
 
         $clientName = $meeting['crm_contact_name'] ?? $meeting['client_name'] ?? 'Cliente';
-        $clientEmail = $meeting['client_email'] ?? null;
+        $clientEmail = ($meeting['client_email'] ?? '') ?: ($meeting['crm_contact_email'] ?? null);
         $clientPhone = $meeting['crm_contact_phone'] ?? $meeting['client_phone'] ?? null;
         $meetingAt = $meeting['meeting_at'];
 
@@ -876,6 +880,7 @@ class AgendaController extends Controller
                 'name'  => trim((string) $clientName),
                 'email' => trim((string) ($clientEmail ?? '')),
                 'phone' => preg_replace('/\D/', '', trim((string) ($clientPhone ?? ''))),
+                'jid'   => '',
             ]];
         }
         // E-mails de todos os clientes (para os attendees do evento Google).
@@ -938,19 +943,32 @@ class AgendaController extends Controller
         $emailRecipients = array_values(array_unique(array_filter(
             array_merge([$adminEmail], $clientEmails)
         )));
+        $emailResults = [];
         foreach ($emailRecipients as $to) {
-            try { Mailer::send($to, 'Convite de Reunião — ' . $meeting['title'], $emailBody); } catch (\Throwable $e) {}
+            $emailResults[$to] = $this->deliverInviteEmail($to, 'Convite de Reunião — ' . $meeting['title'], $emailBody);
         }
 
         // 3) WhatsApp para CADA cliente com telefone.
         $dateFmt = date('d/m/Y', strtotime($meetingAt));
         $timeFmt = date('H\hi', strtotime($meetingAt));
-        $sentPhones = [];
+        $phoneResults = [];
+        $results = [];
         foreach ($clients as $c) {
-            $phone = preg_replace('/\D/', '', (string) $c['phone']);
-            if ($phone === '' || isset($sentPhones[$phone])) continue;
-            $sentPhones[$phone] = true;
             $name = trim((string) $c['name']) ?: $clientName;
+            $email = trim((string) $c['email']);
+            $phone = preg_replace('/\D/', '', (string) $c['phone']);
+            $emailError = $email === '' ? 'cliente sem e-mail cadastrado' : $emailResults[$email];
+            $results[] = [
+                'name' => $name,
+                'email' => ['sent' => $emailError === '', 'to' => $email, 'reason' => $emailError],
+                'whatsapp' => ['sent' => false, 'to' => $phone, 'reason' => 'cliente sem telefone cadastrado'],
+            ];
+            $i = count($results) - 1;
+            if ($phone === '') continue;
+            if (isset($phoneResults[$phone])) {
+                $results[$i]['whatsapp'] = $phoneResults[$phone];
+                continue;
+            }
             $waMsg = "Olá, tudo bem?\n\n"
                 . "Eu sou a Carla e faço parte da equipe da ON Solutions.\n"
                 . "Estou entrando em contato para informar que sua reunião {$meeting['title']} está confirmada.\n\n"
@@ -958,7 +976,36 @@ class AgendaController extends Controller
                 . "📅 Data: {$dateFmt}\n"
                 . "🕐 Horário: {$timeFmt}"
                 . ($meetLink ? "\n\n🔗 Link da reunião:\n{$meetLink}" : "");
-            try { WhatsappNotifier::sendToPhone($phone, $waMsg, $name); } catch (\Throwable $e) {}
+            $waError = $this->deliverInviteWhatsapp($phone, $waMsg, $name, (string) ($c['jid'] ?? ''));
+            $phoneResults[$phone] = $results[$i]['whatsapp'] = ['sent' => $waError === '', 'to' => $phone, 'reason' => $waError];
+        }
+        foreach ($results as $r) {
+            if ($r['email']['sent'] && $r['whatsapp']['sent']) continue;
+            Logger::warning('agenda: convite não chegou a todos os canais do cliente', ['meeting' => $meetingId,
+                'email' => $r['email']['reason'], 'whatsapp' => $r['whatsapp']['reason']]);
+        }
+        return $results;
+    }
+
+    /** Envia o convite por e-mail. @return string '' = enviado; senão, o motivo */
+    protected function deliverInviteEmail(string $to, string $subject, string $body): string
+    {
+        try {
+            return Mailer::send($to, $subject, $body) ? '' : (Mailer::lastError() ?: 'falha no envio');
+        } catch (\Throwable $e) {
+            Logger::exception($e, ['ctx' => 'agenda/convite-email']);
+            return 'falha no envio';
+        }
+    }
+
+    /** Envia o convite por WhatsApp. @return string '' = enviado; senão, o motivo */
+    protected function deliverInviteWhatsapp(string $phone, string $message, string $name, string $jid): string
+    {
+        try {
+            return WhatsappNotifier::sendToPhone($phone, $message, $name, $jid ?: null) ? '' : (WhatsappNotifier::lastError() ?: 'falha no envio');
+        } catch (\Throwable $e) {
+            Logger::exception($e, ['ctx' => 'agenda/convite-whatsapp']);
+            return 'falha no envio';
         }
     }
 
@@ -1054,7 +1101,8 @@ class AgendaController extends Controller
                 if ($primary['contact_id']) $escalar['contact_id'] = (int) $primary['contact_id'];
                 if ($primary['name']  !== '') $escalar['client_name']  = $primary['name'];
                 if ($primary['phone'] !== '') $escalar['client_phone'] = $primary['phone'];
-                if ($primary['email'] !== '') $escalar['client_email'] = $primary['email'];
+                if (is_array($_POST['client_email'] ?? null)) $escalar['client_email'] = $primary['email'] ?: null;
+                elseif ($primary['email'] !== '') $escalar['client_email'] = $primary['email'];
                 if (!empty($escalar)) { try { $this->model->update($id, $escalar); } catch (\Throwable $e) {} }
             }
         }
@@ -1119,9 +1167,10 @@ class AgendaController extends Controller
         $existingLink = $meeting['meet_link'] ?? '';
         $linkIsNativeRoom = VideoRoomRules::isNativeRoomLink($existingLink);
         $meetingMode = AgendaRules::resolveMeetingMode($_POST['meeting_mode'] ?? '', $existingLink, $linkIsNativeRoom);
+        $invite = null;
         if (!empty($data['meeting_at'])
             && AgendaRules::shouldCreateGoogleEvent($meetingMode, $meeting['google_event_id'] ?? '')) {
-            $this->createGoogleEventAndInvites($id);
+            $invite = AgendaRules::inviteSummary($this->createGoogleEventAndInvites($id));
         }
 
         // Se o status mudou para "cancelada" e há evento no Google, remove o evento se solicitado
@@ -1138,7 +1187,7 @@ class AgendaController extends Controller
             }
         }
 
-        $this->json(['success' => true, 'meeting' => $this->model->findById($id)]);
+        $this->json(['success' => true, 'meeting' => $this->model->findById($id), 'invite' => $invite]);
     }
 
     // API: verifica se a integração Google está configurada/funcionando

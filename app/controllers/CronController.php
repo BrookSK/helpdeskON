@@ -512,15 +512,6 @@ class CronController extends Controller
             $byEmail[$r['email']] = (int) $r['contact_id'];
         }
 
-        // Descobre se o schema novo (cursor de UID) está disponível.
-        $hasCursor = false;
-        try {
-            $hasCursor = (bool) $db->fetch(
-                "SELECT 1 FROM information_schema.COLUMNS
-                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'email_accounts' AND COLUMN_NAME = 'last_imap_uid'"
-            );
-        } catch (\Throwable $e) { $hasCursor = false; }
-
         foreach ($accounts as $acc) {
             try {
                 $reader = new ImapReader($acc);
@@ -531,103 +522,152 @@ class CronController extends Controller
                     continue;
                 }
 
-                $cursor = $hasCursor ? (int) ($acc['last_imap_uid'] ?? 0) : 0;
-                $msgs = $reader->fetchRepliesSince($cursor, 80);
-                $maxUid = $cursor;
-                // E-mails de remetentes fora das sequências ativas: se o remetente
-                // for um lead, vão só para o histórico do card (ver abaixo).
-                $outsideSequences = [];
-
-                foreach ($msgs as $m) {
-                    $uid = (int) ($m['uid'] ?? 0);
-                    if ($uid > $maxUid) $maxUid = $uid;
-
-                    // Classifica por cabeçalho: ruído (auto-reply/bulk/bounce),
-                    // match (token casado com nosso envio) ou sem âncora.
-                    // E-mail devolvido (endereço não existe etc.): tira o lead das
-                    // sequências e bloqueia novos envios. Nunca vira "resposta".
-                    if (EmailBounceRules::isBounce($m)) {
-                        try { $emailSvc->processBounce($m, $reader->fetchBounceText($uid), (int) $acc['id']); }
-                        catch (\Throwable $e) { Logger::error('detectReplies bounce', ['uid' => $uid, 'error' => $e->getMessage()]); }
-                        continue;
-                    }
-
-                    $verdict = EmailReplyRules::classify($m);
-
-                    if ($verdict['result'] === EmailReplyRules::NOISE) {
-                        continue; // ignora auto-resposta/bulk
-                    }
-
-                    if ($verdict['result'] === EmailReplyRules::MATCH && !empty($verdict['token'])) {
-                        // Resposta REAL casada por token. Puxa o snippet do corpo
-                        // e registra (dedupe por UID dentro do service).
-                        $m['snippet'] = $reader->fetchSnippet($uid, 600);
-                        $m['reply_text'] = $reader->fetchReplyText($uid);
-                        if ($emailSvc->registerMatchedReply($m, $verdict['token'], (int) $acc['id'])) {
-                            $processed++;
-                        }
-                        continue;
-                    }
-
-                    // UNMATCHED: sem âncora nossa. Só considera como resposta se for
-                    // um lead em sequência ativa E não for ruído — fallback legado
-                    // para e-mails enviados ANTES do carimbo de token. Bem mais
-                    // restrito que o antigo (exige lead ativo + filtro de ruído).
-                    $fromEmail = strtolower(trim((string) ($m['from_email'] ?? '')));
-                    if ($fromEmail !== '' && isset($byEmail[$fromEmail])) {
-                        $contactId = $byEmail[$fromEmail];
-                        // Só se houver envio nosso anterior a esta mensagem (evita
-                        // tratar um e-mail espontâneo como "resposta").
-                        $lastSent = $db->fetch(
-                            "SELECT sent_at FROM email_messages WHERE contact_id = ? AND direction='outbound' AND sent_at IS NOT NULL ORDER BY sent_at DESC LIMIT 1",
-                            [$contactId]
-                        );
-                        $lastSentTs = $lastSent && $lastSent['sent_at'] ? strtotime($lastSent['sent_at']) : 0;
-                        $msgTs = !empty($m['date']) ? strtotime($m['date']) : 0;
-                        if ($lastSentTs > 0 && $msgTs >= $lastSentTs) {
-                            // Guarda o texto no histórico do card antes de tratar a resposta.
-                            $m['reply_text'] = $reader->fetchReplyText($uid);
-                            $emailSvc->recordLeadEmail($m, $contactId, (int) $acc['id']);
-                            $emailSvc->registerReply($contactId, $m['subject'] ?? null);
-                            $processed++;
-                        }
-                    } elseif ($fromEmail !== '') {
-                        $outsideSequences[$uid] = $m;
-                    }
-                }
-
-                // Lead que não está em sequência ativa escreveu (ex.: respondeu a
-                // uma resposta enviada pela Caixa de entrada): grava só no histórico
-                // do card. Fica fora da triagem porque esse lead não tem sequência rodando.
-                if ($outsideSequences) {
-                    $emails = array_values(array_unique(array_map(fn($x) => strtolower(trim((string) $x['from_email'])), $outsideSequences)));
-                    $leadByEmail = [];
-                    foreach (array_chunk($emails, 200) as $chunk) {
-                        $ph = implode(',', array_fill(0, count($chunk), '?'));
-                        foreach ($db->fetchAll(
-                            "SELECT id, LOWER(lead_email) AS email FROM whatsapp_contacts
-                             WHERE lead_email IN ($ph) AND COALESCE(is_group,0) = 0 ORDER BY id ASC",
-                            $chunk
-                        ) as $r) {
-                            $leadByEmail[$r['email']] = (int) $r['id']; // cadastro mais recente vence
-                        }
-                    }
-                    foreach ($outsideSequences as $uid => $m) {
-                        $cid = $leadByEmail[strtolower(trim((string) $m['from_email']))] ?? null;
-                        if (!$cid) continue; // remetente não é lead: não guarda nada
-                        $m['reply_text'] = $reader->fetchReplyText($uid);
-                        $emailSvc->recordLeadEmail($m, $cid, (int) $acc['id']);
-                    }
-                }
-
-                // Avança o cursor da conta para não reprocessar as mesmas mensagens.
-                if ($hasCursor && $maxUid > $cursor) {
-                    $db->update('email_accounts', ['last_imap_uid' => $maxUid], 'id = ?', [(int) $acc['id']]);
-                }
-
+                $processed += $this->processMailbox($reader, $acc, $byEmail, $emailSvc);
                 $reader->disconnect();
             } catch (\Throwable $e) {
                 Logger::error('detectReplies', ['account' => $acc['id'] ?? null, 'error' => $e->getMessage()]);
+            }
+        }
+        return $processed;
+    }
+
+    /** Mensagens por lote: o ponto de leitura é gravado ao fim de cada um. */
+    const MAILBOX_BATCH = 20;
+    /** Teto por caixa em cada execução (mensagens e segundos); o resto fica para a próxima. */
+    const MAILBOX_MAX = 400;
+    const MAILBOX_SECONDS = 90;
+
+    /**
+     * Lê as mensagens novas de uma caixa, em lotes. Antes o ponto de leitura só era
+     * gravado no fim: se a execução fosse interrompida numa caixa movimentada, as mesmas
+     * mensagens eram relidas para sempre e as devoluções mais novas nunca eram vistas.
+     * @param ImapReader $reader já conectado
+     * @return int respostas processadas
+     */
+    private function processMailbox($reader, array $acc, array $byEmail, EmailMessageService $emailSvc): int
+    {
+        $accId = (int) $acc['id'];
+        $hasCursor = array_key_exists('last_imap_uid', $acc);
+        $cursor = $hasCursor ? (int) $acc['last_imap_uid'] : 0;
+
+        if ($cursor > 0) {
+            $next = $reader->uidNext();
+            if ($next > 0 && $next <= $cursor) {
+                Logger::warning('detectReplies: caixa recriada no servidor; leitura recomeça pelas mensagens recentes',
+                    ['account' => $accId, 'cursor' => $cursor, 'uidnext' => $next]);
+                $cursor = 0;
+            }
+        }
+
+        $processed = 0;
+        $read = 0;
+        $start = time();
+        // Sem ponto de leitura: só as mais recentes. Com ele: lotes até acabar ou bater o teto.
+        $first = $cursor === 0;
+        $batches = $first ? array_chunk($reader->fetchRepliesSince(0, 80), self::MAILBOX_BATCH) : [];
+        while (true) {
+            $msgs = $first ? array_shift($batches) : $reader->fetchRepliesSince($cursor, self::MAILBOX_BATCH);
+            if ($msgs) $processed += $this->processMailboxMessages($reader, $msgs, $accId, $byEmail, $emailSvc);
+
+            $last = $msgs ? max(array_map(fn($m) => (int) ($m['uid'] ?? 0), $msgs)) : 0;
+            // UIDs que o servidor não deixou ler também contam, senão a leitura para neles.
+            if (!$first || !$batches) $last = max($last, $reader->lastScannedUid());
+            if ($last <= $cursor) break;
+            $cursor = $last;
+            if ($hasCursor) Database::getInstance()->update('email_accounts', ['last_imap_uid' => $cursor], 'id = ?', [$accId]);
+
+            $read += count($msgs ?: []);
+            if ($first && !$batches) break;
+            if ($read >= self::MAILBOX_MAX || time() - $start >= self::MAILBOX_SECONDS) break;
+        }
+        return $processed;
+    }
+
+    /** Trata um lote de mensagens recebidas (respostas, devoluções e histórico do lead). */
+    private function processMailboxMessages($reader, array $msgs, int $accId, array $byEmail, EmailMessageService $emailSvc): int
+    {
+        $db = Database::getInstance();
+        $processed = 0;
+        // E-mails de remetentes fora das sequências ativas: se o remetente
+        // for um lead, vão só para o histórico do card (ver abaixo).
+        $outsideSequences = [];
+
+        foreach ($msgs as $m) {
+            $uid = (int) ($m['uid'] ?? 0);
+            try {
+                // E-mail devolvido (endereço não existe etc.): tira o lead das
+                // sequências e bloqueia novos envios. Nunca vira "resposta".
+                if (EmailBounceRules::isBounce($m)) {
+                    $r = $emailSvc->processBounce($m, $reader->fetchBounceText($uid), $accId);
+                    if ($r['email'] === null) {
+                        Logger::warning('detectReplies: devolução sem envio correspondente', ['account' => $accId, 'uid' => $uid, 'motivo' => $r['reason']]);
+                    }
+                    continue;
+                }
+
+                // Classifica por cabeçalho: ruído (auto-reply/bulk), match (token
+                // casado com nosso envio) ou sem âncora.
+                $verdict = EmailReplyRules::classify($m);
+                if ($verdict['result'] === EmailReplyRules::NOISE) continue;
+
+                if ($verdict['result'] === EmailReplyRules::MATCH && !empty($verdict['token'])) {
+                    // Resposta REAL casada por token. Puxa o snippet do corpo
+                    // e registra (dedupe dentro do service).
+                    $m['snippet'] = $reader->fetchSnippet($uid, 600);
+                    $m['reply_text'] = $reader->fetchReplyText($uid);
+                    if ($emailSvc->registerMatchedReply($m, $verdict['token'], $accId)) $processed++;
+                    continue;
+                }
+
+                // UNMATCHED: sem âncora nossa. Só considera como resposta se for
+                // um lead em sequência ativa E não for ruído — fallback legado
+                // para e-mails enviados ANTES do carimbo de token.
+                $fromEmail = strtolower(trim((string) ($m['from_email'] ?? '')));
+                if ($fromEmail !== '' && isset($byEmail[$fromEmail])) {
+                    $contactId = $byEmail[$fromEmail];
+                    // Só se houver envio nosso anterior a esta mensagem (evita
+                    // tratar um e-mail espontâneo como "resposta").
+                    $lastSent = $db->fetch(
+                        "SELECT sent_at FROM email_messages WHERE contact_id = ? AND direction='outbound' AND sent_at IS NOT NULL ORDER BY sent_at DESC LIMIT 1",
+                        [$contactId]
+                    );
+                    $lastSentTs = $lastSent && $lastSent['sent_at'] ? strtotime($lastSent['sent_at']) : 0;
+                    $msgTs = !empty($m['date']) ? strtotime($m['date']) : 0;
+                    if ($lastSentTs > 0 && $msgTs >= $lastSentTs && !$emailSvc->inboundExists($m, $accId)) {
+                        // Guarda o texto no histórico do card antes de tratar a resposta.
+                        $m['reply_text'] = $reader->fetchReplyText($uid);
+                        $emailSvc->recordLeadEmail($m, $contactId, $accId);
+                        $emailSvc->registerReply($contactId, $m['subject'] ?? null);
+                        $processed++;
+                    }
+                } elseif ($fromEmail !== '') {
+                    $outsideSequences[$uid] = $m;
+                }
+            } catch (\Throwable $e) {
+                // Uma mensagem com problema não impede a leitura das outras.
+                Logger::error('detectReplies mensagem', ['account' => $accId, 'uid' => $uid, 'error' => $e->getMessage()]);
+            }
+        }
+
+        // Lead que não está em sequência ativa escreveu (ex.: respondeu a
+        // uma resposta enviada pela Caixa de entrada): grava só no histórico
+        // do card. Fica fora da triagem porque esse lead não tem sequência rodando.
+        if ($outsideSequences) {
+            $emails = array_values(array_unique(array_map(fn($x) => strtolower(trim((string) $x['from_email'])), $outsideSequences)));
+            $ph = implode(',', array_fill(0, count($emails), '?'));
+            $leadByEmail = [];
+            foreach ($db->fetchAll(
+                "SELECT id, LOWER(lead_email) AS email FROM whatsapp_contacts
+                 WHERE lead_email IN ($ph) AND COALESCE(is_group,0) = 0 ORDER BY id ASC",
+                $emails
+            ) as $r) {
+                $leadByEmail[$r['email']] = (int) $r['id']; // cadastro mais recente vence
+            }
+            foreach ($outsideSequences as $uid => $m) {
+                $cid = $leadByEmail[strtolower(trim((string) $m['from_email']))] ?? null;
+                if (!$cid) continue; // remetente não é lead: não guarda nada
+                $m['reply_text'] = $reader->fetchReplyText($uid);
+                $emailSvc->recordLeadEmail($m, $cid, $accId);
             }
         }
         return $processed;

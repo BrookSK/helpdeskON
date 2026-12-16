@@ -398,13 +398,7 @@ class EmailMessageService
 
         // Dedupe por (conta, UID): se já gravamos esta mensagem inbound, ignora.
         $uid = (int) ($msg['uid'] ?? 0);
-        if ($uid > 0 && $accountId) {
-            $dup = $this->db->fetch(
-                "SELECT id FROM email_messages WHERE email_account_id = ? AND imap_uid = ? AND direction='inbound' LIMIT 1",
-                [$accountId, $uid]
-            );
-            if ($dup) return false;
-        }
+        if ($this->inboundExists($msg, $accountId)) return false;
 
         $snippet = trim((string) ($msg['snippet'] ?? ''));
         $now = date('Y-m-d H:i:s');
@@ -459,6 +453,30 @@ class EmailMessageService
     }
 
     /**
+     * Esta mensagem recebida já foi gravada? Vale o Message-ID; o UID só decide quando um
+     * dos lados não tem Message-ID (se a caixa foi recriada, o UID antigo passa a ser de
+     * outra mensagem).
+     */
+    public function inboundExists(array $msg, $accountId): bool
+    {
+        if (!$accountId) return false;
+        $mid = (string) $this->clip(trim((string) ($msg['message_id'] ?? '')), 255);
+        try {
+            if ($mid !== '' && $this->db->fetch(
+                "SELECT id FROM email_messages WHERE email_account_id = ? AND message_id = ? AND direction='inbound' LIMIT 1",
+                [$accountId, $mid]
+            )) return true;
+            $uid = (int) ($msg['uid'] ?? 0);
+            if ($uid <= 0) return false;
+            $sql = "SELECT id FROM email_messages WHERE email_account_id = ? AND imap_uid = ? AND direction='inbound'";
+            if ($mid !== '') $sql .= " AND COALESCE(message_id, '') = ''";
+            return (bool) $this->db->fetch($sql . " LIMIT 1", [$accountId, $uid]);
+        } catch (\Throwable $e) {
+            return false; // schema antigo, sem as colunas: segue como se fosse nova
+        }
+    }
+
+    /**
      * Guarda no histórico do lead um e-mail que ELE mandou e que não responde a
      * um envio rastreado (ex.: resposta a uma resposta enviada pela Caixa de
      * entrada). É só registro para a aba "E-mails" do card no CRM: não pontua,
@@ -472,13 +490,7 @@ class EmailMessageService
     {
         $uid = (int) ($msg['uid'] ?? 0);
         try {
-            if ($uid > 0 && $accountId) {
-                $dup = $this->db->fetch(
-                    "SELECT id FROM email_messages WHERE email_account_id = ? AND imap_uid = ? AND direction='inbound' LIMIT 1",
-                    [$accountId, $uid]
-                );
-                if ($dup) return false;
-            }
+            if ($this->inboundExists($msg, $accountId)) return false;
             $text = trim((string) ($msg['reply_text'] ?? ''));
             $this->db->insert('email_messages', [
                 'contact_id' => $contactId,

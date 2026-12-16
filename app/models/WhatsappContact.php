@@ -248,7 +248,10 @@ class WhatsappContact
 
         // Arquivados no CRM (campo dedicado — não afeta o arquivamento do chat).
         // Por padrão só mostra ativos; com 'archived' mostra só os arquivados.
-        if (!empty($filters['archived'])) {
+        // Ação sobre leads marcados (any_state): a aba não importa, vale o que foi marcado.
+        if (!empty($filters['any_state'])) {
+            // sem condição de arquivado/descadastrado
+        } elseif (!empty($filters['archived'])) {
             $w[] = "c.crm_archived = 1";
         } else {
             $w[] = "COALESCE(c.crm_archived, 0) = 0";

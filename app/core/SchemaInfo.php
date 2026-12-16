@@ -15,12 +15,14 @@ class SchemaInfo
         $key = strtolower($table . '.' . $column);
         if (array_key_exists($key, self::$cache)) return self::$cache[$key];
         try {
-            $r = Database::getInstance()->fetch(
-                "SELECT COUNT(*) c FROM information_schema.COLUMNS
-                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?",
-                [$table, $column]
-            );
-            self::$cache[$key] = ((int) ($r['c'] ?? 0) > 0);
+            // SHOW COLUMNS só exige acesso à própria tabela (em produção o usuário do
+            // banco pode não ter acesso ao information_schema).
+            $name = preg_replace('/[^A-Za-z0-9_]/', '', $table);
+            $found = false;
+            foreach (Database::getInstance()->fetchAll("SHOW COLUMNS FROM `{$name}`") as $r) {
+                if (strcasecmp((string) $r['Field'], $column) === 0) { $found = true; break; }
+            }
+            self::$cache[$key] = $found;
         } catch (\Throwable $e) {
             self::$cache[$key] = false;
         }

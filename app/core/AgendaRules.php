@@ -282,4 +282,29 @@ class AgendaRules
         if ($mode !== 'room') return false;
         return trim((string) $meetLink) === '';
     }
+
+    /**
+     * Texto do resultado do convite, uma linha por cliente.
+     *
+     * @param array $results [['name'=>, 'email'=>['sent'=>bool,'to'=>,'reason'=>], 'whatsapp'=>[...]], ...]
+     * @return array{ok:bool, text:string} ok = todos receberam pelos dois canais
+     */
+    public static function inviteSummary(array $results): array
+    {
+        $ok = true;
+        $lines = [];
+        foreach ($results as $r) {
+            $parts = [];
+            foreach (['email' => 'e-mail', 'whatsapp' => 'WhatsApp'] as $k => $label) {
+                if (!empty($r[$k]['sent'])) {
+                    $parts[] = $label . ' enviado (' . $r[$k]['to'] . ')';
+                } else {
+                    $ok = false;
+                    $parts[] = $label . ' NÃO enviado: ' . (($r[$k]['reason'] ?? '') ?: 'falha no envio');
+                }
+            }
+            $lines[] = $r['name'] . ': ' . implode('; ', $parts) . '.';
+        }
+        return ['ok' => $ok, 'text' => implode("\n", $lines)];
+    }
 }

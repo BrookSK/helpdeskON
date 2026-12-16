@@ -9,6 +9,14 @@
  */
 class WhatsappNotifier
 {
+    /** Por que o último sendToPhone não enviou, em português ('' = enviou). */
+    private static $lastError = '';
+
+    public static function lastError(): string
+    {
+        return self::$lastError;
+    }
+
     /**
      * Envia uma mensagem de texto para um grupo de WhatsApp pelo seu remote_jid.
      * Localiza a instância do grupo (a mesma usada no chat) e dispara via EvolutionApi.
@@ -129,14 +137,19 @@ class WhatsappNotifier
      * no histórico do chat (whatsapp_messages), para aparecer na janela do chat.
      * Cria/atualiza o contato se necessário.
      *
-     * @return bool sucesso
+     * @param string|null $contactJid JID da conversa do lead, quando conhecido (também é conferido)
+     * @return bool sucesso (o motivo da falha fica em lastError())
      */
-    public static function sendToPhone($phone, $message, $contactName = null)
+    public static function sendToPhone($phone, $message, $contactName = null, $contactJid = null)
     {
+        self::$lastError = '';
         if (empty($phone) || empty($message)) {
+            self::$lastError = 'sem telefone';
             return false;
         }
         if (self::isSendBlocked($phone)) {
+            self::$lastError = TicketNotificationService::externalAlertsDisabled()
+                ? 'envio desligado no ambiente de teste' : 'o número é de um usuário inativo do sistema';
             return false;
         }
 
@@ -151,22 +164,32 @@ class WhatsappNotifier
             $instance = $db->fetch("SELECT * FROM whatsapp_instances WHERE is_default = 1 LIMIT 1");
         }
         if (!$instance) {
+            self::$lastError = 'nenhuma conta de WhatsApp padrão configurada';
             self::log("NENHUMA INSTANCIA PADRAO configurada para phone={$phone}. Defina uma instância padrão em /whatsapp.");
             return false;
         }
 
         $api = EvolutionApi::fromInstance($instance['id']);
         if (!$api) {
+            self::$lastError = 'conta de WhatsApp padrão indisponível';
             self::log("SEM API para instancia padrao={$instance['id']} phone={$phone}");
             return false;
         }
 
-        // Normalizar o número para JID individual
-        $jid = $api->normalizeJid($api->normalizeNumber($phone));
+        // Número com o 55 e com/sem o 9, conferido no WhatsApp (mesma regra das sequências).
+        $isJid = strpos((string) $phone, '@') !== false;
+        $target = WhatsappTargetResolver::resolve($api, (string) ($contactJid ?: ($isJid ? $phone : '')), $isJid ? null : (string) $phone);
+        $jid = $target['jid'];
+        if ($target['exists'] === false) {
+            self::$lastError = 'o número ' . (implode(' / ', $target['checked']) ?: $phone) . ' não tem WhatsApp';
+            self::log("NUMERO SEM WHATSAPP phone={$phone} consultados=" . implode(',', $target['checked']));
+            return false;
+        }
 
         try {
             $result = $api->sendText($jid, $message);
         } catch (Exception $e) {
+            self::$lastError = 'falha de comunicação com o WhatsApp';
             self::log("EXCECAO sendText phone={$phone} jid={$jid} instance={$instance['id']}: " . $e->getMessage());
             return false;
         }
@@ -174,6 +197,7 @@ class WhatsappNotifier
         // Falha reportada pela Evolution (ex.: Connection Closed): NÃO grava no chat.
         // A instância padrão está desconectada/instável — precisa reconectar em /whatsapp.
         if (!empty($result['error'])) {
+            self::$lastError = 'a conta de WhatsApp padrão recusou o envio (confira se está conectada)';
             self::log("FALHA ENVIO phone={$phone} jid={$jid} instance={$instance['id']}"
                 . " http=" . ($result['http_code'] ?? '?')
                 . " msg=" . ($result['message'] ?? '')
@@ -183,6 +207,7 @@ class WhatsappNotifier
 
         // Envio aceito exige a chave da mensagem (result.key). Sem ela, não confirma.
         if (empty($result['key'])) {
+            self::$lastError = 'o WhatsApp não confirmou o envio';
             self::log("ENVIO NAO CONFIRMADO (sem key) phone={$phone} jid={$jid} instance={$instance['id']} resp=" . json_encode($result));
             return false;
         }

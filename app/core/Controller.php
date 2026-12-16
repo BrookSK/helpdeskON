@@ -23,7 +23,8 @@ class Controller
     {
         http_response_code($code);
         header('Content-Type: application/json');
-        echo json_encode($data);
+        // Texto com bytes inválidos (ex.: e-mail recebido) não pode zerar a resposta inteira.
+        echo json_encode($data, JSON_INVALID_UTF8_SUBSTITUTE);
         exit;
     }
 

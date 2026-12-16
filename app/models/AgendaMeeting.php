@@ -17,7 +17,8 @@ class AgendaMeeting
     {
         return $this->db->fetch(
             "SELECT m.*, u.name AS assigned_name, c.name AS created_by_name,
-                    wc.contact_name AS crm_contact_name, wc.phone AS crm_contact_phone
+                    wc.contact_name AS crm_contact_name, wc.phone AS crm_contact_phone,
+                    wc.lead_email AS crm_contact_email
              FROM agenda_meetings m
              LEFT JOIN users u ON m.assigned_to = u.id
              LEFT JOIN users c ON m.created_by = c.id
@@ -308,7 +309,8 @@ class AgendaMeeting
             "SELECT mc.id, mc.contact_id, mc.position,
                     COALESCE(NULLIF(mc.client_name, ''),  wc.contact_name) AS name,
                     COALESCE(NULLIF(mc.client_phone, ''), wc.phone)        AS phone,
-                    mc.client_email AS email
+                    COALESCE(NULLIF(mc.client_email, ''), wc.lead_email)   AS email,
+                    wc.remote_jid AS jid
              FROM agenda_meeting_clients mc
              LEFT JOIN whatsapp_contacts wc ON mc.contact_id = wc.id
              WHERE mc.meeting_id = ?
@@ -330,6 +332,7 @@ class AgendaMeeting
                 'name'  => trim((string) ($r['name'] ?? '')),
                 'email' => trim((string) ($r['email'] ?? '')),
                 'phone' => preg_replace('/\D/', '', trim((string) ($r['phone'] ?? ''))),
+                'jid'   => (string) ($r['jid'] ?? ''),
             ];
         }, $rows);
     }

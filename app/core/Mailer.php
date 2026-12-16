@@ -2,6 +2,22 @@
 
 class Mailer
 {
+    /** Por que o último send() não enviou, em português ('' = enviou). */
+    private static $lastError = '';
+
+    public static function lastError(): string
+    {
+        return self::$lastError;
+    }
+
+    /** Registra o motivo (antes o envio falhava sem nenhum rastro) e devolve false. */
+    private static function fail(string $reason, $to, string $detail = ''): bool
+    {
+        self::$lastError = $reason;
+        Logger::error('[Mailer] ' . $reason, ['to' => $to, 'resposta' => trim($detail)]);
+        return false;
+    }
+
     /**
      * Envia email usando SMTP configurado no sistema.
      * Usa fsockopen para conexão SMTP direta (sem dependências externas).
@@ -29,6 +45,12 @@ class Mailer
      */
     public static function send($to, $subject, $htmlBody, array $attachments = [])
     {
+        self::$lastError = '';
+        $to = trim((string) $to);
+        if (TicketNotificationService::externalAlertsDisabled()) {
+            self::$lastError = 'envio desligado no ambiente de teste';
+            return false;
+        }
         $host = Config::get('smtp_host');
         $port = Config::get('smtp_port', '587');
         $user = Config::get('smtp_username');
@@ -38,7 +60,11 @@ class Mailer
         $fromEmail = Config::get('smtp_from_email');
 
         if (empty($host) || empty($fromEmail)) {
-            return false;
+            return self::fail('servidor de e-mail do sistema não configurado', $to);
+        }
+        // Endereço vira comando SMTP: só aceita um endereço válido.
+        if (!filter_var($to, FILTER_VALIDATE_EMAIL)) {
+            return self::fail('endereço de e-mail inválido', $to);
         }
 
         // Assinatura padrão em todo e-mail. Idempotente: não duplica se já houver
@@ -53,6 +79,7 @@ class Mailer
 
             if (!$socket) {
                 // Fallback para mail() nativo
+                Logger::error('[Mailer] não conectou ao SMTP; usando mail()', ['host' => $host, 'erro' => "{$errno} {$errstr}"]);
                 return self::sendViaMail($to, $subject, $htmlBody, $fromName, $fromEmail, $attachments);
             }
 
@@ -85,26 +112,36 @@ class Mailer
                 $authResponse = self::readResponse($socket);
                 if (substr($authResponse, 0, 3) !== '235') {
                     fclose($socket);
-                    return false;
+                    return self::fail('o servidor de e-mail recusou o usuário ou a senha', $to, $authResponse);
                 }
             }
 
             // MAIL FROM
             fwrite($socket, "MAIL FROM:<{$fromEmail}>\r\n");
-            self::readResponse($socket);
+            $r = self::readResponse($socket);
+            if (substr($r, 0, 1) !== '2') {
+                fclose($socket);
+                return self::fail('o servidor de e-mail recusou o remetente', $to, $r);
+            }
 
             // RCPT TO
             fwrite($socket, "RCPT TO:<{$to}>\r\n");
-            self::readResponse($socket);
+            $r = self::readResponse($socket);
+            if (substr($r, 0, 1) !== '2') {
+                fclose($socket);
+                return self::fail('o servidor de e-mail recusou o destinatário', $to, $r);
+            }
 
             // DATA
             fwrite($socket, "DATA\r\n");
             self::readResponse($socket);
 
             // Headers e body
-            $headers = "From: {$fromName} <{$fromEmail}>\r\n";
+            $domain = substr(strrchr($fromEmail, '@') ?: '@localhost', 1);
+            $headers = "From: " . self::encodeHeader($fromName) . " <{$fromEmail}>\r\n";
             $headers .= "To: {$to}\r\n";
-            $headers .= "Subject: {$subject}\r\n";
+            $headers .= "Subject: " . self::encodeHeader($subject) . "\r\n";
+            $headers .= "Message-ID: <" . bin2hex(random_bytes(16)) . "@{$domain}>\r\n";
             $headers .= "MIME-Version: 1.0\r\n";
             $headers .= "Date: " . date('r') . "\r\n";
             if (!empty($attachments)) {
@@ -112,8 +149,10 @@ class Mailer
                 $headers .= "Content-Type: multipart/mixed; boundary=\"{$boundary}\"\r\n\r\n";
                 $headers .= self::multipartBody($htmlBody, $attachments, $boundary);
             } else {
-                $headers .= "Content-Type: text/html; charset=UTF-8\r\n\r\n";
-                $headers .= $htmlBody . "\r\n";
+                // Base64: sem linha longa demais, sem linha só com "." e sem byte de 8 bits.
+                $headers .= "Content-Type: text/html; charset=UTF-8\r\n";
+                $headers .= "Content-Transfer-Encoding: base64\r\n\r\n";
+                $headers .= chunk_split(base64_encode($htmlBody));
             }
 
             fwrite($socket, $headers . ".\r\n");
@@ -122,11 +161,24 @@ class Mailer
             fwrite($socket, "QUIT\r\n");
             fclose($socket);
 
-            return substr($dataResponse, 0, 3) === '250';
+            if (substr($dataResponse, 0, 3) !== '250') {
+                return self::fail('o servidor de e-mail recusou a mensagem', $to, $dataResponse);
+            }
+            return true;
 
         } catch (Exception $e) {
             return self::sendViaMail($to, $subject, $htmlBody, $fromName, $fromEmail, $attachments);
         }
+    }
+
+    /** Cabeçalho com acento vai codificado (RFC 2047) e nunca com quebra de linha. */
+    private static function encodeHeader($value): string
+    {
+        $v = trim(preg_replace('/[\r\n]+/', ' ', (string) $value));
+        if (!preg_match('/[^\x20-\x7E]/', $v)) return $v;
+        $parts = [];
+        foreach (mb_str_split($v, 15, 'UTF-8') as $p) $parts[] = '=?UTF-8?B?' . base64_encode($p) . '?=';
+        return implode("\r\n ", $parts);
     }
 
     /** Monta o corpo multipart/mixed (HTML + anexos em base64). */
@@ -135,8 +187,8 @@ class Mailer
         $nl = "\r\n";
         $body = "--{$boundary}{$nl}";
         $body .= "Content-Type: text/html; charset=UTF-8{$nl}";
-        $body .= "Content-Transfer-Encoding: 8bit{$nl}{$nl}";
-        $body .= $htmlBody . $nl . $nl;
+        $body .= "Content-Transfer-Encoding: base64{$nl}{$nl}";
+        $body .= chunk_split(base64_encode($htmlBody)) . $nl;
         foreach ($attachments as $att) {
             $name = (string)($att['name'] ?? 'arquivo');
             $mime = (string)($att['mime'] ?? 'application/octet-stream');
@@ -172,7 +224,8 @@ class Mailer
                 "From: {$fromName} <{$fromEmail}>",
                 "Reply-To: {$fromEmail}",
             ]);
-            return @mail($to, $subject, self::multipartBody($htmlBody, $attachments, $boundary), $headers);
+            return @mail($to, self::encodeHeader($subject), self::multipartBody($htmlBody, $attachments, $boundary), $headers)
+                ?: self::fail('não foi possível conectar ao servidor de e-mail', $to);
         }
         $headers = implode("\r\n", [
             "MIME-Version: 1.0",
@@ -180,7 +233,8 @@ class Mailer
             "From: {$fromName} <{$fromEmail}>",
             "Reply-To: {$fromEmail}",
         ]);
-        return @mail($to, $subject, $htmlBody, $headers);
+        return @mail($to, self::encodeHeader($subject), $htmlBody, $headers)
+            ?: self::fail('não foi possível conectar ao servidor de e-mail', $to);
     }
 
     /**
