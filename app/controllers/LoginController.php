@@ -50,7 +50,10 @@ class LoginController extends Controller
             // Auditoria: registrar o login
             ActivityLogger::logLogin($user['id'], 'password');
 
-            $this->redirect('dashboard');
+            // Volta para o endereço que a pessoa tentou abrir antes de entrar.
+            $intended = $_SESSION['intended_url'] ?? null;
+            unset($_SESSION['intended_url']);
+            $this->redirect($intended ?: 'dashboard');
         } else {
             flash('error', 'Email ou senha inválidos.');
             $this->redirect('login');

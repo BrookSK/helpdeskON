@@ -46,6 +46,13 @@ class ZernioPublisher
 
         $post = $res['data']['post'] ?? $res['data'];
         $postId = $post['id'] ?? ($post['_id'] ?? null);
+
+        // O envio roda em segundo plano: se alguém pediu ajustes, rejeitou ou excluiu o
+        // item nesse meio-tempo, o post não pode ir ao ar.
+        if (!self::stillApproved($items, $itemId)) {
+            if ($postId) $api->deletePost($postId);
+            return ['ok' => false, 'error' => 'O item mudou de situação durante o envio; o agendamento foi cancelado.', 'cancelled' => true];
+        }
         $remote = ZernioRules::mapRemoteStatus($post['status'] ?? 'scheduled') ?? 'agendado';
         $update = [
             'status' => $remote === 'falhou' ? 'falhou' : $remote,
@@ -76,8 +83,15 @@ class ZernioPublisher
         return ['ok' => true, 'error' => null];
     }
 
+    private static function stillApproved(MarketingItem $items, int $id): bool
+    {
+        $now = $items->findById($id);
+        return $now && in_array($now['status'], ['aprovado', 'falhou'], true);
+    }
+
     private static function fail(MarketingItem $items, array $item, ?int $actorId, string $msg): array
     {
+        if (!self::stillApproved($items, (int) $item['id'])) return ['ok' => false, 'error' => $msg, 'cancelled' => true];
         $items->update($item['id'], ['status' => 'falhou', 'zernio_error' => mb_substr($msg, 0, 1000)]);
         $items->addHistory($item['id'], $actorId, 'failed', $msg);
         return ['ok' => false, 'error' => $msg];

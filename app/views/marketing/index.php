@@ -27,6 +27,7 @@ $socialNetworks = ['Instagram', 'Facebook', 'LinkedIn', 'TikTok', 'YouTube', 'X 
         <div class="d-flex gap-2">
             <?php if ($isAdmin): ?>
             <button class="btn btn-outline-secondary btn-sm" onclick="openZernioModal()" title="Contas Zernio e regras de aprovação"><i class="bi bi-plug"></i> Contas Zernio</button>
+            <button class="btn btn-outline-secondary btn-sm" onclick="openAlertsModal()" title="Quem recebe WhatsApp quando um post espera aprovação"><i class="bi bi-bell"></i> Avisos de aprovação</button>
             <button class="btn btn-outline-secondary btn-sm" onclick="openHolidaysModal()" title="Buscar datas comemorativas com IA"><i class="bi bi-stars"></i> Datas com IA</button>
             <?php endif; ?>
             <button class="btn btn-outline-primary btn-sm" onclick="openItemModal()" title="Demanda interna, sem publicar numa rede"><i class="bi bi-plus-lg"></i> Nova demanda</button>
@@ -180,6 +181,8 @@ function newPost(dayStr) {
     if (HAS_ZERNIO) { location.href = BASE + 'marketing/compose' + (dayStr ? '?date=' + dayStr : ''); return; }
     openItemModal(null, dayStr);
 }
+// Abre a tela de revisão (prévia + decisão) e lembra a aba para voltar a ela.
+function openReview(id) { location.href = `${BASE}marketing/review/${id}?from=${currentTab}`; }
 const IS_ADMIN = <?= $isAdmin ? 'true' : 'false' ?>;
 const CURRENT_USER_ID = <?= intval($user['id']) ?>;
 const STATUS_META = <?= json_encode($statusMeta) ?>;
@@ -331,7 +334,7 @@ function renderDayContent(dayStr) {
         // Ajustes solicitados: destaque amarelo (texto escuro) até ser reenviado
         const color = e.has_changes ? '#f5a623' : (STATUS_META[e.status] || ['', '#888'])[1];
         const txt = e.has_changes ? 'color:#3d2c00;' : '';
-        out += `<div class="cal-event" style="background:${color};${txt}" onclick="event.stopPropagation();openItemModal(${e.id})" title="${escapeAttr(e.title)}${e.has_changes ? ' — Ajustes solicitados' : ''}">${e.has_changes ? '⚠️ ' : ''}${escapeHtml(e.title)}</div>`;
+        out += `<div class="cal-event" style="background:${color};${txt}" onclick="event.stopPropagation();openReview(${e.id})" title="${escapeAttr(e.title)}${e.has_changes ? ' — Ajustes solicitados' : ''}">${e.has_changes ? '⚠️ ' : ''}${escapeHtml(e.title)}</div>`;
     });
     return out;
 }
@@ -442,7 +445,7 @@ function bulkAction(endpoint) {
             if (d.error) { alert(d.error); return; }
             let t = endpoint === 'bulkApprove' ? `${d.approved} aprovado(s)` : `${d.archived} arquivado(s)`;
             if (d.skipped) t += `, ${d.skipped} ignorado(s) (status não permite)`;
-            if (d.errors && d.errors.length) t += '\n\nFalhas na publicação:\n' + d.errors.join('\n');
+            if (d.publishing) t += `\n\n${d.publishing} em envio para as redes. Se alguma recusar, o post aparece em "Falhas".`;
             alert(t);
             afterItemChange();
         });
@@ -492,7 +495,7 @@ function loadReport() {
         document.getElementById('rep-body').innerHTML = rows.length ? rows.map(r => {
             const who = r.approved_by_name || (r.approval_type === 'dispensada' ? 'Automático' : (r.reviewed_by_name || '—'));
             const when = r.scheduled_at ? new Date(r.scheduled_at.replace(' ', 'T')).toLocaleString('pt-BR', {day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'}) : '—';
-            return `<tr style="cursor:pointer" onclick="openItemModal(${r.id})"><td>${escapeHtml(r.title)}</td><td>${escapeHtml(r.zernio_account_name || '')}</td><td>${when}</td><td>${escapeHtml(r.bucket_label)}</td><td>${escapeHtml(who)}</td><td>${escapeHtml(r.review_notes || r.zernio_error || '')}</td></tr>`;
+            return `<tr style="cursor:pointer" onclick="openReview(${r.id})"><td>${escapeHtml(r.title)}</td><td>${escapeHtml(r.zernio_account_name || '')}</td><td>${when}</td><td>${escapeHtml(r.bucket_label)}</td><td>${escapeHtml(who)}</td><td>${escapeHtml(r.review_notes || r.zernio_error || '')}</td></tr>`;
         }).join('') : '<tr><td colspan="6" class="text-muted text-center py-3">Nenhum item no período.</td></tr>';
     });
 }
@@ -568,7 +571,7 @@ function renderCardHtml(it) {
     else if (it.status === 'rejeitado') note = `<div class="mkt-note" style="background:#fde8e8;color:#8a1c1c;">Negado${it.review_notes ? ': ' + escapeHtml(it.review_notes) : ''}</div>`;
     else if (it.status === 'falhou') note = `<div class="mkt-note" style="background:#fde8e8;color:#8a1c1c;">Falhou: ${escapeHtml(it.zernio_error || 'erro ao publicar')}</div>`;
     else if (it.status === 'agendado') note = `<div class="mkt-note" style="background:#e3f0ff;color:#0d47a1;"><i class="bi bi-robot"></i> Programado para publicação automática via Zernio</div>`;
-    return `<div class="mkt-card" ${cardStyle} onclick="openItemModal(${it.id})">
+    return `<div class="mkt-card" ${cardStyle} onclick="openReview(${it.id})">
         <div class="d-flex justify-content-between align-items-start gap-2">
             <input type="checkbox" class="form-check-input mt-1 flex-shrink-0 mkt-sel" value="${it.id}" data-status="${it.status}" onclick="event.stopPropagation()" onchange="updateBulkBar()" aria-label="Selecionar">
             <h6 class="fw-semibold mb-0 flex-grow-1">${hasChanges ? '⚠️ ' : ''}${escapeHtml(it.title)}</h6>
@@ -599,8 +602,11 @@ function escapeHtml(s) { const d = document.createElement('div'); d.textContent 
 function escapeAttr(s) { return (s || '').replace(/'/g, "\\'").replace(/"/g, '&quot;'); }
 
 document.addEventListener('DOMContentLoaded', () => {
-    loadCalendar();
+    const q = new URLSearchParams(location.search);
+    const tab = q.get('tab');
+    switchMktTab(tab && document.querySelector(`#mkt-tabs [data-tab="${CSS.escape(tab)}"]`) ? tab : 'calendario');
     refreshApprovalCount();
+    if (/^\d+$/.test(q.get('item') || '')) openItemModal(q.get('item'));
 });
 </script>
 

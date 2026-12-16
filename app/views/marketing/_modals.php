@@ -765,7 +765,6 @@ function approveItem() {
     fetch(`${BASE}marketing/approve/${id}`, { method: 'POST', headers: {'X-Requested-With':'XMLHttpRequest'} })
         .then(r => r.json()).then(data => {
             if (data.error) { alert(data.error); return; }
-            if (data.publish_error) alert('Aprovado, mas a publicação na Zernio falhou: ' + data.publish_error);
             getItemModal().hide();
             afterItemChange();
         });
@@ -1017,6 +1016,40 @@ function generateHolidays() {
         .catch(() => { btn.disabled = false; btn.innerHTML = '<i class="bi bi-stars"></i> Gerar datas do ano'; result.innerHTML = '<span class="text-danger">Erro na requisição.</span>'; });
 }
 
+// ===== Avisos de aprovação (admin) =====
+function openAlertsModal() {
+    alertsMsg('');
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('alertsModal')).show();
+    fetch(`${BASE}marketing/approvalAlerts`, { headers: {'X-Requested-With':'XMLHttpRequest'} }).then(r => r.json()).then(renderAlerts)
+        .catch(() => alertsMsg('Não foi possível carregar.', 'danger'));
+}
+function alertsMsg(t, cls) { const el = document.getElementById('alerts-msg'); el.className = 'small text-' + (cls || 'muted'); el.textContent = t; }
+function renderAlerts(d) {
+    if (d.error) { alertsMsg(d.error, 'danger'); return; }
+    document.getElementById('alerts-reminders').checked = d.reminders;
+    document.getElementById('alerts-list').innerHTML = d.admins.map(a => `
+        <div class="form-check mb-2">
+            <input class="form-check-input alerts-admin" type="checkbox" id="al-${a.id}" value="${a.id}" ${a.receives ? 'checked' : ''}>
+            <label class="form-check-label small" for="al-${a.id}">${escapeHtml(a.name)}
+                ${a.phone ? `<span class="text-muted">${escapeHtml(a.phone)}</span>` : '<span class="text-danger">sem telefone: não recebe. Cadastre em Minha Conta ou no cadastro do usuário.</span>'}</label>
+        </div>`).join('');
+}
+function saveAlerts() {
+    const fd = new FormData();
+    document.querySelectorAll('.alerts-admin:checked').forEach(c => fd.append('recipients[]', c.value));
+    if (document.getElementById('alerts-reminders').checked) fd.append('reminders', '1');
+    fetch(`${BASE}marketing/approvalAlerts`, { method: 'POST', body: fd, headers: {'X-Requested-With':'XMLHttpRequest'} }).then(r => r.json())
+        .then(d => { if (d.error) { alertsMsg(d.error, 'danger'); return; } renderAlerts(d); alertsMsg('Salvo.', 'success'); })
+        .catch(() => alertsMsg('Erro de conexão. Tente de novo.', 'danger'));
+}
+function testAlert(btn) {
+    btn.disabled = true; alertsMsg('Enviando o teste…');
+    fetch(`${BASE}marketing/testApprovalAlert`, { method: 'POST', headers: {'X-Requested-With':'XMLHttpRequest'} }).then(r => r.json())
+        .then(d => alertsMsg(d.error || 'Teste enviado. Confira o seu WhatsApp.', d.error ? 'danger' : 'success'))
+        .catch(() => alertsMsg('Erro de conexão. Tente de novo.', 'danger'))
+        .finally(() => { btn.disabled = false; });
+}
+
 // ===== Contas Zernio (admin) =====
 let zernioModalInstance = null;
 function openZernioModal() {
@@ -1094,6 +1127,27 @@ function toggleZernioApproval(accId, checked) {
 </script>
 
 <?php if ($isAdmin): ?>
+<div class="modal fade" id="alertsModal" tabindex="-1">
+    <div class="modal-dialog"><div class="modal-content">
+        <div class="modal-header py-2"><h6 class="modal-title"><i class="bi bi-bell"></i> Avisos de aprovação</h6><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button></div>
+        <div class="modal-body">
+            <p class="small text-muted">Quem está marcado recebe um WhatsApp com o link quando um post é enviado para aprovação.</p>
+            <div id="alerts-list"></div>
+            <hr>
+            <div class="form-check form-switch">
+                <input class="form-check-input" type="checkbox" id="alerts-reminders">
+                <label class="form-check-label small" for="alerts-reminders">Lembrar, uma vez por dia, dos posts de hoje e de amanhã que ainda não foram aprovados</label>
+            </div>
+        </div>
+        <div class="modal-footer py-2 justify-content-between">
+            <span id="alerts-msg" class="small" role="status"></span>
+            <div class="d-flex gap-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary" onclick="testAlert(this)"><i class="bi bi-whatsapp"></i> Testar no meu número</button>
+                <button type="button" class="btn btn-sm btn-primary" onclick="saveAlerts()">Salvar</button>
+            </div>
+        </div>
+    </div></div>
+</div>
 <div class="modal fade" id="zernioModal" tabindex="-1">
     <div class="modal-dialog modal-lg modal-dialog-scrollable">
         <div class="modal-content">

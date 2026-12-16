@@ -20,6 +20,12 @@ class Router
 
     public function dispatch()
     {
+        // Endereços de descoberta (OAuth, certificados) não existem aqui.
+        if ($this->url[0] === '.well-known') {
+            $this->notFoundJson();
+            return;
+        }
+
         $controllerName = ucfirst($this->url[0]) . 'Controller';
         $controllerFile = APP_PATH . '/controllers/' . $controllerName . '.php';
 
@@ -33,6 +39,11 @@ class Router
             if ($resolved !== null) {
                 $controllerName = $resolved;
                 $controllerFile = APP_PATH . '/controllers/' . $controllerName . '.php';
+            } elseif (stripos($_SERVER['CONTENT_TYPE'] ?? '', 'application/json') === 0) {
+                // Chamada de API a um endereço que não existe (ex.: o cliente MCP com token
+                // inválido tenta POST /register): 404 em JSON, e não a tela de login.
+                $this->notFoundJson();
+                return;
             } else {
                 $controllerName = 'LoginController';
                 $controllerFile = APP_PATH . '/controllers/LoginController.php';
@@ -60,6 +71,13 @@ class Router
         }
 
         call_user_func_array([$this->controller, $this->method], $this->params);
+    }
+
+    private function notFoundJson(): void
+    {
+        http_response_code(404);
+        header('Content-Type: application/json');
+        echo '{"error":"not_found"}';
     }
 
     /**

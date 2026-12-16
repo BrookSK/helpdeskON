@@ -29,6 +29,49 @@ class Controller
     }
 
     /**
+     * Envia a resposta JSON e libera o navegador imediatamente, permitindo que
+     * o restante do script (notificações lentas) continue em segundo plano.
+     *
+     * Em FPM usa fastcgi_finish_request(); fora dele, fecha a conexão via
+     * Content-Length + flush. Também encerra a sessão (session_write_close) para
+     * não travar outras requisições do mesmo usuário enquanto os avisos saem.
+     *
+     * Observação: NÃO dá exit aqui — o chamador segue executando o trabalho de
+     * segundo plano e encerra com exit ao final.
+     */
+    protected function respondAndContinue($data, int $code = 200): void
+    {
+        $payload = json_encode($data, JSON_INVALID_UTF8_SUBSTITUTE);
+
+        @set_time_limit(0);
+        @ignore_user_abort(true);
+
+        // Saída perdida antes do JSON (aviso, BOM de um arquivo) quebraria o Content-Length.
+        while (ob_get_level() > 0 && @ob_end_clean()) { /* descarta */ }
+
+        http_response_code($code);
+        header('Content-Type: application/json');
+
+        // Libera o lock da sessão: já lemos o usuário e não gravamos mais nela.
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            @session_write_close();
+        }
+
+        if (function_exists('fastcgi_finish_request')) {
+            echo $payload;
+            fastcgi_finish_request();
+        } else {
+            // Fallback (Apache mod_php / CLI server): declara o tamanho e manda
+            // fechar a conexão para o cliente não ficar aguardando o restante.
+            header('Connection: close');
+            header('Content-Length: ' . strlen($payload));
+            echo $payload;
+            @ob_end_flush();
+            @flush();
+        }
+    }
+
+    /**
      * Resposta de erro padronizada para a API (JSON).
      * Formato: { "success": false, "error": { "code": ..., "message": ..., ... } }
      */
@@ -97,6 +140,16 @@ class Controller
         return isset($_SESSION['user_id']);
     }
 
+    /** Caminho interno (rota + parâmetros) do pedido, ou null. Nunca aceita outro site. */
+    private static function internalPath(array $get): ?string
+    {
+        $route = trim((string) ($get['url'] ?? ''), '/');
+        if (!preg_match('#^[A-Za-z][A-Za-z0-9_-]*(/[A-Za-z0-9_.-]+)*$#', $route)) return null;
+        if (in_array(strtolower(explode('/', $route)[0]), ['login', 'dashboard'], true)) return null;
+        unset($get['url']);
+        return $route . ($get ? '?' . http_build_query($get) : '');
+    }
+
     protected function requireLogin()
     {
         if (!$this->isLoggedIn()) {
@@ -104,6 +157,10 @@ class Controller
             // fetch não sabe interpretar). Navegação normal continua indo ao login.
             if ($this->isAjax()) {
                 $this->json(['error' => 'Sessão expirada. Faça login novamente.'], 401);
+            }
+            // Guarda o endereço pedido (ex.: link do WhatsApp) para abrir depois do login.
+            if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
+                $_SESSION['intended_url'] = self::internalPath($_GET);
             }
             $this->redirect('login');
         }

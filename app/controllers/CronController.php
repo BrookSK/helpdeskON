@@ -463,7 +463,33 @@ class CronController extends Controller
         try { $sendTests = (new WhatsappSendTestRunner())->runDue(); }
         catch (\Throwable $e) { Logger::error('runSequences: testes de envio', ['error' => $e->getMessage()]); }
 
-        $this->json(['success' => true, 'replies_detected' => $replies, 'engine' => $stats, 'rag_indexed' => $ragIndexed, 'optimizer' => $optimizer, 'send_tests' => $sendTests]);
+        // 6) Marketing: lembrete de posts sem aprovação (de carona, com trava própria).
+        $approvals = $this->runMarketingApprovals();
+
+        $this->json(['success' => true, 'replies_detected' => $replies, 'engine' => $stats, 'rag_indexed' => $ragIndexed, 'optimizer' => $optimizer, 'send_tests' => $sendTests, 'marketing_approvals' => $approvals]);
+    }
+
+    /**
+     * GET /cron/marketingApprovals?token=XXX
+     * Lembra os administradores dos posts de hoje/amanhã sem aprovação e reenvia à
+     * Zernio o aprovado cujo envio foi interrompido. Também roda de carona em
+     * runSequences e cardDueReminders: não exige um cron novo no servidor.
+     */
+    public function marketingApprovals()
+    {
+        $this->validateToken();
+        @set_time_limit(300);
+        $this->json(['success' => true, 'stats' => $this->runMarketingApprovals()]);
+    }
+
+    private function runMarketingApprovals(): ?array
+    {
+        try {
+            return (new MarketingApprovalNotifier())->runDue();
+        } catch (\Throwable $e) {
+            Logger::error('cron: aprovações do marketing', ['error' => $e->getMessage()]);
+            return null;
+        }
     }
 
     /**
@@ -987,7 +1013,7 @@ class CronController extends Controller
         $this->validateToken();
         @set_time_limit(120);
         $sent = $this->sendCardDueReminders();
-        $this->json(['success' => true, 'reminders_sent' => $sent]);
+        $this->json(['success' => true, 'reminders_sent' => $sent, 'marketing_approvals' => $this->runMarketingApprovals()]);
     }
 
     /** Dispara os lembretes de vencimento dos cards. Retorna a quantidade enviada. */
@@ -1412,6 +1438,7 @@ class CronController extends Controller
                 'GET /cron/runProspecting?token=XXX' => 'Automação de prospecção Apollo (Search→reveal→CRM→sequência)',
                 'GET /cron/runSendTests?token=XXX' => 'Testes de envio do WhatsApp: manda a mensagem de cada teste ligado quando o intervalo vence (rode a cada minuto)',
                 'GET /cron/cardDueReminders?token=XXX' => 'Lembrete WhatsApp ao responsável de cards de Planejamento com prazo faltando <24h',
+                'GET /cron/marketingApprovals?token=XXX' => 'Lembrete aos administradores dos posts de hoje/amanhã sem aprovação (também roda em runSequences e cardDueReminders)',
                 'GET /cron/checkMissingReports?token=XXX' => 'Verifica profissionais sem Relatório Diário e notifica via WhatsApp/e-mail',
                 'GET /cron/homologacaoRegua?token=XXX' => 'Régua de homologação (48h): 3 contatos + liberação automática para produção',
                 'GET /cron/warrantyWarnings?token=XXX' => 'Aviso 15 dias antes do fim da garantia do projeto (cliente + gestor)',

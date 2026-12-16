@@ -1,4 +1,4 @@
-﻿<?php
+<?php
 
 class MarketingItem
 {
@@ -168,6 +168,51 @@ class MarketingItem
             $params[] = (int)$f['account_id'];
         }
         return $this->db->fetchAll($sql . " ORDER BY COALESCE(mi.scheduled_at, mi.created_at) DESC", $params);
+    }
+
+    /** Aguardando aprovação com publicação no intervalo, com o último envio e o último lembrete. */
+    public function getAwaitingApproval(string $from, string $to): array
+    {
+        return $this->db->fetchAll(
+            "SELECT mi.*, za.display_name AS zernio_account_name,
+                    (SELECT MAX(h.created_at) FROM marketing_item_history h WHERE h.item_id = mi.id AND h.action = 'submitted') AS submitted_at,
+                    (SELECT MAX(h.created_at) FROM marketing_item_history h WHERE h.item_id = mi.id AND h.action = 'reminded') AS reminded_at
+             FROM marketing_items mi
+             LEFT JOIN zernio_accounts za ON mi.zernio_account_id = za.id
+             WHERE mi.status = 'aguardando_aprovacao' AND mi.scheduled_at > ? AND mi.scheduled_at <= ?
+             ORDER BY mi.scheduled_at, mi.id",
+            [$from, $to]
+        );
+    }
+
+    /** Aprovados antes de $approvedBefore, com data futura, que não chegaram à Zernio. */
+    public function getStuckApproved(string $approvedBefore, string $now): array
+    {
+        return $this->db->fetchAll(
+            "SELECT id, approved_by FROM marketing_items
+             WHERE status = 'aprovado' AND zernio_account_id IS NOT NULL AND zernio_post_id IS NULL
+               AND approved_at IS NOT NULL AND approved_at < ? AND scheduled_at > ?
+             ORDER BY scheduled_at LIMIT 5",
+            [$approvedBefore, $now]
+        );
+    }
+
+    /**
+     * Aprova de forma atômica: só altera se ainda não foi aprovado (dois cliques, duas
+     * abas). Retorna false quando outra aprovação chegou antes.
+     */
+    public function approveOnce($id, array $data): bool
+    {
+        return $this->db->update('marketing_items', $data,
+            "id = ? AND status NOT IN ('aprovado','agendado','publicado','arquivado')", [$id]) > 0;
+    }
+
+    /** Próximo post da fila de aprovação, fora $exceptId. */
+    public function nextAwaiting(int $exceptId): ?int
+    {
+        $r = $this->db->fetch("SELECT id FROM marketing_items WHERE status = 'aguardando_aprovacao' AND id <> ?
+            ORDER BY scheduled_at IS NULL, scheduled_at, created_at DESC LIMIT 1", [$exceptId]);
+        return $r ? (int) $r['id'] : null;
     }
 
     public function create($data)

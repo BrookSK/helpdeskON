@@ -14,15 +14,8 @@
     const CFG = window.COMPOSE_CFG;
     if (!CFG || !CFG.accounts || !CFG.accounts.length) return;
 
-    const NET = {
-        instagram: ['Instagram', 'bi-instagram'], facebook: ['Facebook', 'bi-facebook'], linkedin: ['LinkedIn', 'bi-linkedin'],
-        youtube: ['YouTube', 'bi-youtube'], tiktok: ['TikTok', 'bi-tiktok'], twitter: ['X', 'bi-twitter-x'], x: ['X', 'bi-twitter-x'],
-        threads: ['Threads', 'bi-threads'], pinterest: ['Pinterest', 'bi-pinterest'], bluesky: ['Bluesky', 'bi-cloud'],
-    };
-    const netLabel = (p) => (NET[p] || [p.charAt(0).toUpperCase() + p.slice(1)])[0];
-    const netIcon = (p) => (NET[p] || [null, 'bi-globe'])[1];
+    const { netLabel, netIcon, esc, avatar, docHtml } = window.MktPreview;
     const $ = (id) => document.getElementById(id);
-    const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
     const S = {
         selected: {},  // accountId -> Set(formatKey)
@@ -134,15 +127,6 @@
                     <input class="form-check-input" type="checkbox" ${on ? 'checked' : ''} tabindex="-1">
                 </div>${pills}</div></div>`;
         }).join('');
-    }
-
-    function avatar(acc, size) {
-        const st = size ? ` style="width:${size}px;height:${size}px"` : '';
-        // A inicial fica por baixo; a foto da rede (URL assinada, que expira) cobre
-        // a inicial quando carrega e some se der erro, sem ícone de imagem quebrada.
-        const initial = esc((acc.name || '?').replace(/[^\p{L}\p{N}]/gu, '').charAt(0).toUpperCase() || '?');
-        const img = acc.avatar ? `<img src="${esc(acc.avatar)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="this.remove()">` : '';
-        return `<span class="cmp-avatar"${st}>${initial}${img}</span>`;
     }
 
     $('cmp-accounts').addEventListener('click', (e) => {
@@ -370,24 +354,15 @@
         if (b) { S.active = b.dataset.tab; renderPreview(); }
     });
 
-    function captionHtml(text, fold, prefixName) {
-        const full = text.trim();
-        if (!full) return '';
-        const cut = full.length > fold;
-        const shown = cut ? full.slice(0, fold).replace(/\s+\S*$/, '') : full;
-        return (prefixName ? `<b>${esc(prefixName)}</b> ` : '') + esc(shown) + (cut ? `<span class="mk-more">… mais</span>` : '');
-    }
-
     /** HTML da mídia do destino (imagem já recortada, vídeo com o enquadramento previsto). */
     function mediaHtml(t, m, cssAspect) {
-        if (!m) return `<div class="empty">Sem mídia para este formato</div>`;
-        if (m.kind === 'image') return `<img src="${renderImage(t, m, 720).toDataURL('image/jpeg', 0.85)}" alt="">`;
+        if (m.kind === 'image') return `<img src="${renderImage(t, m, 720).toDataURL('image/jpeg', 0.85)}" alt=""${cssAspect ? ' style="object-fit:cover"' : ''}>`;
         if (m.kind === 'video') {
             const a = aspectOf(t), mode = opt(t).video;
             const fill = !a || aspectMatches(m.w, m.h, a) || (CFG.canReframe && mode === 'fill');
             return `<video src="${m.url}" muted loop autoplay playsinline style="object-fit:${fill ? 'cover' : 'contain'};${cssAspect ? '' : 'height:auto;'}"></video>`;
         }
-        return `<div class="mk-doc"><i class="bi bi-file-earmark-richtext fs-1"></i><div class="small fw-semibold px-3 text-center">${esc($('cmp-title').value || m.name)}</div><div class="small">${esc(m.name)}</div></div>`;
+        return docHtml($('cmp-title').value, m.name);
     }
 
     function ratioCss(t, m) {
@@ -397,54 +372,15 @@
         return 'aspect-ratio:1/1;';
     }
 
-    function slideNav(list, o) {
-        if (list.length < 2) return '';
-        return `<button class="mk-nav" style="left:6px" data-slide="-1">‹</button><button class="mk-nav" style="right:6px" data-slide="1">›</button>
-            <div class="mk-dots">${list.map((_, i) => `<span class="${i === o.slide ? 'on' : ''}"></span>`).join('')}</div>`;
-    }
-
     function mock(t) {
-        const p = t.acc.platform, f = t.fmt, o = opt(t);
-        const list = mediaFor(t);
+        const o = opt(t), list = mediaFor(t);
         if (o.slide >= list.length) o.slide = 0;
-        const m = list[o.slide];
-        const cap = $('cmp-copy').value;
-        const fold = (CFG.formats[p] || {}).caption_fold || 150;
-        const handle = t.acc.username || t.acc.name;
-        const vertical = ['story', 'reel', 'short'].includes(f.post_type) || (p === 'tiktok');
-
-        if (vertical) {
-            const phoneMedia = `<div class="mk-media">${mediaHtml(t, m, true).replace('<img ', '<img style="object-fit:cover;height:100%" ')}</div>`;
-            if (f.post_type === 'story') {
-                return `<div class="mk mk-phone">${phoneMedia}<div class="top"><div class="bar"><i></i></div><div class="who">${avatar(t.acc, 24)} ${esc(handle)} <span style="opacity:.7;font-weight:400">agora</span></div></div>
-                    <div class="reply">Enviar mensagem</div></div>`;
-            }
-            const icons = p === 'youtube' ? ['bi-hand-thumbs-up', 'bi-hand-thumbs-down', 'bi-chat-left-text', 'bi-share'] : ['bi-heart', 'bi-chat', 'bi-send', 'bi-three-dots'];
-            const title = p === 'youtube' ? ($('cmp-yt-title').value || $('cmp-title').value) : cap;
-            return `<div class="mk mk-phone">${phoneMedia}<div class="side">${icons.map((i) => `<i class="bi ${i}"></i>`).join('')}</div>
-                <div class="bottom"><div class="who mb-1">${avatar(t.acc, 24)} ${esc(p === 'tiktok' ? '@' + handle : handle)}</div><div class="cap">${esc(title)}</div></div></div>`;
-        }
-
-        const box = `<div class="mk-media" style="${ratioCss(t, m)}">${mediaHtml(t, m, !!aspectOf(t))}${slideNav(list, o)}</div>`;
-        if (p === 'linkedin') {
-            return `<div class="mk mk-li"><div class="mk-head">${avatar(t.acc, 40)}<div><div class="n">${esc(t.acc.name)}</div><div class="s">Agora · <i class="bi bi-globe2"></i></div></div></div>
-                <div class="mk-cap">${captionHtml(cap, fold).replace('… mais', '…ver mais')}</div>${box}
-                <div class="foot"><span><i class="bi bi-hand-thumbs-up"></i> Gostei</span><span><i class="bi bi-chat-text"></i> Comentar</span><span><i class="bi bi-repeat"></i> Compartilhar</span><span><i class="bi bi-send"></i> Enviar</span></div></div>`;
-        }
-        if (p === 'facebook') {
-            return `<div class="mk mk-card"><div class="mk-head">${avatar(t.acc, 36)}<div><div class="n">${esc(t.acc.name)}</div><div class="s">Agora · <i class="bi bi-globe-americas"></i></div></div></div>
-                <div class="mk-cap">${captionHtml(cap, fold).replace('… mais', '… Ver mais')}</div>${box}
-                <div class="d-flex justify-content-around border-top py-2 small text-muted"><span><i class="bi bi-hand-thumbs-up"></i> Curtir</span><span><i class="bi bi-chat"></i> Comentar</span><span><i class="bi bi-share"></i> Compartilhar</span></div></div>`;
-        }
-        if (p === 'youtube') {
-            return `<div class="mk mk-yt"><div class="mk-media" style="aspect-ratio:16/9;border-radius:10px">${mediaHtml(t, m, true)}</div>
-                <div class="t">${esc($('cmp-yt-title').value || $('cmp-title').value || 'Título do vídeo')}</div>
-                <div class="d-flex align-items-center gap-2 mt-2 small">${avatar(t.acc, 28)} <span class="fw-semibold">${esc(t.acc.name)}</span></div></div>`;
-        }
-        // Instagram (feed/carrossel) e demais redes
-        return `<div class="mk mk-card"><div class="mk-head">${avatar(t.acc, 30)}<div class="n">${esc(handle)}</div><i class="bi bi-three-dots ms-auto"></i></div>${box}
-            <div class="mk-actions"><i class="bi bi-heart"></i><i class="bi bi-chat"></i><i class="bi bi-send"></i><i class="bi bi-bookmark ms-auto"></i></div>
-            <div class="mk-cap">${captionHtml(cap, fold, handle)}</div></div>`;
+        return window.MktPreview.mock({
+            acc: t.acc, postType: t.fmt.post_type, media: list, slide: o.slide,
+            mediaHtml: (m, fill) => mediaHtml(t, m, fill), ratio: (m) => ratioCss(t, m), fixed: !!aspectOf(t),
+            caption: $('cmp-copy').value, fold: (CFG.formats[t.acc.platform] || {}).caption_fold || 150,
+            title: (t.acc.platform === 'youtube' && $('cmp-yt-title').value) || $('cmp-title').value,
+        });
     }
 
     function renderTargetOpts(t) {
@@ -604,6 +540,7 @@
         modal.show();
 
         let okCount = 0;
+        const waiting = []; // enviados para aprovação: um aviso só aos administradores
         for (const t of list) {
             const row = $('save-' + t.key.replace(':', '-'));
             const st = (txt) => { row.querySelector('[data-st]').textContent = txt; };
@@ -648,13 +585,21 @@
                 if (warn && !warn.startsWith('Vídeo não ajustado')) { done(false, 'Item criado como rascunho, mas: ' + warn); continue; }
                 if (mode !== 'send') { done(true, 'Rascunho salvo.' + (warn ? ' ' + warn : '')); continue; }
                 st('Enviando…');
-                const s = await post('marketing/submit/' + id, new FormData());
+                const sfd = new FormData();
+                sfd.append('batch', '1');
+                const s = await post('marketing/submit/' + id, sfd);
+                if (s.success && !s.auto_approved) waiting.push(id);
                 if (!s.success) done(false, 'Salvo como rascunho. Não foi enviado: ' + (s.error || 'erro'));
                 else if (s.auto_approved) done(!s.publish_error, s.publish_error ? 'Aprovado, mas a Zernio recusou: ' + s.publish_error : 'Agendado na rede.' + (warn ? ' ' + warn : ''));
                 else done(true, 'Enviado para aprovação.' + (warn ? ' ' + warn : ''));
             } catch (e) {
                 done(false, 'Erro inesperado: ' + (e && e.message ? e.message : e));
             }
+        }
+        if (waiting.length) {
+            const afd = new FormData();
+            waiting.forEach((i) => afd.append('ids[]', i));
+            await post('marketing/announceApproval', afd);
         }
         $('save-title').textContent = `${okCount} de ${list.length} concluída(s)`;
         $('save-foot').style.display = '';

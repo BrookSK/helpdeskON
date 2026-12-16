@@ -1241,46 +1241,6 @@ class PlanningController extends Controller
         exit;
     }
 
-    /**
-     * Envia a resposta JSON e libera o navegador imediatamente, permitindo que
-     * o restante do script (notificações lentas) continue em segundo plano.
-     *
-     * Em FPM usa fastcgi_finish_request(); fora dele, fecha a conexão via
-     * Content-Length + flush. Também encerra a sessão (session_write_close) para
-     * não travar outras requisições do mesmo usuário enquanto os avisos saem.
-     *
-     * Observação: NÃO dá exit aqui — o chamador segue executando o trabalho de
-     * segundo plano e encerra com exit ao final.
-     */
-    private function respondAndContinue($data): void
-    {
-        $payload = json_encode($data);
-
-        @set_time_limit(0);
-        @ignore_user_abort(true);
-
-        http_response_code(200);
-        header('Content-Type: application/json');
-
-        // Libera o lock da sessão: já lemos o usuário e não gravamos mais nela.
-        if (session_status() === PHP_SESSION_ACTIVE) {
-            @session_write_close();
-        }
-
-        if (function_exists('fastcgi_finish_request')) {
-            echo $payload;
-            fastcgi_finish_request();
-        } else {
-            // Fallback (Apache mod_php / CLI server): declara o tamanho e manda
-            // fechar a conexão para o cliente não ficar aguardando o restante.
-            header('Connection: close');
-            header('Content-Length: ' . strlen($payload));
-            echo $payload;
-            @ob_end_flush();
-            @flush();
-        }
-    }
-
     // Atualizar status via drag-and-drop (Kanban)
     public function updateStatus($id = null)
     {

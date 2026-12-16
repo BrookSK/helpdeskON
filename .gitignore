@@ -76,3 +76,6 @@ storage/recovery-backup/
 
 # Marcas de vídeo à espera de remux pelo cron. Não versionar.
 storage/remux-pending/
+
+# Configuração local de MCP (contém token pessoal)
+.mcp.json

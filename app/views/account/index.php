@@ -162,6 +162,7 @@
                 </div>
             </div>
         </div>
+        <?php if (!empty($mcp)) require APP_PATH . '/views/account/_mcp.php'; ?>
     </div>
 </div>
 

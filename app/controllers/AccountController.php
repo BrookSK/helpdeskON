@@ -14,7 +14,43 @@ class AccountController extends Controller
         $this->requireLogin();
         $user = $this->currentUser();
         $userData = $this->userModel->findById($user['id']);
-        $this->view('account/index', ['user' => $user, 'userData' => $userData]);
+        $this->view('account/index', ['user' => $user, 'userData' => $userData, 'mcp' => $this->mcpData($userData)]);
+    }
+
+    /** Dados do cartão do MCP, ou null para quem não tem acesso (cliente) ou sem a migration 186. */
+    private function mcpData(array $userData): ?array
+    {
+        $new = $_SESSION['mcp_new_token'] ?? null; // aparece uma vez
+        unset($_SESSION['mcp_new_token']);
+        $tokens = new McpToken();
+        if (!McpToken::roleAllowed($userData['role']) || !$tokens->available()) return null;
+        return ['new' => $new, 'tokens' => $tokens->listFor((int) $userData['id']), 'recent' => $tokens->recentFor((int) $userData['id'])];
+    }
+
+    public function createMcpToken()
+    {
+        $this->requireLogin();
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->redirect('account');
+        $user = $this->currentUser();
+        $name = trim($_POST['name'] ?? '');
+        // "Ver como" não cria acesso permanente em nome de outra pessoa.
+        if (!McpToken::roleAllowed($user['role']) || !empty($_SESSION['impersonator'])) {
+            flash('error', 'Você não pode criar um token nesta sessão.');
+        } elseif ($name === '') {
+            flash('error', 'Dê um nome ao token.');
+        } else {
+            $days = (int) ($_POST['days'] ?? 90);
+            $_SESSION['mcp_new_token'] = (new McpToken())->issue((int) $user['id'], $name, in_array($days, [90, 365], true) ? $days : ($days === 0 ? null : 90));
+        }
+        $this->redirect('account#mcp-card');
+    }
+
+    public function revokeMcpToken()
+    {
+        $this->requireLogin();
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->redirect('account');
+        if ((new McpToken())->revoke((int) ($_POST['id'] ?? 0), (int) $this->currentUser()['id'])) flash('success', 'Token revogado.');
+        $this->redirect('account#mcp-card');
     }
 
     public function update()

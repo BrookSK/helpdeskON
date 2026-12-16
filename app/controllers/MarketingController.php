@@ -18,6 +18,34 @@ class MarketingController extends Controller
         $this->itemModel = new MarketingItem();
     }
 
+    /** Trabalho lento (WhatsApp, Zernio) que roda depois de responder ao navegador. */
+    private $deferred = [];
+
+    private function defer(callable $work): void
+    {
+        $this->deferred[] = $work;
+    }
+
+    /** Responde e, se houver trabalho adiado, libera a tela antes de executá-lo. */
+    protected function json($data, $code = 200)
+    {
+        if (!$this->deferred) parent::json($data, $code);
+        $this->respondAndContinue($data, $code);
+        $this->runDeferred();
+        exit;
+    }
+
+    private function runDeferred(): void
+    {
+        while ($work = array_shift($this->deferred)) {
+            try {
+                $work();
+            } catch (\Throwable $e) {
+                Logger::error('marketing: tarefa depois da resposta', ['error' => $e->getMessage()]);
+            }
+        }
+    }
+
     private function isAdmin()
     {
         return ($this->currentUser()['role'] ?? '') === 'super_admin';
@@ -70,6 +98,72 @@ class MarketingController extends Controller
             'canReframe' => VideoReframer::available(),
             'prefillDate' => preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) ? $date : '',
         ]);
+    }
+
+    /**
+     * Tela de revisão de um post: edição, pré-visualização da rede e decisão.
+     * GET marketing/review/{id}?from=aba
+     */
+    public function review($id = null)
+    {
+        $this->requireRole($this->accessRoles);
+        $item = $id ? $this->itemModel->findById((int) $id) : null;
+        if (!$item) $this->redirect('marketing');
+
+        $accounts = $this->safeZernioAccounts();
+        // Conta desativada depois: continua aparecendo no post que já a usa.
+        if ($item['zernio_account_id'] && !in_array((int) $item['zernio_account_id'], array_map('intval', array_column($accounts, 'id')), true)) {
+            $own = (new ZernioAccount())->findById($item['zernio_account_id']);
+            if ($own) $accounts[] = $own;
+        }
+        $from = preg_match('/^[a-z_]{1,30}$/', (string) ($_GET['from'] ?? '')) ? $_GET['from'] : 'calendario';
+        $this->view('marketing/review', [
+            'user' => $this->currentUser(),
+            'isAdmin' => $this->isAdmin(),
+            'canManage' => $this->canManage($item),
+            'item' => $item,
+            'attachments' => $this->itemModel->getAttachments($item['id']),
+            'history' => $this->itemModel->getHistory($item['id']),
+            'accounts' => $accounts,
+            'formats' => SocialFormatRules::catalog(array_merge(array_column($accounts, 'platform'), ['instagram'])),
+            'from' => $from,
+            'nextId' => $this->isAdmin() && $from === 'aprovacoes' ? $this->itemModel->nextAwaiting((int) $item['id']) : null,
+        ]);
+    }
+
+    // API (admin): quem recebe os avisos de aprovação. GET lê; POST grava recipients[] e reminders.
+    public function approvalAlerts()
+    {
+        $this->requireRole(['super_admin']);
+        $admins = (new MarketingApprovalNotifier())->admins();
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            $ids = array_values(array_intersect(array_map('intval', (array) ($_POST['recipients'] ?? [])), array_map('intval', array_column($admins, 'id'))));
+            if (!$ids) $this->json(['error' => 'Escolha ao menos um administrador.'], 422);
+            // Todos marcados = vazio: administradores novos entram sozinhos.
+            Config::set('marketing_approval_recipients', count($ids) === count($admins) ? '' : implode(',', $ids));
+            Config::set('marketing_approval_reminders', !empty($_POST['reminders']) ? '1' : '0');
+        }
+        $on = array_map('intval', array_column(MarketingApprovalRules::recipients($admins, MarketingApprovalNotifier::selectedIds()), 'id'));
+        $this->json([
+            'success' => true,
+            'reminders' => MarketingApprovalNotifier::remindersEnabled(),
+            'admins' => array_map(fn($a) => [
+                'id' => (int) $a['id'], 'name' => $a['name'], 'phone' => (string) $a['phone'],
+                'receives' => in_array((int) $a['id'], $on, true),
+            ], $admins),
+        ]);
+    }
+
+    // API (admin): WhatsApp de teste para quem está logado, com o motivo quando falha.
+    public function testApprovalAlert()
+    {
+        $this->requireRole(['super_admin']);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $me = (new User())->findById($this->currentUser()['id']);
+        if (empty($me['phone'])) $this->json(['error' => 'Você não tem telefone cadastrado. Cadastre em Minha Conta.'], 422);
+        $ok = WhatsappNotifier::sendToPhone($me['phone'], "🔔 *Teste*\n\nOs avisos de aprovação do Marketing chegam neste número.", $me['name']);
+        if (!$ok) $this->json(['error' => 'Não enviado: ' . (WhatsappNotifier::lastError() ?: 'motivo desconhecido') . '.'], 502);
+        $this->json(['success' => true]);
     }
 
     /**
@@ -277,7 +371,9 @@ class MarketingController extends Controller
 
         // Notificar que há uma nova demanda disponível para avaliação.
         // (Rascunhos ainda não vão para avaliação — só demandas em fluxo.)
-        if ($item['status'] !== 'rascunho') {
+        if ($item['status'] === 'aguardando_aprovacao') {
+            $this->notifyApprovalRequest([$item], $user);
+        } elseif ($item['status'] !== 'rascunho') {
             if (!empty($item['approver_id'])) {
                 $this->notifyApprover($item, 'nova_demanda', $user);
             } else {
@@ -395,10 +491,8 @@ class MarketingController extends Controller
         // demanda que já estava aguardando não deve reenviar a notificação nem gerar
         // um histórico "submitted" duplicado.
         if ($statusChanged && ($data['status'] ?? '') === 'aguardando_aprovacao') {
-            $this->notifyAdmins('Conteúdo aguardando aprovação', "{$user['name']} enviou \"{$item['title']}\" para aprovação.");
             $this->itemModel->addHistory($id, $user['id'], 'submitted', 'Enviado para aprovação.');
-            // Notifica o aprovador designado, se houver
-            $this->notifyApprover($updatedItem, 'aguardando', $user);
+            $this->notifyApprovalRequest([$updatedItem], $user);
         }
 
         // Sempre que o status mudar, avisar o responsável no chat WhatsApp.
@@ -441,7 +535,8 @@ class MarketingController extends Controller
 
     /**
      * Notifica o aprovador designado da demanda via WhatsApp (e notificação interna).
-     * $context: 'aguardando' (enviado p/ aprovação) | 'ajustes_feitos' (responsável ajustou).
+     * $context: 'nova_demanda' | 'ajustes_feitos' (responsável ajustou). O envio para
+     * aprovação avisa todos os administradores, por notifyApprovalRequest().
      */
     private function notifyApprover($item, $context, $actor)
     {
@@ -457,16 +552,11 @@ class MarketingController extends Controller
             $sysMsg = "{$actor['name']} realizou ajustes na demanda \"{$item['title']}\". Revise novamente.";
             $waHeader = "✏️ *Ajustes Realizados — Marketing*";
             $waBody = "{$actor['name']} atualizou a demanda após a solicitação de ajustes.\nRevise novamente para aprovar.";
-        } elseif ($context === 'nova_demanda') {
+        } else {
             $sysTitle = 'Nova demanda de marketing';
             $sysMsg = "{$actor['name']} criou a demanda \"{$item['title']}\" e ela está disponível para avaliação.";
             $waHeader = "🆕 *Nova Demanda — Marketing*";
             $waBody = "{$actor['name']} criou uma nova demanda, disponível para sua avaliação.";
-        } else {
-            $sysTitle = 'Demanda aguardando sua aprovação';
-            $sysMsg = "{$actor['name']} enviou \"{$item['title']}\" para sua aprovação.";
-            $waHeader = "🔔 *Demanda para Aprovação — Marketing*";
-            $waBody = "{$actor['name']} enviou esta demanda para a sua aprovação.";
         }
 
         $this->notify($item['approver_id'], $sysTitle, $sysMsg);
@@ -480,8 +570,8 @@ class MarketingController extends Controller
                     . "*Título:* {$item['title']}\n"
                     . "*Rede social:* {$rede}\n"
                     . "*Agendamento:* {$dataAgendamento}\n\n"
-                    . $waBody;
-                WhatsappNotifier::sendToPhone($approver['phone'], $msg, $approver['name']);
+                    . $waBody . "\n\n" . MarketingApprovalNotifier::link((int) $item['id']);
+                $this->defer(fn() => WhatsappNotifier::sendToPhone($approver['phone'], $msg, $approver['name']));
             } catch (\Throwable $e) { /* silencioso */ }
         }
     }
@@ -496,31 +586,46 @@ class MarketingController extends Controller
         $item = $this->itemModel->findById($id);
         if (!$item) $this->json(['error' => 'Item não encontrado'], 404);
 
-        $result = $this->approveItemInternal($item, false);
-        $this->json(['success' => true, 'item' => $this->itemModel->findById($id), 'publish_error' => $result['publish_error']]);
+        if (!$this->approveItemInternal($item, false)) {
+            $this->json(['error' => 'Este post já foi aprovado ou arquivado.'], 409);
+        }
+        $this->json(['success' => true, 'item' => $this->itemModel->findById($id), 'publishing' => !empty($item['zernio_account_id'])]);
     }
 
     /**
-     * Aprova um item (registra quem/quando/como) e, se tiver conta Zernio, já agenda
-     * a publicação. $bulk = aprovação em massa. Retorna ['publish_error' => ?string].
+     * Aprova um item (registra quem/quando/como). O agendamento na Zernio e os avisos
+     * saem depois da resposta. $bulk = aprovação em massa. Retorna false se o item já
+     * tinha sido aprovado.
      */
-    private function approveItemInternal($item, $bulk)
+    private function approveItemInternal($item, $bulk): bool
     {
         $user = $this->currentUser();
         $id = (int)$item['id'];
-        $this->itemModel->update($id, [
+        $ok = $this->itemModel->approveOnce($id, [
             'status' => 'aprovado',
             'review_notes' => null,
             'approval_type' => ZernioRules::approvalType((bool)$bulk),
             'approved_by' => $user['id'],
             'approved_at' => date('Y-m-d H:i:s'),
         ]);
+        if (!$ok) return false;
         $this->itemModel->addHistory($id, $user['id'], 'approved', $bulk ? 'Demanda aprovada em massa.' : 'Demanda aprovada.');
+        $this->defer(fn() => $this->publishApproved($item, $user));
+        return true;
+    }
 
+    /** Depois da resposta: agenda na Zernio e avisa o responsável (e quem aprovou, se falhar). */
+    private function publishApproved(array $item, array $user): void
+    {
+        $id = (int)$item['id'];
         $publishError = null;
         if (!empty($item['zernio_account_id'])) {
             $r = ZernioPublisher::schedule($id, (int)$user['id']);
-            if (!$r['ok']) $publishError = $r['error'];
+            if (!empty($r['cancelled'])) return; // ajustes ou rejeição no meio do envio já avisaram
+            if (!$r['ok']) {
+                $publishError = $r['error'];
+                $this->notify($user['id'], 'Falha ao publicar', "\"{$item['title']}\" foi aprovado, mas não foi para a Zernio: {$publishError}");
+            }
         }
         $fresh = $this->itemModel->findById($id);
 
@@ -529,9 +634,8 @@ class MarketingController extends Controller
                 ? "Sua demanda \"{$item['title']}\" foi aprovada, mas a publicação falhou: {$publishError}"
                 : "Sua demanda \"{$item['title']}\" foi aprovada" . (!empty($item['zernio_account_id']) ? ' e agendada para publicação.' : '. Já pode ser agendada.');
             $this->notify($item['assigned_to'], 'Conteúdo aprovado', $msg);
-            $this->notifyWhatsappApproval($fresh);
+            if ($fresh) $this->notifyWhatsappApproval($fresh);
         }
-        return ['publish_error' => $publishError];
     }
 
     // API: aprovar vários de uma vez (somente admin). POST ids[]
@@ -542,15 +646,15 @@ class MarketingController extends Controller
         $ids = $this->postedIds();
         if (!$ids) $this->json(['error' => 'Selecione ao menos um item.'], 400);
 
-        $approved = 0; $skipped = 0; $errors = [];
+        $approved = 0; $skipped = 0; $publishing = 0;
         foreach ($ids as $id) {
             $item = $this->itemModel->findById($id);
             if (!$item || $item['status'] !== 'aguardando_aprovacao') { $skipped++; continue; }
-            $r = $this->approveItemInternal($item, true);
+            if (!$this->approveItemInternal($item, true)) { $skipped++; continue; }
             $approved++;
-            if ($r['publish_error']) $errors[] = "\"{$item['title']}\": {$r['publish_error']}";
+            if (!empty($item['zernio_account_id'])) $publishing++;
         }
-        $this->json(['success' => true, 'approved' => $approved, 'skipped' => $skipped, 'errors' => $errors]);
+        $this->json(['success' => true, 'approved' => $approved, 'skipped' => $skipped, 'publishing' => $publishing]);
     }
 
     // API: arquivar vários itens pendentes (somente admin). POST ids[]
@@ -608,8 +712,34 @@ class MarketingController extends Controller
 
         $this->itemModel->update($id, ['status' => 'aguardando_aprovacao', 'review_notes' => null]);
         $this->itemModel->addHistory($id, $user['id'], 'submitted', 'Enviado para aprovação.');
-        $this->notifyAdmins('Conteúdo aguardando aprovação', "{$user['name']} enviou \"{$item['title']}\" para aprovação.");
-        $this->json(['success' => true, 'auto_approved' => false, 'item' => $this->itemModel->findById($id)]);
+        $fresh = $this->itemModel->findById($id);
+        // batch=1: a tela de criação envia vários posts e avisa todos juntos em announceApproval.
+        $this->notifyApprovalRequest([$fresh], $user, empty($_POST['batch']));
+        $this->json(['success' => true, 'auto_approved' => false, 'item' => $fresh]);
+    }
+
+    // API: um WhatsApp só para vários posts enviados juntos. POST ids[]
+    public function announceApproval()
+    {
+        $this->requireRole($this->accessRoles);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $user = $this->currentUser();
+        $items = [];
+        foreach (array_slice($this->postedIds(), 0, 50) as $id) {
+            $item = $this->itemModel->findById($id);
+            if ($item && $item['status'] === 'aguardando_aprovacao' && $this->canManage($item)) $items[] = $item;
+        }
+        if ($items) $this->defer(fn() => (new MarketingApprovalNotifier())->notifyRequest($items, $user));
+        $this->json(['success' => true, 'items' => count($items)]);
+    }
+
+    /** Posts que passaram a aguardar aprovação: aviso interno e WhatsApp aos administradores. */
+    private function notifyApprovalRequest(array $items, array $user, bool $whatsapp = true): void
+    {
+        foreach ($items as $it) {
+            $this->notifyAdmins('Conteúdo aguardando aprovação', "{$user['name']} enviou \"{$it['title']}\" para aprovação.");
+        }
+        if ($whatsapp) $this->defer(fn() => (new MarketingApprovalNotifier())->notifyRequest($items, $user));
     }
 
     // API: tentar publicar de novo um item que falhou na Zernio
@@ -740,9 +870,7 @@ class MarketingController extends Controller
         $updatedItem = $this->itemModel->findById($id);
 
         // Avisa os admins que a demanda voltou para a fila de aprovações.
-        $this->notifyAdmins('Demanda retornada para aprovação', "{$user['name']} retornou \"{$item['title']}\" para a fila de aprovações.");
-        // Avisa o aprovador designado, se houver.
-        $this->notifyApprover($updatedItem, 'aguardando', $user);
+        $this->notifyApprovalRequest([$updatedItem], $user);
 
         // Avisa o responsável no chat WhatsApp sobre a mudança de status.
         if ($updatedItem['assigned_to'] && $updatedItem['assigned_to'] != $user['id']) {
@@ -1106,11 +1234,7 @@ class MarketingController extends Controller
                 . "*Agendamento:* {$dataAgendamento}\n\n"
                 . "Sua demanda foi aprovada e já pode ser agendada para publicação.";
 
-            WhatsappNotifier::sendToPhone(
-                $assignedUser['phone'],
-                $whatsMessage,
-                $assignedUser['name']
-            );
+            $this->defer(fn() => WhatsappNotifier::sendToPhone($assignedUser['phone'], $whatsMessage, $assignedUser['name']));
         } catch (\Throwable $e) {
             // Silencioso — WhatsApp é canal complementar, não deve bloquear a aprovação
         }
@@ -1140,7 +1264,7 @@ class MarketingController extends Controller
                 . "*Agendamento:* {$dataAgendamento}\n\n"
                 . $body;
 
-            WhatsappNotifier::sendToPhone($assignedUser['phone'], $whatsMessage, $assignedUser['name']);
+            $this->defer(fn() => WhatsappNotifier::sendToPhone($assignedUser['phone'], $whatsMessage, $assignedUser['name']));
         } catch (\Throwable $e) {
             // Silencioso — WhatsApp é canal complementar
         }
@@ -1167,7 +1291,7 @@ class MarketingController extends Controller
                 . "*Status:* {$statusLabel}\n"
                 . "*Criada por:* {$creator['name']}";
 
-            WhatsappNotifier::sendToDefaultGroup($msg);
+            $this->defer(fn() => WhatsappNotifier::sendToDefaultGroup($msg));
         } catch (\Throwable $e) {
             // Silencioso
         }
