@@ -66,6 +66,12 @@ class LeadResolver
 
     // ---- Busca de duplicidade ----
 
+    /** Lead que resolve() usaria para este e-mail/telefone, sem gravar nada (null se não houver). */
+    public function find($email, $phone = null): ?array
+    {
+        return $this->findExisting($this->normalizeEmail($email), $this->normalizePhone($phone), null, null) ?: null;
+    }
+
     /** Com um ativo e um excluído para a mesma pessoa, usa o ativo (o excluído só volta se for o único). */
     private function aliveFirst(string $alias = ''): string
     {

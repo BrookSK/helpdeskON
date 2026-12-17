@@ -105,6 +105,11 @@
                     <label class="form-label small fw-medium">Título / Nome *</label>
                     <input type="text" id="new-card-title" class="form-control form-control-sm" required>
                 </div>
+                <div class="mb-3">
+                    <label class="form-label small fw-medium" for="new-card-email">E-mail</label>
+                    <input type="email" id="new-card-email" class="form-control form-control-sm" autocomplete="off" placeholder="nome@empresa.com">
+                    <small class="text-muted" style="font-size:0.68rem">Com e-mail, o lead também aparece em Meus Leads e pode entrar em sequências.</small>
+                </div>
                 <div class="row g-2">
                     <div class="col-sm-6 mb-3">
                         <label class="form-label small fw-medium">Telefone</label>
@@ -610,6 +615,7 @@ function loadMoreCards(columnId) {
 // =========================================
 function openAddCardModal() {
     document.getElementById('new-card-title').value = '';
+    document.getElementById('new-card-email').value = '';
     document.getElementById('new-card-phone').value = '';
     document.getElementById('new-card-value').value = '';
     document.getElementById('new-card-description').value = '';
@@ -620,6 +626,7 @@ function createCard() {
     const fd = new FormData();
     fd.append('column_id', document.getElementById('new-card-column').value);
     fd.append('title', document.getElementById('new-card-title').value);
+    fd.append('lead_email', document.getElementById('new-card-email').value.trim());
     fd.append('phone', document.getElementById('new-card-phone').value);
     fd.append('value', parseCurrency(document.getElementById('new-card-value').value));
     fd.append('assigned_to', document.getElementById('new-card-assigned').value);
@@ -722,7 +729,6 @@ function openCardDetail(cardId) {
         cardPhoneEl.dataset.orig = cardPhoneEl.value;
         cardEmailEl.dataset.orig = cardEmailEl.value;
         cardTitleEl.dataset.linked = card.contact_id ? '1' : '';
-        document.getElementById('card-email-wrap').style.display = card.contact_id ? '' : 'none';
         // Valor: prioriza a faixa de investimento do briefing; senão usa o value numérico
         let displayValue = '';
         if (card.investment_range) {
@@ -811,7 +817,7 @@ function renderCardMeetings(d) {
     if (badge) { badge.textContent = list.length; badge.style.display = list.length ? '' : 'none'; }
     document.getElementById('card-meeting-new').style.display = (canSchedule && d.has_contact) ? '' : 'none';
     if (!d || !d.success) { box.innerHTML = '<div class="text-danger small text-center py-4">' + ceEsc((d && d.error) || 'Não foi possível carregar os agendamentos.') + '</div>'; return; }
-    if (!d.has_contact) { box.innerHTML = '<div class="text-muted small text-center py-4">Este card não tem um lead vinculado, então não dá para agendar por aqui.</div>'; return; }
+    if (!d.has_contact) { box.innerHTML = '<div class="text-muted small text-center py-4">Este card não tem um lead vinculado. Preencha o e-mail em Detalhes e salve para poder agendar por aqui.</div>'; return; }
     if (!list.length) {
         box.innerHTML = '<div class="text-muted small text-center py-4">Nenhuma reunião com este lead ainda.' + (canSchedule ? ' Use "Agendar reunião".' : '') + '</div>';
         return;
@@ -1150,6 +1156,8 @@ function saveCardDetail() {
     } else {
         fd.append('title', titleEl.value);
         fd.append('phone', phoneEl.value);
+        // Card sem lead: o e-mail cria (ou encontra) o lead e vincula o card a ele.
+        if (emailEl.value.trim()) fd.append('lead_email', emailEl.value.trim());
     }
     fd.append('description', document.getElementById('card-description').value);
     fd.append('value', parseCurrency(document.getElementById('card-value').value));

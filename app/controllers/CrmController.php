@@ -377,21 +377,53 @@ class CrmController extends Controller
         $labelId = !empty($_POST['label_id']) ? intval($_POST['label_id']) : null;
 
         $user = $this->currentUser();
-        $cardId = $this->boardModel->createCard([
-            'column_id' => $columnId,
-            'title' => $title,
-            'description' => $_POST['description'] ?? '',
-            'phone' => $_POST['phone'] ?? null,
-            'value' => !empty($_POST['value']) ? floatval($_POST['value']) : null,
-            'label_id' => $labelId,
-            'status' => $status,
-            'contact_id' => !empty($_POST['contact_id']) ? intval($_POST['contact_id']) : null,
-            'assigned_to' => !empty($_POST['assigned_to']) ? intval($_POST['assigned_to']) : null,
-            'created_by' => $user['id'],
-        ]);
+        $contactId = !empty($_POST['contact_id']) ? intval($_POST['contact_id']) : null;
+        $assignedTo = !empty($_POST['assigned_to']) ? intval($_POST['assigned_to']) : null;
+        $phone = $_POST['phone'] ?? null;
+
+        // Com e-mail, o card nasce ligado ao lead (é no lead que o e-mail mora).
+        $reuseCardId = null;
+        if (!$contactId && trim($_POST['lead_email'] ?? '') !== '') {
+            $column = $this->boardModel->findColumn($columnId);
+            if (!$column) $this->json(['error' => 'Coluna não encontrada'], 404);
+            $link = (new CrmCardLeadLink())->link([
+                'name' => $title, 'email' => $_POST['lead_email'], 'phone' => $phone, 'assigned_to' => $assignedTo,
+            ], (int) $column['board_id'], (int) $user['id'], true);
+            if ($link['error'] !== null) $this->json(['error' => $link['error']], 422);
+            $contactId = $link['contact_id'];
+            $phone = $link['phone'];
+            $reuseCardId = $link['reuse_card_id'];
+        }
+
+        if ($reuseCardId) {
+            // Lead excluído que voltou: usa o card que ele já tinha, com o que foi preenchido agora.
+            $cardId = $reuseCardId;
+            $this->boardModel->moveCard($cardId, $columnId);
+            $this->boardModel->updateCard($cardId, array_filter([
+                'description' => trim($_POST['description'] ?? ''),
+                'phone' => $phone,
+                'value' => !empty($_POST['value']) ? floatval($_POST['value']) : null,
+                'label_id' => $labelId,
+                'status' => $status,
+                'assigned_to' => $assignedTo,
+            ]) + ['title' => $title]);
+            $this->boardModel->addActivity($cardId, $user['id'], 'note', 'Lead cadastrado de novo: card reaproveitado');
+        } else {
+            $cardId = $this->boardModel->createCard([
+                'column_id' => $columnId,
+                'title' => $title,
+                'description' => $_POST['description'] ?? '',
+                'phone' => $phone,
+                'value' => !empty($_POST['value']) ? floatval($_POST['value']) : null,
+                'label_id' => $labelId,
+                'status' => $status,
+                'contact_id' => $contactId,
+                'assigned_to' => $assignedTo,
+                'created_by' => $user['id'],
+            ]);
+        }
 
         // Sincronizar valor com o briefing comercial do contato (mesmo campo de valor)
-        $contactId = !empty($_POST['contact_id']) ? intval($_POST['contact_id']) : null;
         if ($contactId && !empty($_POST['value'])) {
             $this->syncValueToBriefing($contactId, $_POST['value'], $user['id']);
         }
@@ -453,6 +485,19 @@ class CrmController extends Controller
             } elseif (isset($data['phone'])) {
                 $data['phone'] = preg_replace('/\D/', '', (string) $data['phone']) ?: null; // mesmo formato do contato
             }
+        } elseif ($linkedCard && trim($syncInput['lead_email'] ?? '') !== '') {
+            // Card criado à mão, sem lead: o e-mail liga o card ao lead.
+            $actorId = (int) ($this->currentUser()['id'] ?? 0);
+            $link = (new CrmCardLeadLink())->link([
+                'name' => ($data['title'] ?? '') ?: $linkedCard['title'],
+                'email' => $syncInput['lead_email'],
+                'phone' => $data['phone'] ?? $linkedCard['phone'],
+                'assigned_to' => array_key_exists('assigned_to', $data) ? $data['assigned_to'] : $linkedCard['assigned_to'],
+            ], (int) $linkedCard['board_id'], $actorId);
+            if ($link['error'] !== null) $this->json(['error' => $link['error']], 422);
+            $data['contact_id'] = $link['contact_id'];
+            $data['phone'] = $link['phone'];
+            $this->boardModel->addActivity($cardId, $actorId, 'note', 'E-mail informado: card vinculado ao lead');
         }
 
         if (empty($data) && empty($syncInput)) $this->json(['error' => 'Nada para atualizar'], 400);
