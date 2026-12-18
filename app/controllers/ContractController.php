@@ -492,7 +492,15 @@ class ContractController extends Controller
             $public = defined('PUBLIC_PATH') ? PUBLIC_PATH : BASE_PATH . '/public';
             $logo = trim((string)Config::get('app_logo'));
             $logoFile = $logo !== '' ? $public . '/' . ltrim($logo, '/') : null;
-            $pdf = PdfGenerator::fromHtml(ContractRules::pdfDocument((string)($contract['body'] ?? ''), $logoFile, (string)Config::get('app_name')));
+            $html = ContractRules::pdfDocument((string)($contract['body'] ?? ''), $logoFile, (string)Config::get('app_name'), (string)($contract['title'] ?? ''));
+            // "Página X de Y" no rodapé de cada folha.
+            $pageNumbers = function ($page, $count, $canvas, $fontMetrics) {
+                $font = $fontMetrics->getFont('DejaVu Sans');
+                $text = 'Página ' . $page . ' de ' . $count;
+                $w = $fontMetrics->getTextWidth($text, $font, 8);
+                $canvas->text($canvas->get_width() - 57 - $w, $canvas->get_height() - 40, $text, $font, 8, [0.42, 0.44, 0.53]);
+            };
+            $pdf = PdfGenerator::fromDocument($html, $public, $pageNumbers);
         } catch (\Throwable $e) {
             $this->json(['error' => 'Falha ao gerar o PDF do contrato: ' . $e->getMessage()], 500);
         }

@@ -743,7 +743,7 @@ refreshSummary();
 // Versão enviada, substituída ou encerrada: tela só de leitura.
 if (!CAN_EDIT) {
     document.querySelectorAll('.main-content input, .main-content textarea, .main-content select, .main-content .btn-outline-danger')
-        .forEach(el => { if (!el.closest('.modal') && el.id !== 'p-online-link') el.disabled = true; });
+        .forEach(el => { if (!el.closest('.modal') && el.id !== 'p-online-link' && el.id !== 'btn-admin-reopen') el.disabled = true; });
 }
 
 async function reopenProposal() {

@@ -179,15 +179,15 @@ class ContractRules
             if ($line === '') continue;
             if (preg_match('/^\*\*(.+)\*\*$/u', $line, $m)) {
                 $closeList();
-                $html .= '<h3 style="margin:14pt 0 6pt;">' . htmlspecialchars(trim($m[1]), ENT_QUOTES, 'UTF-8') . '</h3>';
+                $html .= '<h3 style="font-size:11.5pt;margin:20pt 0 8pt;page-break-after:avoid;">' . htmlspecialchars(trim($m[1]), ENT_QUOTES, 'UTF-8') . '</h3>';
             } elseif ($firstLine && mb_strtoupper($line, 'UTF-8') === $line && mb_strlen($line) < 140) {
-                $html .= '<h1 style="text-align:center;margin:0 0 14pt;">' . htmlspecialchars($line, ENT_QUOTES, 'UTF-8') . '</h1>';
+                $html .= '<h1 style="font-size:14pt;text-align:center;margin:0 0 20pt;page-break-after:avoid;">' . htmlspecialchars($line, ENT_QUOTES, 'UTF-8') . '</h1>';
             } elseif (preg_match('/^[-•]\s+(.+)$/u', $line, $m)) {
-                if (!$inList) { $html .= '<ul>'; $inList = true; }
+                if (!$inList) { $html .= '<ul style="margin:0 0 10pt 18pt;">'; $inList = true; }
                 $html .= '<li>' . $inline($m[1]) . '</li>';
             } else {
                 $closeList();
-                $html .= '<p style="text-align:justify;">' . $inline($line) . '</p>';
+                $html .= '<p style="text-align:justify;margin:0 0 10pt;">' . $inline($line) . '</p>';
             }
             $firstLine = false;
         }
@@ -196,19 +196,32 @@ class ContractRules
     }
 
     /**
-     * HTML do contrato para PDF: logo (embutida em base64, o dompdf não busca
-     * recursos externos) e nome da empresa no topo, seguidos do corpo formatado.
+     * Documento HTML completo do contrato para o dompdf: folhas A4 com cabeçalho
+     * (logo em base64, o dompdf não busca recursos externos) e rodapé em todas as
+     * páginas, blocos sem corte no meio. O "Página X de Y" é desenhado à parte.
      */
-    public static function pdfDocument(string $body, ?string $logoFile, string $brand): string
+    public static function pdfDocument(string $body, ?string $logoFile, string $brand, string $title = ''): string
     {
         $logo = '';
         if ($logoFile && is_file($logoFile) && is_readable($logoFile)) {
             $ext = strtolower(pathinfo($logoFile, PATHINFO_EXTENSION));
             $mime = ['png' => 'image/png', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'gif' => 'image/gif'][$ext] ?? null;
-            if ($mime) $logo = '<img src="data:' . $mime . ';base64,' . base64_encode((string)file_get_contents($logoFile)) . '" style="max-height:48px;max-width:220px;">';
+            if ($mime) $logo = '<img src="data:' . $mime . ';base64,' . base64_encode((string)file_get_contents($logoFile)) . '" style="max-height:34px;max-width:170px;">';
         }
-        if ($logo === '' && $brand !== '') $logo = '<strong style="font-size:14pt;">' . htmlspecialchars($brand, ENT_QUOTES, 'UTF-8') . '</strong>';
-        $header = $logo !== '' ? '<div style="border-bottom:2px solid #00BFA6;padding-bottom:8pt;margin-bottom:16pt;">' . $logo . '</div>' : '';
-        return $header . self::formatBody($body);
+        $b = htmlspecialchars($brand, ENT_QUOTES, 'UTF-8');
+        if ($logo === '' && $brand !== '') $logo = '<strong style="font-size:13pt;">' . $b . '</strong>';
+        $footer = trim($b . ($title !== '' ? ' · ' . htmlspecialchars($title, ENT_QUOTES, 'UTF-8') : ''), ' ·');
+        return '<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><style>'
+            . '@page { margin: 92pt 57pt 70pt 57pt; }'
+            . 'body { font-family: "DejaVu Sans", sans-serif; font-size: 10pt; color: #222; line-height: 1.7; }'
+            . '.hd { position: fixed; top: -68pt; left: 0; right: 0; height: 44pt; border-bottom: 2px solid #00BFA6; }'
+            . '.ft { position: fixed; bottom: -48pt; left: 0; right: 0; height: 24pt; border-top: 1px solid #cfd3e2; font-size: 8pt; color: #6b7088; padding-top: 5pt; }'
+            . 'p { margin: 0 0 10pt; page-break-inside: avoid; } li { margin-bottom: 4pt; page-break-inside: avoid; } ul { margin: 0 0 10pt 18pt; }'
+            . 'h1, h3 { page-break-after: avoid; }'
+            . 'table { width: 100%; border-collapse: collapse; margin: 6pt 0 12pt; page-break-inside: avoid; } td, th { border: 1px solid #c9cde0; padding: 5pt 7pt; }'
+            . '</style></head><body>'
+            . '<div class="hd">' . $logo . '</div><div class="ft">' . $footer . '</div>'
+            . self::formatBody($body)
+            . '</body></html>';
     }
 }

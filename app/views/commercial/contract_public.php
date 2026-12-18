@@ -12,53 +12,101 @@ $token = htmlspecialchars($contract['public_token'], ENT_QUOTES);
     <?php if ($fav = Config::get('app_favicon')): ?><link rel="icon" href="<?= baseUrl($fav) ?>"><?php endif; ?>
     <style>
         * { box-sizing:border-box; }
-        body { margin:0; background:#f3f4f8; color:#1b1d2a; font-family:'Segoe UI',system-ui,Arial,sans-serif; }
-        .sheet { max-width:820px; margin:24px auto; background:#fff; border-radius:10px; box-shadow:0 8px 30px rgba(0,0,0,.08); overflow:hidden; }
-        .hd { display:flex; align-items:center; gap:14px; padding:22px 32px; border-bottom:3px solid #00BFA6; }
-        .hd img { max-height:46px; } .hd .co { font-size:1.15rem; font-weight:700; } .hd .sp { flex:1; }
-        .bd { padding:28px 32px; line-height:1.6; }
+        body { margin:0; background:#e9ebf2; color:#1b1d2a; font-family:'Segoe UI',system-ui,Arial,sans-serif; }
+        .top { max-width:210mm; margin:20px auto 0; padding:0 8px; }
         .banner { padding:12px 16px; border-radius:8px; font-size:.9rem; margin-bottom:14px; }
         .banner.ok { background:#e6f7f3; color:#0b8c7a; } .banner.info { background:#eef2ff; color:#3a46a0; }
-        .actions { display:flex; gap:10px; margin-top:22px; }
+        #paper { padding:12px 0 24px; transform-origin:top center; }
+        .page { position:relative; width:210mm; height:297mm; margin:0 auto 18px; background:#fff; box-shadow:0 8px 30px rgba(0,0,0,.10); overflow:hidden; }
+        .pg-hd { position:absolute; left:20mm; right:20mm; top:10mm; height:14mm; display:flex; align-items:center; gap:12px; border-bottom:2px solid #00BFA6; }
+        .pg-hd img { max-height:10mm; max-width:55mm; } .pg-hd .co { font-weight:700; font-size:12pt; } .pg-hd .sp { flex:1; } .pg-hd span.t { font-size:9pt; color:#6b7088; }
+        .pg-body { position:absolute; left:20mm; right:20mm; top:30mm; bottom:24mm; overflow:hidden; font-size:11pt; line-height:1.7; text-align:justify; }
+        .pg-ft { position:absolute; left:20mm; right:20mm; bottom:9mm; height:9mm; display:flex; justify-content:space-between; align-items:center; border-top:1px solid #d7dae6; font-size:8.5pt; color:#6b7088; }
+        #src { width:170mm; font-size:11pt; line-height:1.7; text-align:justify; }
+        #src.measure { position:absolute; left:-9999px; top:0; visibility:hidden; }
+        .pg-body p, #src p { margin:0 0 10pt; } .pg-body li, #src li { margin-bottom:4pt; }
+        .pg-body table, #src table { width:100%; border-collapse:collapse; margin:6pt 0 12pt; }
+        .pg-body td, .pg-body th, #src td, #src th { border:1px solid #c9cde0; padding:6pt 8pt; }
+        .actions { display:flex; gap:10px; margin:6px 0 20px; }
         .btn { border:none; border-radius:8px; padding:11px 18px; font-size:.95rem; cursor:pointer; }
         .btn-ok { background:#00BFA6; color:#fff; } .btn-no { background:#fff; color:#c0392b; border:1px solid #c0392b; }
-        .ft { padding:16px 32px; border-top:1px solid #e6e8f0; font-size:.78rem; color:#6b7088; text-align:center; }
-        #adj { display:none; margin-top:12px; } textarea { width:100%; border:1px solid #cfd3e2; border-radius:8px; padding:10px; font-family:inherit; }
-        @media print { .actions, #adj { display:none; } .sheet { box-shadow:none; margin:0; } }
+        #adj { display:none; margin:0 0 20px; } textarea { width:100%; border:1px solid #cfd3e2; border-radius:8px; padding:10px; font-family:inherit; }
+        @page { size:A4; margin:0; }
+        @media print { body { background:#fff; } .top, .actions, #adj { display:none; } #paper { zoom:1 !important; padding:0; } .page { box-shadow:none; margin:0; page-break-after:always; } }
     </style>
 </head>
 <body>
-    <div class="sheet">
-        <div class="hd">
-            <?php if ($logo): ?><img src="<?= baseUrl($logo) ?>" alt="<?= $appName ?>"><?php else: ?><span class="co"><?= $appName ?></span><?php endif; ?>
-            <span class="sp"></span><strong>Contrato</strong>
-        </div>
-        <div class="bd">
-            <?php if ($contract['status'] === 'approved' || $contract['status'] === 'awaiting_signature'): ?>
-                <div class="banner ok">✓ Você aprovou este contrato. Em breve enviaremos para assinatura.</div>
-            <?php elseif ($contract['status'] === 'signed'): ?>
-                <div class="banner ok">✓ Contrato assinado. Obrigado!</div>
-            <?php elseif ($contract['status'] === 'client_rejected'): ?>
-                <div class="banner info">Você solicitou ajustes. Vamos revisar e reenviar.</div>
-            <?php endif; ?>
-
-            <div><?= ContractRules::formatBody((string)$contract['body']) /* corpo é HTML confiável, montado pela equipe */ ?></div>
-
-            <?php if ($canDecide): ?>
-            <div class="actions">
-                <button class="btn btn-ok" onclick="approve()">Aprovar contrato</button>
-                <button class="btn btn-no" onclick="document.getElementById('adj').style.display='block'">Pedir ajuste</button>
-            </div>
-            <div id="adj">
-                <label style="font-size:.9rem;">O que precisa ser ajustado?</label>
-                <textarea id="reason" rows="3" placeholder="Descreva o ajuste…"></textarea>
-                <div class="actions"><button class="btn btn-no" onclick="requestChanges()">Enviar pedido de ajuste</button></div>
-            </div>
-            <?php endif; ?>
-        </div>
-        <div class="ft"><?= $appName ?></div>
+    <div class="top">
+        <?php if ($contract['status'] === 'approved' || $contract['status'] === 'awaiting_signature'): ?>
+            <div class="banner ok">✓ Você aprovou este contrato. Em breve enviaremos para assinatura.</div>
+        <?php elseif ($contract['status'] === 'signed'): ?>
+            <div class="banner ok">✓ Contrato assinado. Obrigado!</div>
+        <?php elseif ($contract['status'] === 'client_rejected'): ?>
+            <div class="banner info">Você solicitou ajustes. Vamos revisar e reenviar.</div>
+        <?php endif; ?>
     </div>
+
+    <div id="paper">
+        <!-- Corpo completo; o script abaixo distribui em folhas A4 (sem JS, fica como texto corrido). -->
+        <div id="src"><?= ContractRules::formatBody((string)$contract['body']) /* corpo é HTML confiável, montado pela equipe */ ?></div>
+    </div>
+
+    <?php if ($canDecide): ?>
+    <div class="top">
+        <div class="actions">
+            <button class="btn btn-ok" onclick="approve()">Aprovar contrato</button>
+            <button class="btn btn-no" onclick="document.getElementById('adj').style.display='block'">Pedir ajuste</button>
+        </div>
+        <div id="adj">
+            <label style="font-size:.9rem;">O que precisa ser ajustado?</label>
+            <textarea id="reason" rows="3" placeholder="Descreva o ajuste…"></textarea>
+            <div class="actions"><button class="btn btn-no" onclick="requestChanges()">Enviar pedido de ajuste</button></div>
+        </div>
+    </div>
+    <?php endif; ?>
     <script>
+        const BRAND = <?= json_encode(html_entity_decode($appName, ENT_QUOTES)) ?>;
+        const LOGO = <?= json_encode($logo ? baseUrl($logo) : '') ?>;
+        const DOC_TITLE = <?= json_encode((string)$contract['title']) ?>;
+        // Distribui os blocos do contrato em folhas A4, sem cortar nenhum bloco,
+        // com cabeçalho e rodapé em cada folha.
+        (function paginate() {
+            const src = document.getElementById('src');
+            const paper = document.getElementById('paper');
+            const blocks = Array.from(src.children);
+            if (!blocks.length) return;
+            src.classList.add('measure');
+            const mk = () => {
+                const pg = document.createElement('div'); pg.className = 'page';
+                const hd = document.createElement('div'); hd.className = 'pg-hd';
+                hd.innerHTML = (LOGO ? '<img alt="">' : '<span class="co"></span>') + '<span class="sp"></span><span class="t"></span>';
+                if (LOGO) hd.querySelector('img').src = LOGO; else hd.querySelector('.co').textContent = BRAND;
+                hd.querySelector('.t').textContent = 'Contrato';
+                const bd = document.createElement('div'); bd.className = 'pg-body';
+                const ft = document.createElement('div'); ft.className = 'pg-ft';
+                ft.innerHTML = '<span></span><span class="n"></span>';
+                ft.firstChild.textContent = BRAND + ' · ' + DOC_TITLE;
+                pg.append(hd, bd, ft); paper.appendChild(pg);
+                return bd;
+            };
+            let body = mk();
+            blocks.forEach(el => {
+                body.appendChild(el);
+                // Estourou a folha: o bloco vai inteiro para a próxima (nunca é cortado).
+                if (body.scrollHeight > body.clientHeight + 1 && body.children.length > 1) {
+                    body = mk(); body.appendChild(el);
+                }
+            });
+            src.remove();
+            const pages = paper.querySelectorAll('.page');
+            pages.forEach((pg, i) => { pg.querySelector('.n').textContent = 'Página ' + (i + 1) + ' de ' + pages.length; });
+            // Telas estreitas: reduz a folha para caber.
+            const fit = () => {
+                const w = pages[0].offsetWidth + 16;
+                paper.style.zoom = Math.min(1, window.innerWidth / w);
+            };
+            fit(); window.addEventListener('resize', fit);
+        })();
         const BASE = '<?= rtrim(baseUrl(''), '/') ?>';
         const TOKEN = '<?= $token ?>';
         async function approve() {
