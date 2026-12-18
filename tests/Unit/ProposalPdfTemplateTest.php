@@ -104,17 +104,15 @@ class ProposalPdfTemplateTest extends TestCase
         $this->assertStringContainsString('Total da implantação com desconto</td><td class="r">R$ 9.000</td>', $invest);
     }
 
-    public function testComMensalidadeARenovacaoNaoRepeteOsPontuais(): void
+    /** Ajuste de 18/12: a página de renovações saiu do PDF; o pontual fica no Investimento. */
+    public function testComMensalidadeNaoHaPaginaDeRenovacoesEOPontualFicaNoInvestimento(): void
     {
         $html = $this->html([
             ['amount' => 15000, 'billing' => 'once', 'description' => 'Implantação do CRM'],
             ['amount' => 1000, 'billing' => 'monthly', 'description' => 'Gestão mensal', 'renewal' => 'auto', 'recurrence_period' => 'monthly'],
         ], ['discount_6' => 20, 'discount_12' => 30]);
-        $page = $this->between($html, 'Renovações e serviços pontuais', '<h2>Resumo final</h2>');
-        $this->assertStringContainsString('<th>Serviço pontual</th>', $page);
-        $this->assertStringContainsString('Novas demandas além do escopo contratado', $page);
-        $this->assertStringNotContainsString('Implantação do CRM', $page, 'o valor do pontual está no Investimento');
-        $this->assertStringContainsString('Implantação do CRM', $this->between($html, '<h2>Investimento</h2>', 'Renovações e serviços pontuais'));
+        $this->assertStringNotContainsString('Renovações e serviços pontuais', $html);
+        $this->assertStringContainsString('Implantação do CRM', $this->between($html, '<h2>Investimento</h2>', '<h2>Resumo final</h2>'));
     }
 
     public function testTextoDaReuniaoChegaLimpo(): void
