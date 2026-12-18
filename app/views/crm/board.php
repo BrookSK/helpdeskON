@@ -233,6 +233,7 @@
                 <ul class="nav nav-tabs mb-3" role="tablist">
                     <li class="nav-item"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#tab-card-details" type="button"><i class="bi bi-card-text"></i> Detalhes</button></li>
                     <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-card-briefing" type="button"><i class="bi bi-clipboard-data"></i> Briefing Comercial</button></li>
+                    <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-card-personal" type="button"><i class="bi bi-person-vcard"></i> Dados pessoais</button></li>
                     <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-card-engagement" type="button"><i class="bi bi-diagram-3"></i> Sequência e tags</button></li>
                     <li class="nav-item"><button class="nav-link" id="tab-card-emails-btn" data-bs-toggle="tab" data-bs-target="#tab-card-emails" type="button"><i class="bi bi-envelope"></i> E-mails <span class="badge rounded-pill bg-secondary" id="card-emails-count" style="display:none;"></span></button></li>
                     <li class="nav-item"><button class="nav-link" id="tab-card-meetings-btn" data-bs-toggle="tab" data-bs-target="#tab-card-meetings" type="button"><i class="bi bi-calendar2-week"></i> Agendamentos <span class="badge rounded-pill bg-secondary" id="card-meetings-count" style="display:none;"></span></button></li>
@@ -335,6 +336,9 @@
                     <div id="card-engagement"></div>
                 </div>
 
+                <div class="tab-pane fade" id="tab-card-personal">
+                    <div id="card-personal-content"></div>
+                </div>
                 <div class="tab-pane fade" id="tab-card-briefing">
                     <div id="card-briefing-content">
                         <div class="text-muted small text-center py-4">Carregando briefing...</div>
@@ -778,6 +782,7 @@ function openCardDetail(cardId) {
         }
 
         renderBriefing(data.briefing);
+        renderPersonal(data.personal);
         renderLeadProfile(data.profile || {}, data.origin || null);
         prepareCardEmails(cardId, data.email_summary || null);
         loadLeadEngagement('card-engagement', card.contact_id || null);
@@ -1131,6 +1136,91 @@ function saveCardBriefing(btn) {
         .catch(() => { btn.disabled = false; btn.innerHTML = original; alert('Erro ao salvar o briefing.'); });
 }
 
+// ===== Dados pessoais (PF/PJ): alimentam as variáveis do contrato =====
+const CARD_PD_FIELDS = ['full_name','document','rg','nationality','marital_status','profession','legal_name','trade_name','state_registration',
+    'representative_name','representative_document','representative_role','zip','street','number','complement','district','city','state'];
+function renderPersonal(p) {
+    const box = document.getElementById('card-personal-content');
+    if (!box) return;
+    p = p || {};
+    const v = (k) => escapeAttrSafe(p[k] != null ? String(p[k]) : '');
+    const isPj = p.person_type === 'pj';
+    const inp = (id, label, extra = '', col = 'col-md-6') => `<div class="${col}"><label class="form-label small mb-1">${label}</label><input type="text" id="pd-${id}" class="form-control form-control-sm" value="${v(id)}" ${extra}></div>`;
+    box.innerHTML = `
+        <p class="text-muted small mb-2">Dados do cliente usados para preencher o contrato. Escolha pessoa física ou jurídica.</p>
+        <div class="btn-group btn-group-sm mb-3" role="group">
+            <input type="radio" class="btn-check" name="pd-type" id="pd-type-pf" value="pf" ${isPj ? '' : 'checked'} onchange="togglePersonType()">
+            <label class="btn btn-outline-primary" for="pd-type-pf"><i class="bi bi-person"></i> Pessoa física</label>
+            <input type="radio" class="btn-check" name="pd-type" id="pd-type-pj" value="pj" ${isPj ? 'checked' : ''} onchange="togglePersonType()">
+            <label class="btn btn-outline-primary" for="pd-type-pj"><i class="bi bi-building"></i> Pessoa jurídica</label>
+        </div>
+        <div class="row g-2">
+            <div class="col-12 pd-pf">${''}<label class="form-label small mb-1">Nome completo</label><input type="text" id="pd-full_name" class="form-control form-control-sm" value="${v('full_name')}"></div>
+            <div class="col-12 pd-pj"><label class="form-label small mb-1">Razão social</label><input type="text" id="pd-legal_name" class="form-control form-control-sm" value="${v('legal_name')}"></div>
+            <div class="col-md-6 pd-pj"><label class="form-label small mb-1">Nome fantasia</label><input type="text" id="pd-trade_name" class="form-control form-control-sm" value="${v('trade_name')}"></div>
+            <div class="col-md-6"><label class="form-label small mb-1" id="pd-doc-label">${isPj ? 'CNPJ' : 'CPF'}</label><input type="text" id="pd-document" class="form-control form-control-sm" inputmode="numeric" data-mask="${isPj ? 'cnpj' : 'cpf'}" value="${v('document')}"></div>
+            <div class="col-md-6 pd-pj"><label class="form-label small mb-1">Inscrição estadual</label><input type="text" id="pd-state_registration" class="form-control form-control-sm" value="${v('state_registration')}"></div>
+            <div class="col-md-4 pd-pf"><label class="form-label small mb-1">RG</label><input type="text" id="pd-rg" class="form-control form-control-sm" value="${v('rg')}"></div>
+            <div class="col-md-4 pd-pf"><label class="form-label small mb-1">Nacionalidade</label><input type="text" id="pd-nationality" class="form-control form-control-sm" value="${v('nationality')}" placeholder="brasileiro(a)"></div>
+            <div class="col-md-4 pd-pf"><label class="form-label small mb-1">Estado civil</label>
+                <select id="pd-marital_status" class="form-select form-select-sm">${['', 'solteiro(a)','casado(a)','divorciado(a)','viúvo(a)','união estável'].map(o => `<option value="${o}" ${p.marital_status === o ? 'selected' : ''}>${o || '—'}</option>`).join('')}</select></div>
+            <div class="col-md-12 pd-pf"><label class="form-label small mb-1">Profissão</label><input type="text" id="pd-profession" class="form-control form-control-sm" value="${v('profession')}"></div>
+            <div class="col-12 pd-pj"><hr class="my-1"><strong class="small">Representante legal</strong></div>
+            <div class="col-md-6 pd-pj"><label class="form-label small mb-1">Nome</label><input type="text" id="pd-representative_name" class="form-control form-control-sm" value="${v('representative_name')}"></div>
+            <div class="col-md-3 pd-pj"><label class="form-label small mb-1">CPF</label><input type="text" id="pd-representative_document" class="form-control form-control-sm" inputmode="numeric" data-mask="cpf" value="${v('representative_document')}"></div>
+            <div class="col-md-3 pd-pj"><label class="form-label small mb-1">Cargo</label><input type="text" id="pd-representative_role" class="form-control form-control-sm" value="${v('representative_role')}" placeholder="sócio-administrador"></div>
+            <div class="col-12"><hr class="my-1"><strong class="small" id="pd-addr-title">Endereço</strong></div>
+            <div class="col-md-3"><label class="form-label small mb-1">CEP</label><input type="text" id="pd-zip" class="form-control form-control-sm" inputmode="numeric" data-mask="cep" value="${v('zip')}" onblur="lookupCep()"></div>
+            <div class="col-md-7"><label class="form-label small mb-1">Rua / Avenida</label><input type="text" id="pd-street" class="form-control form-control-sm" value="${v('street')}"></div>
+            <div class="col-md-2"><label class="form-label small mb-1">Número</label><input type="text" id="pd-number" class="form-control form-control-sm" value="${v('number')}"></div>
+            <div class="col-md-4"><label class="form-label small mb-1">Complemento</label><input type="text" id="pd-complement" class="form-control form-control-sm" value="${v('complement')}"></div>
+            <div class="col-md-4"><label class="form-label small mb-1">Bairro</label><input type="text" id="pd-district" class="form-control form-control-sm" value="${v('district')}"></div>
+            <div class="col-md-3"><label class="form-label small mb-1">Cidade</label><input type="text" id="pd-city" class="form-control form-control-sm" value="${v('city')}"></div>
+            <div class="col-md-1"><label class="form-label small mb-1">UF</label><input type="text" id="pd-state" maxlength="2" class="form-control form-control-sm text-uppercase" value="${v('state')}"></div>
+            <div class="col-12 d-flex justify-content-end">
+                <button type="button" class="btn btn-sm btn-primary" onclick="saveCardPersonal(this)"><i class="bi bi-check-lg"></i> Salvar dados pessoais</button>
+            </div>
+        </div>`;
+    togglePersonType();
+    box.querySelectorAll('input[data-mask]').forEach(el => el.dispatchEvent(new Event('input', { bubbles: true })));
+}
+function togglePersonType() {
+    const pj = document.getElementById('pd-type-pj') && document.getElementById('pd-type-pj').checked;
+    document.querySelectorAll('#card-personal-content .pd-pf').forEach(el => el.style.display = pj ? 'none' : '');
+    document.querySelectorAll('#card-personal-content .pd-pj').forEach(el => el.style.display = pj ? '' : 'none');
+    const doc = document.getElementById('pd-document'), lab = document.getElementById('pd-doc-label');
+    if (doc) { doc.dataset.mask = pj ? 'cnpj' : 'cpf'; doc.dispatchEvent(new Event('input', { bubbles: true })); }
+    if (lab) lab.textContent = pj ? 'CNPJ' : 'CPF';
+    const t = document.getElementById('pd-addr-title'); if (t) t.textContent = pj ? 'Endereço da sede' : 'Endereço residencial';
+}
+// Preenche rua/bairro/cidade/UF pelo CEP (ViaCEP), sem sobrescrever o que já foi digitado.
+function lookupCep() {
+    const zip = (document.getElementById('pd-zip').value || '').replace(/\D/g, '');
+    if (zip.length !== 8) return;
+    fetch('https://viacep.com.br/ws/' + zip + '/json/').then(r => r.json()).then(d => {
+        if (!d || d.erro) return;
+        const set = (id, val) => { const el = document.getElementById(id); if (el && !el.value && val) el.value = val; };
+        set('pd-street', d.logradouro); set('pd-district', d.bairro); set('pd-city', d.localidade); set('pd-state', d.uf);
+    }).catch(() => {});
+}
+function saveCardPersonal(btn) {
+    if (!currentCardId) return;
+    const fd = new FormData();
+    const pj = document.getElementById('pd-type-pj').checked;
+    fd.append('pd_person_type', pj ? 'pj' : 'pf');
+    CARD_PD_FIELDS.forEach(k => { const el = document.getElementById('pd-' + k); if (el) fd.append('pd_' + k, el.value); });
+    const original = btn.innerHTML;
+    btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Salvando...';
+    fetch(BASE + 'crm/saveCardPersonal/' + currentCardId, { method: 'POST', body: fd, headers: {'X-Requested-With':'XMLHttpRequest'} })
+        .then(r => r.json())
+        .then(d => {
+            btn.disabled = false; btn.innerHTML = original;
+            if (d.error) { alert(d.error); return; }
+            btn.innerHTML = '<i class="bi bi-check-lg"></i> Salvo!';
+            setTimeout(() => { btn.innerHTML = original; }, 1500);
+        })
+        .catch(() => { btn.disabled = false; btn.innerHTML = original; alert('Erro ao salvar os dados pessoais.'); });
+}
 function escapeAttrSafe(str) {
     return escapeHtmlSafe(str).replace(/"/g, '&quot;');
 }

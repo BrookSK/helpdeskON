@@ -46,7 +46,16 @@ class ContractTemplateVars
             'prestador_email'  => 'E-mail de contato da sua empresa (Configurações)',
             'prestador_telefone' => 'Telefone da sua empresa (Configurações)',
             'prestador_foro'   => 'Cidade/foro do contrato (Configurações)',
-            'cliente_razao_social' => 'Razão social do cliente (cadastro da empresa)',
+            'cliente_tipo'     => 'Tipo do cliente: Pessoa física ou Pessoa jurídica (Dados pessoais do card)',
+            'cliente_qualificacao' => 'Qualificação completa do cliente, pronta para o contrato (Dados pessoais do card)',
+            'cliente_rg'       => 'RG do cliente, pessoa física (Dados pessoais do card)',
+            'cliente_nacionalidade' => 'Nacionalidade do cliente (Dados pessoais do card)',
+            'cliente_estado_civil' => 'Estado civil do cliente (Dados pessoais do card)',
+            'cliente_profissao' => 'Profissão do cliente (Dados pessoais do card)',
+            'cliente_nome_fantasia' => 'Nome fantasia do cliente, pessoa jurídica (Dados pessoais do card)',
+            'cliente_inscricao_estadual' => 'Inscrição estadual do cliente, pessoa jurídica (Dados pessoais do card)',
+            'cliente_representante_cargo' => 'Cargo do representante do cliente (Dados pessoais do card)',
+            'cliente_razao_social' => 'Razão social do cliente (Dados pessoais do card ou cadastro da empresa)',
             'cliente_representante' => 'Representante legal do cliente (cadastro da empresa)',
             'cliente_representante_cpf' => 'CPF do representante do cliente (cadastro da empresa)',
         ];
@@ -165,6 +174,8 @@ class ContractTemplateVars
             'prestador_razao_social', 'prestador_cnpj', 'prestador_endereco', 'prestador_representante',
             'prestador_representante_cpf', 'prestador_email', 'prestador_telefone', 'prestador_foro',
             'cliente_razao_social', 'cliente_representante', 'cliente_representante_cpf',
+            'cliente_tipo', 'cliente_qualificacao', 'cliente_rg', 'cliente_nacionalidade', 'cliente_estado_civil',
+            'cliente_profissao', 'cliente_nome_fantasia', 'cliente_inscricao_estadual', 'cliente_representante_cargo',
         ], '');
     }
 
@@ -183,5 +194,74 @@ class ContractTemplateVars
             $key = strtolower($m[1]);
             return array_key_exists($key, $values) ? (string)$values[$key] : $m[0];
         }, $body);
+    }
+
+    /** Endereço em uma linha a partir dos campos de dados pessoais. */
+    public static function personalAddress(array $pd): string
+    {
+        $t = fn($k) => trim((string)($pd[$k] ?? ''));
+        $street = $t('street');
+        if ($street !== '' && $t('number') !== '') $street .= ', ' . $t('number');
+        elseif ($street === '' && $t('number') !== '') $street = 'nº ' . $t('number');
+        $cityUf = $t('city');
+        if ($cityUf !== '' && $t('state') !== '') $cityUf .= '/' . strtoupper($t('state'));
+        elseif ($cityUf === '') $cityUf = strtoupper($t('state'));
+        $parts = array_filter([$street, $t('complement'), $t('district'), $cityUf, $t('zip') !== '' ? 'CEP ' . $t('zip') : ''], fn($v) => $v !== '');
+        return implode(', ', $parts);
+    }
+
+    /**
+     * Valores do contrato vindos dos "Dados pessoais" do card (PF ou PJ):
+     * documento, endereço e as variáveis cliente_*. Vazio sem dados.
+     *
+     * @return array{document:string,address:string,name:string,extra:array<string,string>}
+     */
+    public static function personalValues(?array $pd): array
+    {
+        $out = ['document' => '', 'address' => '', 'name' => '', 'extra' => []];
+        if (!$pd) return $out;
+        $t = fn($k) => trim((string)($pd[$k] ?? ''));
+        $isPj = ($pd['person_type'] ?? 'pf') === 'pj';
+        $address = self::personalAddress($pd);
+        $out['document'] = $t('document');
+        $out['address'] = $address;
+
+        if ($isPj) {
+            $name = $t('legal_name');
+            $q = $name . ($t('trade_name') !== '' ? ' (nome fantasia: ' . $t('trade_name') . ')' : '')
+                . ', pessoa jurídica de direito privado'
+                . ($t('document') !== '' ? ', inscrita no CNPJ sob o nº ' . $t('document') : '')
+                . ($t('state_registration') !== '' ? ', inscrição estadual nº ' . $t('state_registration') : '')
+                . ($address !== '' ? ', com sede em ' . $address : '');
+            if ($t('representative_name') !== '') {
+                $q .= ', representada por ' . $t('representative_name')
+                    . ($t('representative_role') !== '' ? ', ' . $t('representative_role') : '')
+                    . ($t('representative_document') !== '' ? ', inscrito(a) no CPF sob o nº ' . $t('representative_document') : '');
+            }
+        } else {
+            $name = $t('full_name');
+            $q = implode(', ', array_filter([
+                $name, $t('nationality'), $t('marital_status'), $t('profession'),
+                $t('rg') !== '' ? 'portador(a) do RG nº ' . $t('rg') : '',
+                $t('document') !== '' ? 'inscrito(a) no CPF sob o nº ' . $t('document') : '',
+                $address !== '' ? 'residente e domiciliado(a) em ' . $address : '',
+            ], fn($v) => $v !== ''));
+        }
+        $out['name'] = $name;
+        $out['extra'] = [
+            'cliente_tipo' => $isPj ? 'Pessoa jurídica' : 'Pessoa física',
+            'cliente_qualificacao' => $name !== '' ? $q : '',
+            'cliente_rg' => $t('rg'),
+            'cliente_nacionalidade' => $t('nationality'),
+            'cliente_estado_civil' => $t('marital_status'),
+            'cliente_profissao' => $t('profession'),
+            'cliente_nome_fantasia' => $t('trade_name'),
+            'cliente_inscricao_estadual' => $t('state_registration'),
+            'cliente_representante' => $t('representative_name'),
+            'cliente_representante_cpf' => $t('representative_document'),
+            'cliente_representante_cargo' => $t('representative_role'),
+            'cliente_razao_social' => $isPj ? $t('legal_name') : '',
+        ];
+        return $out;
     }
 }

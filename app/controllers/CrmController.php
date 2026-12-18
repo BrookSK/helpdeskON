@@ -518,6 +518,33 @@ class CrmController extends Controller
     }
 
     /**
+     * API: salva os dados pessoais (PF ou PJ) do cliente, usados no contrato.
+     * POST crm/saveCardPersonal/{cardId}  body: pd_* (campos)
+     */
+    public function saveCardPersonal($cardId = null)
+    {
+        $this->requireRole(['super_admin', 'attendant', 'whatsapp_agent', 'comercial']);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$cardId) $this->json(['error' => 'Requisição inválida'], 400);
+        $card = $this->boardModel->findCard($cardId);
+        if (!$card) $this->json(['error' => 'Card não encontrado'], 404);
+        if (empty($card['contact_id'])) $this->json(['error' => 'Este card não está vinculado a um contato do CRM.'], 400);
+        $max = ['full_name' => 255, 'document' => 30, 'rg' => 30, 'nationality' => 60, 'marital_status' => 40, 'profession' => 120,
+                'legal_name' => 255, 'trade_name' => 255, 'state_registration' => 40, 'representative_name' => 255,
+                'representative_document' => 30, 'representative_role' => 120, 'zip' => 12, 'street' => 255, 'number' => 20,
+                'complement' => 120, 'district' => 120, 'city' => 120, 'state' => 2];
+        $data = ['person_type' => (($_POST['pd_person_type'] ?? 'pf') === 'pj') ? 'pj' : 'pf'];
+        foreach ($max as $k => $len) {
+            $v = trim((string)($_POST['pd_' . $k] ?? ''));
+            if ($k === 'state') $v = strtoupper($v);
+            $data[$k] = $v !== '' ? mb_substr($v, 0, $len) : null;
+        }
+        $model = new WhatsappContact();
+        try { $model->savePersonalData($card['contact_id'], $data); }
+        catch (\Throwable $e) { $this->json(['error' => 'Não foi possível salvar. Rode a migration 189 (dados pessoais).'], 500); }
+        $this->json(['success' => true, 'personal' => $model->getPersonalData($card['contact_id'])]);
+    }
+
+    /**
      * API: salva o briefing comercial diretamente pelo card do board.
      * POST crm/saveCardBriefing/{cardId}  body: bf_* (campos do briefing)
      */
@@ -1841,7 +1868,8 @@ class CrmController extends Controller
             catch (\Throwable $e) { $emailSummary = null; }
         }
 
-        $this->json(['card' => $card, 'activities' => $activities, 'briefing' => $briefing ?: null, 'profile' => $profile, 'origin' => $origin, 'email_summary' => $emailSummary]);
+        $personal = !empty($card['contact_id']) ? (new WhatsappContact())->getPersonalData($card['contact_id']) : null;
+        $this->json(['card' => $card, 'activities' => $activities, 'briefing' => $briefing ?: null, 'personal' => $personal, 'profile' => $profile, 'origin' => $origin, 'email_summary' => $emailSummary]);
     }
 
     /**

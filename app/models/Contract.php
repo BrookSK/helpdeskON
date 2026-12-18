@@ -119,12 +119,15 @@ class Contract
         if (!empty($proposal['company_id'])) {
             $company = $this->db->fetch("SELECT * FROM companies WHERE id = ?", [(int)$proposal['company_id']]);
         }
-        $document = trim((string)($company['document'] ?? '')) ?: null;
-        $address = trim((string)($company['address'] ?? '')) ?: null;
+        // Dados pessoais (PF/PJ) do card têm prioridade sobre o cadastro da empresa.
+        $personal = !empty($proposal['contact_id']) ? (new WhatsappContact())->getPersonalData((int)$proposal['contact_id']) : null;
+        $pv = ContractTemplateVars::personalValues($personal);
+        $document = trim($pv['document'] ?: (string)($company['document'] ?? '')) ?: null;
+        $address = trim($pv['address'] ?: (string)($company['address'] ?? '')) ?: null;
         $body = $template['body'] ?? '';
         // Substitui as variáveis {{...}} do modelo pelos dados da proposta.
         if ($body !== '' && class_exists('ContractTemplateVars')) {
-            $values = $this->templateValues($proposal + ['client_document' => $document, 'client_address' => $address], $proposal, $company['name'] ?? null, $company);
+            $values = $this->templateValues($proposal + ['client_document' => $document, 'client_address' => $address], $proposal, $company['name'] ?? null, $company, $personal);
             $body = ContractTemplateVars::render($body, $values);
         }
         return $this->create([
@@ -159,21 +162,25 @@ class Contract
         if (!empty($contract['company_id'])) {
             $company = $this->db->fetch("SELECT * FROM companies WHERE id = ?", [(int)$contract['company_id']]);
         }
-        // Documento e endereço do contrato; se vazios, vêm do cadastro da empresa cliente.
+        $contactId = $contract['contact_id'] ?? ($proposal['contact_id'] ?? null);
+        $personal = $contactId ? (new WhatsappContact())->getPersonalData((int)$contactId) : null;
+        $pv = ContractTemplateVars::personalValues($personal);
+        // Documento e endereço do contrato; se vazios, vêm dos dados pessoais do card e, depois, do cadastro da empresa.
         $client = [
             'client_name'     => $contract['client_name'] ?? '',
             'client_email'    => $contract['client_email'] ?? '',
             'client_phone'    => $contract['client_phone'] ?? '',
-            'client_document' => ($contract['client_document'] ?? '') !== '' ? $contract['client_document'] : (string)($company['document'] ?? ''),
-            'client_address'  => ($contract['client_address'] ?? '') !== '' ? $contract['client_address'] : (string)($company['address'] ?? ''),
+            'client_document' => ($contract['client_document'] ?? '') !== '' ? $contract['client_document'] : ($pv['document'] ?: (string)($company['document'] ?? '')),
+            'client_address'  => ($contract['client_address'] ?? '') !== '' ? $contract['client_address'] : ($pv['address'] ?: (string)($company['address'] ?? '')),
         ];
         $base = $proposal ? array_merge($proposal, $client) : $client + ['title' => $contract['title'] ?? ''];
-        return $this->templateValues($base, $proposal, $company['name'] ?? null, $company);
+        return $this->templateValues($base, $proposal, $company['name'] ?? null, $company, $personal);
     }
 
     /** Monta os valores das variáveis com os itens da proposta e as configurações. */
-    private function templateValues(array $data, ?array $proposal, ?string $companyName, ?array $company = null): array
+    private function templateValues(array $data, ?array $proposal, ?string $companyName, ?array $company = null, ?array $personal = null): array
     {
+        $pv = ContractTemplateVars::personalValues($personal);
         $items = [];
         if (!empty($proposal['id'])) {
             try { $items = (new Proposal())->getItems((int)$proposal['id']); } catch (\Throwable $e) { $items = []; }
@@ -194,6 +201,9 @@ class Contract
             'cliente_representante' => (string)($company['representative_name'] ?? ''),
             'cliente_representante_cpf' => (string)($company['representative_document'] ?? ''),
         ];
+        // Dados pessoais preenchidos no card sobrepõem o cadastro da empresa.
+        $extra = array_merge($extra, array_filter($pv['extra'], fn($v) => $v !== ''));
+        if ($pv['extra'] && $pv['extra']['cliente_razao_social'] !== '') $companyName = $pv['extra']['cliente_razao_social'];
         return ContractTemplateVars::valuesFromProposal($data, $prestador, $companyName, $items, $paymentDefault, $extra);
     }
 

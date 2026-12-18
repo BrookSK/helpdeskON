@@ -459,6 +459,24 @@ class WhatsappContact
         return $this->db->fetch("SELECT * FROM commercial_briefings WHERE contact_id = ?", [$contactId]);
     }
 
+    /** Dados pessoais (PF/PJ) do contato, usados no contrato. */
+    public function getPersonalData($contactId)
+    {
+        try { return $this->db->fetch("SELECT * FROM contact_personal_data WHERE contact_id = ?", [$contactId]) ?: null; }
+        catch (\Throwable $e) { return null; } // tabela ainda não migrada
+    }
+
+    public function savePersonalData($contactId, array $data)
+    {
+        $existing = $this->getPersonalData($contactId);
+        if ($existing) {
+            $this->db->update('contact_personal_data', $data, 'contact_id = ?', [$contactId]);
+            return (int)$existing['id'];
+        }
+        $data['contact_id'] = $contactId;
+        return $this->db->insert('contact_personal_data', $data);
+    }
+
     public function saveBriefing($contactId, $data, $userId = null)
     {
         $existing = $this->getBriefing($contactId);

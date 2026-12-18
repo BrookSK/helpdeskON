@@ -313,6 +313,7 @@
     (function () {
         function fmt(kind, raw) {
             let d = String(raw || '').replace(/\D/g, '');
+            if (kind === 'cep') return d.slice(0, 8).replace(/^(\d{5})(\d)/, '$1-$2');
             const isCnpj = kind === 'cnpj' || (kind === 'cpfcnpj' && d.length > 11);
             d = d.slice(0, isCnpj ? 14 : 11);
             if (isCnpj) return d.replace(/^(\d{2})(\d)/, '$1.$2').replace(/^(\d{2})\.(\d{3})(\d)/, '$1.$2.$3').replace(/\.(\d{3})(\d)/, '.$1/$2').replace(/(\d{4})(\d)/, '$1-$2');
