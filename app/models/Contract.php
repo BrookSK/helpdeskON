@@ -179,4 +179,22 @@ class Contract
         $paymentDefault = class_exists('Config') ? (string) Config::get('payment_condition_default') : null;
         return ContractTemplateVars::valuesFromProposal($data, $prestador, $companyName, $items, $paymentDefault);
     }
+
+    /**
+     * Devolve o contrato à elaboração (somente admin, checado no controller).
+     * Zera aprovação e dados da assinatura; o link público continua o mesmo.
+     */
+    public function adminReopen($contractId, $userId): bool
+    {
+        $c = $this->findById($contractId);
+        if (!$c || !ContractRules::canAdminReopen($c['status'])) return false;
+        $this->update($contractId, [
+            'status' => ContractRules::STATUS_DRAFT,
+            'approved_at' => null, 'reject_reason' => null, 'sent_signature_at' => null,
+            'clicksign_doc_key' => null, 'clicksign_signer_key' => null, 'clicksign_request_key' => null,
+        ]);
+        $note = $c['status'] === ContractRules::STATUS_AWAITING_SIGNATURE ? ' O documento enviado à ClickSign foi desvinculado.' : '';
+        $this->addEvent($contractId, $userId, 'admin_reopen', "Admin devolveu o contrato para edição (estava: {$c['status']}).{$note}");
+        return true;
+    }
 }

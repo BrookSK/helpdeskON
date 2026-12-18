@@ -42,7 +42,7 @@ $token = htmlspecialchars($contract['public_token'], ENT_QUOTES);
                 <div class="banner info">Você solicitou ajustes. Vamos revisar e reenviar.</div>
             <?php endif; ?>
 
-            <div><?= $contract['body'] /* corpo é HTML confiável, montado pela equipe */ ?></div>
+            <div><?= ContractRules::formatBody((string)$contract['body']) /* corpo é HTML confiável, montado pela equipe */ ?></div>
 
             <?php if ($canDecide): ?>
             <div class="actions">

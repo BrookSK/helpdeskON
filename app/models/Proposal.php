@@ -246,4 +246,22 @@ class Proposal
         $this->addEvent($proposalId, $userId, 'status', "Status: {$from} -> {$newStatus}");
         return true;
     }
+
+    /**
+     * Devolve a proposta à elaboração na própria linha (somente admin, checado no
+     * controller). Limpa o envio e a resposta do cliente; link e itens ficam.
+     */
+    public function adminReopen($proposalId, $userId): bool
+    {
+        $p = $this->findById($proposalId);
+        if (!$p || !empty($p['superseded_by']) || !ProposalRules::canAdminReopen($p['status'])) return false;
+        $this->update($proposalId, [
+            'status' => ProposalRules::STATUS_DRAFT,
+            'sent_at' => null, 'responded_at' => null, 'reject_reason' => null,
+            'accepted_plan' => null, 'accepted_name' => null, 'accepted_ip' => null,
+            'accepted_user_agent' => null, 'accepted_revision' => null,
+        ]);
+        $this->addEvent($proposalId, $userId, 'admin_reopen', "Admin devolveu a proposta para edição (estava: {$p['status']})");
+        return true;
+    }
 }

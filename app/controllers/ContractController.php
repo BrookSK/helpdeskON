@@ -248,8 +248,27 @@ class ContractController extends Controller
         $contract = $contractId ? $this->model->findById($contractId) : null;
         // Valores do contrato (cliente, CPF/CNPJ, endereço) e da proposta vinculada.
         $values = $this->model->valuesForContract($contract ?: []);
-        $rendered = ContractTemplateVars::render((string)($tpl['body'] ?? ''), $values);
+        $rendered = ContractRules::formatBody(ContractTemplateVars::render((string)($tpl['body'] ?? ''), $values));
         $this->json(['success' => true, 'body' => $rendered]);
+    }
+
+    /** Converte o texto digitado em HTML formatado (usado na pré-visualização). */
+    public function formatPreview()
+    {
+        $this->requireModule('contracts');
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->json(['error' => 'Método inválido'], 405);
+        $this->json(['success' => true, 'body' => ContractRules::formatBody((string)($_POST['body'] ?? ''))]);
+    }
+
+    /** Admin devolve o contrato (enviado, aprovado ou em assinatura) para edição. */
+    public function adminReopen($id = null)
+    {
+        $this->requireModule('contracts');
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$id) $this->json(['error' => 'Requisição inválida'], 400);
+        $user = $this->currentUser();
+        if (!Permissions::hasFullAccess($user['role'] ?? null)) $this->json(['error' => 'Apenas administradores podem fazer isso.'], 403);
+        if (!$this->model->adminReopen($id, $user['id'])) $this->json(['error' => 'Este contrato não pode ser devolvido para edição neste status.'], 409);
+        $this->json(['success' => true, 'id' => (int)$id]);
     }
 
     public function edit($id = null)
@@ -389,6 +408,37 @@ class ContractController extends Controller
     }
 
     /**
+     * Confirma ao cliente (WhatsApp + e-mail) que a aprovação foi recebida e
+     * avisa o criador do contrato por e-mail. Nunca interrompe.
+     */
+    private function confirmApprovalToClient(array $contract): void
+    {
+        $c = ContractDelivery::clientContact($contract);
+        $title = $contract['title'] ?? null;
+        $company = trim((string) Config::get('app_name')) ?: null;
+        if (!empty($c['phone'])) {
+            try { WhatsappNotifier::sendToPhone($c['phone'], ContractDelivery::clientApprovedWhatsapp($c['name'], $title, $company), $c['name']); }
+            catch (\Throwable $e) { /* não interrompe */ }
+        }
+        if (!empty($c['email'])) {
+            try {
+                $subject = ContractDelivery::clientApprovedEmailSubject($title);
+                Mailer::send($c['email'], $subject, Mailer::template($subject, ContractDelivery::clientApprovedEmailBody($c['name'], $title)));
+            } catch (\Throwable $e) { /* não interrompe */ }
+        }
+        try {
+            if (!empty($contract['created_by'])) {
+                $creator = (new User())->findById((int)$contract['created_by']);
+                if ($creator && ContractDelivery::normalizeEmail($creator['email'] ?? null)) {
+                    $subject = 'Contrato aprovado' . ($title ? " — {$title}" : '');
+                    $body = '<p>O cliente aprovou o contrato <strong>' . htmlspecialchars((string)$title) . '</strong>. Ele já pode ser enviado para assinatura.</p>';
+                    Mailer::send($creator['email'], $subject, Mailer::template($subject, $body));
+                }
+            }
+        } catch (\Throwable $e) { /* não interrompe */ }
+    }
+
+    /**
      * Avisa a equipe quando há evento do cliente/assinatura: sino (criador) +
      * WhatsApp pessoal do criador + WhatsApp do grupo. Nunca interrompe.
      */
@@ -439,7 +489,10 @@ class ContractController extends Controller
             $this->json(['error' => 'Gerador de PDF não instalado no servidor. Rode "composer require dompdf/dompdf" e tente novamente.'], 500);
         }
         try {
-            $pdf = PdfGenerator::fromHtml((string)($contract['body'] ?? ''));
+            $public = defined('PUBLIC_PATH') ? PUBLIC_PATH : BASE_PATH . '/public';
+            $logo = trim((string)Config::get('app_logo'));
+            $logoFile = $logo !== '' ? $public . '/' . ltrim($logo, '/') : null;
+            $pdf = PdfGenerator::fromHtml(ContractRules::pdfDocument((string)($contract['body'] ?? ''), $logoFile, (string)Config::get('app_name')));
         } catch (\Throwable $e) {
             $this->json(['error' => 'Falha ao gerar o PDF do contrato: ' . $e->getMessage()], 500);
         }
@@ -626,6 +679,7 @@ class ContractController extends Controller
         $this->model->addEvent($contract['id'], null, 'approved', 'Cliente aprovou o contrato');
         $this->notifyTeamResponse($contract, 'approved', 'Contrato aprovado',
             "O cliente aprovou o contrato \"{$contract['title']}\". Pronto para enviar à assinatura.");
+        $this->confirmApprovalToClient($contract);
         $this->json(['success' => true]);
     }
 

@@ -60,6 +60,31 @@ class ContractDelivery
             . "<p style='font-size:0.8rem;color:#888;word-break:break-all;'>Link direto: {$link}</p>";
     }
 
+    /** Confirmação ao CLIENTE (WhatsApp) de que a aprovação do contrato foi recebida. */
+    public static function clientApprovedWhatsapp(string $name, ?string $title, ?string $company): string
+    {
+        $saud = $name !== '' ? "Olá, {$name}!" : 'Olá!';
+        $assunto = $title ? " \"{$title}\"" : '';
+        return "{$saud}\n\n"
+            . ($company ? "*{$company}*\n" : '')
+            . "Obrigado! Recebemos a sua aprovação do contrato{$assunto}.\n"
+            . "Em breve você receberá o link para a assinatura digital.";
+    }
+
+    public static function clientApprovedEmailSubject(?string $title): string
+    {
+        return 'Recebemos a aprovação do seu contrato' . ($title ? " — {$title}" : '');
+    }
+
+    public static function clientApprovedEmailBody(string $name, ?string $title): string
+    {
+        $saud = $name !== '' ? htmlspecialchars($name) : 'Olá';
+        $t = $title ? htmlspecialchars($title) : 'seu contrato';
+        return "<p>Olá, <strong>{$saud}</strong>!</p>"
+            . "<p>Obrigado! Recebemos a sua aprovação do contrato <strong>{$t}</strong>.</p>"
+            . "<p>Em breve você receberá o link para a assinatura digital.</p>";
+    }
+
     /** Aviso à EQUIPE quando há evento do contrato (approved/rejected/signed). */
     public static function teamWhatsapp(string $event, ?string $title, ?string $reason = null): string
     {

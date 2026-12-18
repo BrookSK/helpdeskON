@@ -89,6 +89,16 @@ class ProposalRules
         return in_array($status, [self::STATUS_SENT, self::STATUS_AWAITING, self::STATUS_REJECTED], true);
     }
 
+    /**
+     * Admin pode devolver a proposta para edição na própria linha (mantém o
+     * link e o histórico), mesmo depois de enviada, aceita ou recusada.
+     * Cancelada continua encerrada.
+     */
+    public static function canAdminReopen($status): bool
+    {
+        return in_array($status, [self::STATUS_SENT, self::STATUS_AWAITING, self::STATUS_ACCEPTED, self::STATUS_REJECTED], true);
+    }
+
     /** Rótulo da versão: 1 => R01, 12 => R12. */
     public static function revisionLabel($revisionNo): string
     {

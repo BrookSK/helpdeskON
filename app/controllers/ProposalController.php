@@ -93,6 +93,20 @@ class ProposalController extends Controller
         $this->json(['success' => true, 'id' => $newId]);
     }
 
+    /** Admin devolve a proposta (enviada, aceita ou recusada) para edição, na mesma linha. */
+    public function adminReopen($id = null)
+    {
+        $this->requireModule('proposals');
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$id) $this->json(['error' => 'Requisição inválida'], 400);
+        $user = $this->currentUser();
+        if (!Permissions::hasFullAccess($user['role'] ?? null)) $this->json(['error' => 'Apenas administradores podem fazer isso.'], 403);
+        $proposal = $this->model->findById($id);
+        if (!$proposal) $this->json(['error' => 'Proposta não encontrada'], 404);
+        if (!empty($proposal['superseded_by'])) $this->json(['error' => 'Esta versão foi substituída e é somente leitura.'], 409);
+        if (!$this->model->adminReopen($id, $user['id'])) $this->json(['error' => 'Esta proposta não pode ser devolvida para edição neste status.'], 409);
+        $this->json(['success' => true, 'id' => (int)$id]);
+    }
+
     /** Versão substituída ou enviada não se edita na própria linha. */
     private function editBlock(array $proposal): ?string
     {

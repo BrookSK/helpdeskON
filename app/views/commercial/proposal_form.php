@@ -53,6 +53,9 @@ $statusLabels = [
             <?php if ($proposal['status'] === 'accepted'): ?>
             <button class="btn btn-sm btn-dark" onclick="genContract()"><i class="bi bi-file-earmark-check"></i> Gerar contrato</button>
             <?php endif; ?>
+            <?php if (!$isSuperseded && ProposalRules::canAdminReopen($proposal['status']) && Permissions::hasFullAccess($user['role'] ?? null)): ?>
+            <button id="btn-admin-reopen" class="btn btn-sm btn-outline-danger" onclick="adminReopenProposal()" title="Somente administradores"><i class="bi bi-unlock"></i> Voltar para edição (admin)</button>
+            <?php endif; ?>
             <?php if ($needsRevision): ?>
             <button id="btn-reopen" class="btn btn-sm btn-warning" onclick="reopenProposal()"><i class="bi bi-arrow-counterclockwise"></i> Reabrir para editar (nova versão)</button>
             <?php endif; ?>
@@ -750,6 +753,14 @@ async function reopenProposal() {
         .then(x=>x.json()).catch(()=>({error:'Falha de rede'}));
     if (r.error) { alert(r.error); return; }
     location.href = `${PROP_BASE}proposal/edit/${r.id}`;
+}
+async function adminReopenProposal() {
+    if (!confirm('Voltar esta proposta para edição? O envio e a resposta do cliente (aceite/recusa) serão apagados. O link continua o mesmo.')) return;
+    const fd = new FormData(); fd.append('csrf_token', CSRF);
+    const r = await fetch(`${PROP_BASE}proposal/adminReopen/${PROPOSAL_ID}`, { method:'POST', body: fd, headers:{'X-Requested-With':'XMLHttpRequest'} })
+        .then(x=>x.json()).catch(()=>({error:'Falha de rede'}));
+    if (r.error) { alert(r.error); return; }
+    location.reload();
 }
 function genContract() {
     const modal = new bootstrap.Modal(document.getElementById('genContractModal'));

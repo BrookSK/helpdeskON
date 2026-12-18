@@ -56,7 +56,10 @@ function showTplTab(which) {
     const bEdit = document.getElementById('tpl-edit-btn');
     const bPrev = document.getElementById('tpl-prev-btn');
     if (which === 'prev') {
-        prev.innerHTML = ta.value || '<p class="text-muted">Sem conteúdo.</p>';
+        const fd = new FormData(); fd.append('body', ta.value || '');
+        fetch(`${BASE}contract/formatPreview`, { method:'POST', body: fd, headers:{'X-Requested-With':'XMLHttpRequest'} })
+            .then(x => x.json()).catch(() => ({}))
+            .then(r => { prev.innerHTML = (r && r.body) || ta.value || '<p class="text-muted">Sem conteúdo.</p>'; });
         prev.style.display = 'block'; ta.style.display = 'none';
         bPrev.classList.add('active'); bEdit.classList.remove('active');
     } else {

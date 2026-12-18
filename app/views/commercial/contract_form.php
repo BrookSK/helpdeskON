@@ -19,6 +19,9 @@ $labels = [
             <button id="btn-save" class="btn btn-sm btn-success" onclick="saveContract()"><i class="bi bi-check-lg"></i> Salvar</button>
             <button id="btn-review" class="btn btn-sm btn-primary" onclick="sendReview()"><i class="bi bi-send"></i> Enviar p/ aprovação</button>
             <?php endif; ?>
+            <?php if (ContractRules::canAdminReopen($contract['status']) && Permissions::hasFullAccess($user['role'] ?? null)): ?>
+            <button class="btn btn-sm btn-outline-danger" onclick="adminReopenContract()" title="Somente administradores"><i class="bi bi-unlock"></i> Voltar para edição (admin)</button>
+            <?php endif; ?>
             <?php if ($canSign): ?>
             <button class="btn btn-sm btn-dark" data-bs-toggle="modal" data-bs-target="#signModal"><i class="bi bi-pen"></i> Enviar p/ assinatura (ClickSign)</button>
             <?php endif; ?>
@@ -126,7 +129,10 @@ function showBodyTab(which) {
     const bEdit = document.getElementById('tab-edit-btn');
     const bPrev = document.getElementById('tab-prev-btn');
     if (which === 'prev') {
-        prev.innerHTML = ta.value || '<p class="text-muted">Sem conteúdo.</p>';
+        const fd = new FormData(); fd.append('body', ta.value || '');
+        fetch(`${BASE}contract/formatPreview`, { method:'POST', body: fd, headers:{'X-Requested-With':'XMLHttpRequest'} })
+            .then(x => x.json()).catch(() => ({}))
+            .then(r => { prev.innerHTML = (r && r.body) || ta.value || '<p class="text-muted">Sem conteúdo.</p>'; });
         prev.style.display = 'block';
         ta.style.display = 'none';
         bPrev.classList.add('active'); bEdit.classList.remove('active');
@@ -138,6 +144,14 @@ function showBodyTab(which) {
 }
 // Carrega o corpo de um modelo JÁ com as variáveis preenchidas pelos dados do
 // contrato (o backend faz a substituição dos {{...}}).
+async function adminReopenContract() {
+    if (!confirm('Voltar este contrato para edição? A aprovação do cliente e o envio para assinatura serão desfeitos. O link continua o mesmo.')) return;
+    const fd = new FormData(); fd.append('csrf_token', CSRF);
+    const r = await fetch(`${BASE}contract/adminReopen/${CID}`, { method:'POST', body: fd, headers:{'X-Requested-With':'XMLHttpRequest'} })
+        .then(x=>x.json()).catch(()=>({error:'Falha de rede'}));
+    if (r.error) { alert(r.error); return; }
+    location.reload();
+}
 async function loadTemplate() {
     const sel = document.getElementById('c-template');
     if (!sel || !sel.value) { alert('Escolha um modelo.'); return; }

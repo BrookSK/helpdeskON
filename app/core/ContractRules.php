@@ -73,6 +73,15 @@ class ContractRules
         return in_array($status, [self::STATUS_DRAFT, self::STATUS_CLIENT_REJECTED], true);
     }
 
+    /**
+     * Admin pode devolver o contrato à elaboração depois de enviado ao cliente,
+     * aprovado ou enviado à assinatura. Assinado e cancelado continuam encerrados.
+     */
+    public static function canAdminReopen($status): bool
+    {
+        return in_array($status, [self::STATUS_CLIENT_REVIEW, self::STATUS_APPROVED, self::STATUS_AWAITING_SIGNATURE], true);
+    }
+
     /** Pode enviar para assinatura? Apenas quando aprovado pelo cliente. */
     public static function canSendToSignature($status): bool
     {
@@ -115,5 +124,91 @@ class ContractRules
     {
         $digits = preg_replace('/\D/', '', (string)$document);
         return strlen($digits) === 11 || strlen($digits) === 14;
+    }
+
+    /**
+     * O corpo já é HTML (tem parágrafos, títulos, listas ou quebras)? As tabelas
+     * não contam: a tabela de itens é inserida pelo marcador {{proposta_itens}}
+     * mesmo em modelos escritos como texto puro.
+     */
+    public static function bodyHasMarkup(string $body): bool
+    {
+        $noTables = preg_replace('#<table\b.*?</table>#is', '', $body);
+        return (bool)preg_match('#<(p|div|h[1-6]|ul|ol|li|br)\b#i', (string)$noTables);
+    }
+
+    /**
+     * Converte um modelo em texto puro (sem HTML, como "**TÍTULO**" e cláusulas
+     * numeradas "1.1." na mesma linha) em HTML formatado: título centralizado,
+     * cabeçalhos de cláusula, parágrafos e listas. Corpo que já é HTML não muda.
+     */
+    public static function formatBody(string $body): string
+    {
+        $body = trim($body);
+        if ($body === '' || self::bodyHasMarkup($body)) return $body;
+
+        $parts = preg_split('#(<table\b.*?</table>)#is', $body, -1, PREG_SPLIT_DELIM_CAPTURE);
+        $out = '';
+        $first = true;
+        foreach ($parts as $part) {
+            if ($part === '') continue;
+            if (stripos($part, '<table') === 0) { $out .= $part; continue; }
+            $out .= self::formatPlainText($part, $first);
+            $first = false;
+        }
+        return $out;
+    }
+
+    private static function formatPlainText(string $text, bool $isStart): string
+    {
+        $text = str_replace(["\r\n", "\r"], "\n", $text);
+        // Sem quebras de linha, injeta-as nos pontos estruturais do texto.
+        if (strpos(trim($text), "\n") === false) {
+            $text = preg_replace('/\s*(\*\*[^*]+\*\*)\s*/u', "\n$1\n", $text);
+            $text = preg_replace('/\s+(?=\d{1,2}\.\d{1,2}\.?\s)/u', "\n", $text);
+            $text = preg_replace('/\s+-\s+(?=\p{Lu})/u', "\n- ", $text);
+            $text = preg_replace('/\s+(?=(Proposta comercial|Modalidade de contratação|Plano contratado|Serviços contratados):)/u', "\n", $text);
+        }
+        $html = '';
+        $inList = false;
+        $closeList = function () use (&$html, &$inList) { if ($inList) { $html .= '</ul>'; $inList = false; } };
+        $inline = fn($t) => preg_replace('/\*\*(.+?)\*\*/u', '<strong>$1</strong>', htmlspecialchars($t, ENT_QUOTES, 'UTF-8'));
+        $firstLine = $isStart;
+        foreach (explode("\n", $text) as $line) {
+            $line = trim($line);
+            if ($line === '') continue;
+            if (preg_match('/^\*\*(.+)\*\*$/u', $line, $m)) {
+                $closeList();
+                $html .= '<h3 style="margin:14pt 0 6pt;">' . htmlspecialchars(trim($m[1]), ENT_QUOTES, 'UTF-8') . '</h3>';
+            } elseif ($firstLine && mb_strtoupper($line, 'UTF-8') === $line && mb_strlen($line) < 140) {
+                $html .= '<h1 style="text-align:center;margin:0 0 14pt;">' . htmlspecialchars($line, ENT_QUOTES, 'UTF-8') . '</h1>';
+            } elseif (preg_match('/^[-•]\s+(.+)$/u', $line, $m)) {
+                if (!$inList) { $html .= '<ul>'; $inList = true; }
+                $html .= '<li>' . $inline($m[1]) . '</li>';
+            } else {
+                $closeList();
+                $html .= '<p style="text-align:justify;">' . $inline($line) . '</p>';
+            }
+            $firstLine = false;
+        }
+        $closeList();
+        return $html;
+    }
+
+    /**
+     * HTML do contrato para PDF: logo (embutida em base64, o dompdf não busca
+     * recursos externos) e nome da empresa no topo, seguidos do corpo formatado.
+     */
+    public static function pdfDocument(string $body, ?string $logoFile, string $brand): string
+    {
+        $logo = '';
+        if ($logoFile && is_file($logoFile) && is_readable($logoFile)) {
+            $ext = strtolower(pathinfo($logoFile, PATHINFO_EXTENSION));
+            $mime = ['png' => 'image/png', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'gif' => 'image/gif'][$ext] ?? null;
+            if ($mime) $logo = '<img src="data:' . $mime . ';base64,' . base64_encode((string)file_get_contents($logoFile)) . '" style="max-height:48px;max-width:220px;">';
+        }
+        if ($logo === '' && $brand !== '') $logo = '<strong style="font-size:14pt;">' . htmlspecialchars($brand, ENT_QUOTES, 'UTF-8') . '</strong>';
+        $header = $logo !== '' ? '<div style="border-bottom:2px solid #00BFA6;padding-bottom:8pt;margin-bottom:16pt;">' . $logo . '</div>' : '';
+        return $header . self::formatBody($body);
     }
 }
