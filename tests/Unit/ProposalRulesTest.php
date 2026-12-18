@@ -456,6 +456,36 @@ final class ProposalRulesTest extends TestCase
         $this->assertStringContainsString('automática', $monthly['renewal_label']);
     }
 
+    public function testSemVariacaoNemDescontoMostraSoOPlanoCadastradoComNome(): void
+    {
+        $proposal = ['content' => json_encode(['discount_6' => 0, 'discount_12' => 0]), 'discounts' => null];
+        $items = [
+            ['amount' => 8780, 'billing' => 'once', 'description' => 'Implantação'],
+            ['amount' => 239, 'billing' => 'monthly', 'description' => 'Gestão de tráfego'],
+        ];
+        $data = ProposalRules::buildPresentationData($proposal, $items);
+        $this->assertNotNull($data['plan_single']);
+        $this->assertSame('Gestão de tráfego', $data['plan_single']['label']);
+        $this->assertSame(239.0, $data['plan_single']['monthly']);
+        $this->assertSame([], $data['plan_options']); // aceite simples
+    }
+
+    public function testComVariacaoEntrePlanosNaoColapsaEmPlanoUnico(): void
+    {
+        $proposal = ['content' => json_encode(['discount_6' => 0, 'discount_12' => 30]), 'discounts' => null];
+        $items = [['amount' => 239, 'billing' => 'monthly', 'description' => 'Gestão']];
+        $data = ProposalRules::buildPresentationData($proposal, $items);
+        $this->assertNull($data['plan_single']);
+        $this->assertCount(3, $data['plan_options']);
+    }
+
+    public function testTextoSoComPontuacaoNaoContaComoConteudo(): void
+    {
+        $this->assertFalse(ProposalRules::hasMeaningfulText(''));
+        $this->assertFalse(ProposalRules::hasMeaningfulText("  \\ \n"));
+        $this->assertTrue(ProposalRules::hasMeaningfulText('- Pagamento em 5 dias'));
+    }
+
     public function testBuildPresentationDataAplicaDescontoNasVariaveis(): void
     {
         $proposal = [
