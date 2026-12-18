@@ -380,6 +380,14 @@ $period = (!empty($timeline['start']) && !empty($timeline['end']))
     const BRAND = '<?= $appName ?>';
     const HAS_PLANS = <?= !empty($planOptions) ? 'true' : 'false' ?>;
 
+    // A barra fixa só aparece enquanto o quadro de resposta não está na tela
+    // (evita mostrar "Aceitar proposta" duas vezes ao chegar no fim).
+    (function () {
+        const bar = document.getElementById('sticky'), card = document.getElementById('respond-card');
+        if (!bar || !card || !('IntersectionObserver' in window)) return;
+        new IntersectionObserver(es => { bar.style.display = es[0].isIntersecting ? 'none' : ''; }, { threshold: 0.05 }).observe(card);
+    })();
+
     document.querySelectorAll('#plan-pick label').forEach(l => {
         l.addEventListener('click', () => {
             document.querySelectorAll('#plan-pick label').forEach(x => x.classList.remove('sel'));

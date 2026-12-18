@@ -27,12 +27,21 @@ $token = htmlspecialchars($contract['public_token'], ENT_QUOTES);
         .pg-body p, #src p { margin:0 0 10pt; } .pg-body li, #src li { margin-bottom:4pt; }
         .pg-body table, #src table { width:100%; border-collapse:collapse; margin:6pt 0 12pt; }
         .pg-body td, .pg-body th, #src td, #src th { border:1px solid #c9cde0; padding:6pt 8pt; }
-        .actions { display:flex; gap:10px; margin:6px 0 20px; }
+        .dock { position:sticky; bottom:0; z-index:10; max-width:210mm; margin:0 auto; padding:10px 8px 16px; text-align:center; pointer-events:none; }
+        .dock > * { pointer-events:auto; }
+        .dock .actions { display:inline-flex; margin:0; padding:10px 14px; background:rgba(255,255,255,.96); border-radius:12px; box-shadow:0 4px 18px rgba(0,0,0,.18); }
+        .actions { display:flex; justify-content:center; gap:10px; margin:6px 0 20px; }
         .btn { border:none; border-radius:8px; padding:11px 18px; font-size:.95rem; cursor:pointer; }
         .btn-ok { background:#00BFA6; color:#fff; } .btn-no { background:#fff; color:#c0392b; border:1px solid #c0392b; }
-        #adj { display:none; margin:0 0 20px; } textarea { width:100%; border:1px solid #cfd3e2; border-radius:8px; padding:10px; font-family:inherit; }
+        textarea { width:100%; border:1px solid #cfd3e2; border-radius:8px; padding:10px; font-family:inherit; }
+        .modal-bg { display:none; position:fixed; inset:0; z-index:100; background:rgba(15,18,35,.55); align-items:center; justify-content:center; padding:16px; }
+        .modal-bg.open { display:flex; }
+        .modal-box { background:#fff; border-radius:14px; padding:22px; width:100%; max-width:480px; box-shadow:0 12px 40px rgba(0,0,0,.3); }
+        .modal-box h3 { margin:0 0 8px; font-size:1.1rem; } .modal-box p { margin:0 0 12px; font-size:.9rem; color:#4a4f68; }
+        .modal-actions { display:flex; justify-content:flex-end; gap:10px; margin-top:14px; }
+        .btn-cancel { background:#eef0f7; color:#333; }
         @page { size:A4; margin:0; }
-        @media print { body { background:#fff; } .top, .actions, #adj { display:none; } #paper { zoom:1 !important; padding:0; } .page { box-shadow:none; margin:0; page-break-after:always; } }
+        @media print { body { background:#fff; } .top, .dock, .modal-bg { display:none !important; } #paper { zoom:1 !important; padding:0; } .page { box-shadow:none; margin:0; page-break-after:always; } }
     </style>
 </head>
 <body>
@@ -52,15 +61,22 @@ $token = htmlspecialchars($contract['public_token'], ENT_QUOTES);
     </div>
 
     <?php if ($canDecide): ?>
-    <div class="top">
+    <div class="dock">
         <div class="actions">
             <button class="btn btn-ok" onclick="approve()">Aprovar contrato</button>
-            <button class="btn btn-no" onclick="document.getElementById('adj').style.display='block'">Pedir ajuste</button>
+            <button class="btn btn-no" onclick="openAdjust()">Pedir ajuste</button>
         </div>
-        <div id="adj">
-            <label style="font-size:.9rem;">O que precisa ser ajustado?</label>
-            <textarea id="reason" rows="3" placeholder="Descreva o ajuste…"></textarea>
-            <div class="actions"><button class="btn btn-no" onclick="requestChanges()">Enviar pedido de ajuste</button></div>
+    </div>
+
+    <div id="adj-modal" class="modal-bg" role="dialog" aria-modal="true" aria-labelledby="adj-title">
+        <div class="modal-box">
+            <h3 id="adj-title">Pedir ajuste no contrato</h3>
+            <p>Conte o que precisa ser alterado. A nossa equipe recebe o seu pedido, ajusta o contrato e envia novamente.</p>
+            <textarea id="reason" rows="5" placeholder="Descreva o ajuste…"></textarea>
+            <div class="modal-actions">
+                <button class="btn btn-cancel" onclick="closeAdjust()">Cancelar</button>
+                <button class="btn btn-ok" id="adj-send" onclick="requestChanges()">Enviar pedido de ajuste</button>
+            </div>
         </div>
     </div>
     <?php endif; ?>
@@ -114,12 +130,17 @@ $token = htmlspecialchars($contract['public_token'], ENT_QUOTES);
             const r = await fetch(`${BASE}/contract/approve/${TOKEN}`, { method:'POST' }).then(x=>x.json()).catch(()=>({error:'Falha de rede'}));
             if (r.error) { alert(r.error); return; } location.reload();
         }
+        function openAdjust() { document.getElementById('adj-modal').classList.add('open'); setTimeout(() => document.getElementById('reason').focus(), 50); }
+        function closeAdjust() { document.getElementById('adj-modal').classList.remove('open'); }
+        document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAdjust(); });
         async function requestChanges() {
             const reason = document.getElementById('reason').value.trim();
-            if (!reason) { alert('Descreva o ajuste.'); return; }
+            if (!reason) { alert('Descreva o ajuste.'); document.getElementById('reason').focus(); return; }
+            const btn = document.getElementById('adj-send'); btn.disabled = true; btn.textContent = 'Enviando...';
             const fd = new URLSearchParams(); fd.append('reason', reason);
             const r = await fetch(`${BASE}/contract/requestChanges/${TOKEN}`, { method:'POST', body: fd }).then(x=>x.json()).catch(()=>({error:'Falha de rede'}));
-            if (r.error) { alert(r.error); return; } location.reload();
+            if (r.error) { alert(r.error); btn.disabled = false; btn.textContent = 'Enviar pedido de ajuste'; return; }
+            location.reload();
         }
     </script>
 </body>
