@@ -706,8 +706,13 @@ if ($hasMonthly && $planVaries) {
         <td class="aside">Próximo passo</td>
     </tr></table>
 
-    <p class="sub" style="margin-top:2mm;">Dados do cliente</p>
-    <table class="grid" style="width:150mm;">
+    <table width="100%" cellspacing="0" cellpadding="0" style="margin:6mm 0 14mm;page-break-inside:avoid;"><tr><td align="center">
+        <p style="font-family:'Poppins';font-weight:bold;font-size:11pt;color:#111417;text-align:center;">Pronto para começar?</p>
+        <p class="muted" style="font-size:8pt;text-align:center;margin:2mm 0 6mm;">Revise e aceite esta proposta online, em poucos cliques.<br>Depois do aceite, o contrato fica disponível em até 48 horas para a sua assinatura digital.</p>
+        <a class="cta" href="<?= $e($acceptLink) ?>" style="padding:3.4mm 12mm;font-size:10pt;">Aceitar ou responder esta proposta online</a>
+    </td></tr></table>
+    <p class="sub" style="text-align:center;margin-top:0;">Dados do cliente</p>
+    <table class="grid" style="width:150mm;margin:0 auto;">
         <?php foreach ($acceptRows as $i => $row): ?>
         <tr<?= $alt($i) ?>>
             <td style="width:38mm;font-family:'PoppinsSemi';color:#4a5250;"><?= $e($row[0]) ?></td>
@@ -716,11 +721,6 @@ if ($hasMonthly && $planVaries) {
         <?php endforeach; ?>
     </table>
 
-    <table width="100%" cellspacing="0" cellpadding="0" style="margin-top:14mm;page-break-inside:avoid;"><tr><td align="center">
-        <p style="font-family:'Poppins';font-weight:bold;font-size:11pt;color:#111417;text-align:center;">Pronto para começar?</p>
-        <p class="muted" style="font-size:8pt;text-align:center;margin:2mm 0 6mm;">Revise e aceite esta proposta online, em poucos cliques.<br>Depois do aceite, o contrato fica disponível em até 48 horas para a sua assinatura digital.</p>
-        <a class="cta" href="<?= $e($acceptLink) ?>" style="padding:3.4mm 12mm;font-size:10pt;">Aceitar ou responder esta proposta online</a>
-    </td></tr></table>
 </div>
 </body>
 </html>
