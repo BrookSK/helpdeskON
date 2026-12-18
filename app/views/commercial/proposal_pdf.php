@@ -669,8 +669,8 @@ foreach ($scopePages as [$title, $tag, $list, $foot]):
 </div>
 <?php endif; ?>
 
+<?php if ($b = $fixed('notes')): ?>
 <div class="page">
-    <?php if ($b = $fixed('notes')): ?>
     <table class="head"><tr>
         <td><h2><?= $e($b['title'] !== '' ? $b['title'] : 'Notas e condições') ?></h2></td>
         <td class="aside"></td>
@@ -683,27 +683,44 @@ foreach ($scopePages as [$title, $tag, $list, $foot]):
             <?php foreach ($sec['lines'] as $i => $line): ?><tr<?= $alt($i) ?>><td><span class="b">&bull;</span> <?= $e($line) ?></td></tr><?php endforeach; ?>
         </table>
     <?php endforeach; ?>
-    <?php else: ?>
+</div>
+<?php endif; ?>
+
+<?php
+$acceptRows = [['Cliente', $clientLabel]];
+if (trim((string)($proposal['client_email'] ?? '')) !== '') $acceptRows[] = ['E-mail', trim((string)$proposal['client_email'])];
+if (trim((string)($proposal['client_phone'] ?? '')) !== '') $acceptRows[] = ['Telefone', trim((string)$proposal['client_phone'])];
+$acceptRows[] = ['Proposta', (string)($proposal['title'] ?? '')];
+if (!empty($proposal['validity_date'])) $acceptRows[] = ['Válida até', $brDate($proposal['validity_date'])];
+if ($hasMonthly && $planVaries) {
+    $acceptRows[] = ['Plano', 'Escolhido no aceite online (3, 6 ou 12 meses)'];
+} elseif ($hasMonthly) {
+    $acceptRows[] = ['Investimento', $brl($totals['once']) . ' de implantação + ' . $brl($totals['monthly']) . '/mês'];
+} else {
+    $acceptRows[] = ['Investimento', $brl($totals['once'])];
+}
+?>
+<div class="page">
     <table class="head"><tr>
         <td><h2>Aceite</h2></td>
-        <td class="aside"></td>
+        <td class="aside">Próximo passo</td>
     </tr></table>
-    <?php endif; ?>
 
-    <?php if ($b): ?><p class="t" style="font-family:'Poppins';font-weight:bold;font-size:9pt;margin-top:4mm;">Aceite</p><?php endif; ?>
-    <?php if ($hasMonthly && $planVaries): ?>
-    <p style="font-size:8pt;margin:2mm 0 0;">Plano escolhido: ( ) 3 meses &nbsp; ( ) 6 meses &nbsp; ( ) 12 meses</p>
-    <?php endif; ?>
-    <table width="100%" cellspacing="0" cellpadding="0" style="margin-top:7mm;page-break-inside:avoid;"><tr>
-        <td width="34%" style="vertical-align:bottom;"><div class="sigline">______________________________</div><p class="muted" style="margin-top:1mm;"><?= $e($clientLabel) ?> (contratante)</p></td>
-        <td width="34%" style="vertical-align:bottom;"><div class="sigline">______________________________</div><p class="muted" style="margin-top:1mm;"><?= $e($brand) ?> (contratada)</p></td>
-        <td width="32%" style="vertical-align:bottom;"><p>Data: ____ / ____ / ________</p><p class="muted" style="margin-top:1mm;">&nbsp;</p></td>
-    </tr></table>
-    <table width="100%" cellspacing="0" cellpadding="0" style="margin-top:4mm;"><tr>
-        <td style="vertical-align:middle;width:72mm;"><a class="cta" href="<?= $e($acceptLink) ?>">Aceitar ou responder esta proposta online</a></td>
-        <td style="vertical-align:middle;" class="note"><?= $e($acceptLink) ?></td>
-    </tr></table>
+    <p class="sub" style="margin-top:2mm;">Dados do cliente</p>
+    <table class="grid" style="width:150mm;">
+        <?php foreach ($acceptRows as $i => $row): ?>
+        <tr<?= $alt($i) ?>>
+            <td style="width:38mm;font-family:'PoppinsSemi';color:#4a5250;"><?= $e($row[0]) ?></td>
+            <td><?= $e($row[1]) ?></td>
+        </tr>
+        <?php endforeach; ?>
+    </table>
+
+    <table width="100%" cellspacing="0" cellpadding="0" style="margin-top:14mm;page-break-inside:avoid;"><tr><td align="center">
+        <p style="font-family:'Poppins';font-weight:bold;font-size:11pt;color:#111417;text-align:center;">Pronto para começar?</p>
+        <p class="muted" style="font-size:8pt;text-align:center;margin:2mm 0 6mm;">Revise e aceite esta proposta online, em poucos cliques.<br>Depois do aceite, o contrato fica disponível em até 48 horas para a sua assinatura digital.</p>
+        <a class="cta" href="<?= $e($acceptLink) ?>" style="padding:3.4mm 12mm;font-size:10pt;">Aceitar ou responder esta proposta online</a>
+    </td></tr></table>
 </div>
-
 </body>
 </html>
