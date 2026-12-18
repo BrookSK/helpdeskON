@@ -1,5 +1,10 @@
 RewriteEngine On
 
+# Repassa o cabeçalho Authorization ao PHP (o Apache costuma descartá-lo). O MCP
+# aceita o token como "Authorization: Bearer", que é como o app do Claude o envia.
+RewriteCond %{HTTP:Authorization} .
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
 # Bloqueia acesso HTTP ao diretório interno de gravações (journals/chunks das
 # sessões de vídeo). A raiz do projeto é servida pelo Apache, então sem esta
 # regra o conteúdo de storage/ ficaria acessível pela web.
