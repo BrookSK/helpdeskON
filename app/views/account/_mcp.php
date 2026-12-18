@@ -8,8 +8,8 @@ $mcpUrl = baseUrl('mcp');
             <h6 class="mb-0"><i class="bi bi-plug"></i> Claude Code (MCP)</h6>
         </div>
         <div class="card-body">
-            <p class="small text-muted">Deixa o Claude Code consultar os cards e as reuniões gravadas que você já pode ver.
-                <?php if ($mcp['write']): ?>Com <strong>Permitir alterações</strong> ligado no token, ele também pode mudar status, datas, prioridade e responsáveis, comentar e criar ou marcar tarefas nos cards. O Claude Code pede sua aprovação antes de cada alteração, e ela fica no histórico do card como "via Claude". Ele não cria nem exclui cards.<?php else: ?>Ele só lê: não altera nada no helpdesk.<?php endif; ?></p>
+            <p class="small text-muted">Deixa o Claude consultar os cards, as reuniões gravadas e as conversas de WhatsApp que você já pode ver.
+                <?php if ($mcp['write']): ?>Com <strong>Permitir alterações</strong> ligado no token, ele também pode mudar status, datas, prioridade e responsáveis, comentar e criar ou marcar tarefas nos cards, e enviar WhatsApp aos contatos (não a grupos) em seu nome. O Claude pede sua aprovação antes de cada alteração; no card, ela fica no histórico como "via Claude". Ele não cria nem exclui cards.<?php else: ?>Ele só lê: não altera nada no helpdesk.<?php endif; ?></p>
 
             <?php if ($mcp['new']): ?>
             <?php
@@ -49,7 +49,7 @@ $mcpUrl = baseUrl('mcp');
                             <?php if ($mcp['write']): $on = !empty($t['can_write']); ?>
                             <td>
                                 <form action="<?= baseUrl('account/setMcpTokenWrite') ?>" method="POST" class="d-flex align-items-center gap-2" data-mcp-write
-                                    <?= $on ? '' : 'onsubmit="return confirm(\'Permitir que o Claude altere cards com este token? Ele vai pedir sua aprovação antes de cada alteração.\')"' ?>>
+                                    <?= $on ? '' : 'onsubmit="return confirm(\'Permitir que o Claude altere cards e envie WhatsApp com este token? Ele vai pedir sua aprovação antes de cada alteração.\')"' ?>>
                                     <input type="hidden" name="id" value="<?= (int) $t['id'] ?>">
                                     <input type="hidden" name="on" value="<?= $on ? 0 : 1 ?>">
                                     <span class="badge <?= $on ? 'bg-warning text-dark' : 'bg-light text-muted border' ?>"><?= $on ? 'Pode alterar' : 'Só consulta' ?></span>
@@ -91,7 +91,7 @@ $mcpUrl = baseUrl('mcp');
                 <div class="col-12">
                     <div class="form-check small">
                         <input class="form-check-input" type="checkbox" id="mcp-write" name="can_write" value="1">
-                        <label class="form-check-label" for="mcp-write">Permitir alterações: o Claude pode mudar cards, comentar e mexer nas tarefas, sempre pedindo sua aprovação antes</label>
+                        <label class="form-check-label" for="mcp-write">Permitir alterações: o Claude pode mudar cards, comentar, mexer nas tarefas e enviar WhatsApp, sempre pedindo sua aprovação antes</label>
                     </div>
                 </div>
                 <?php endif; ?>

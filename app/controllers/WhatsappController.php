@@ -101,36 +101,7 @@ class WhatsappController extends Controller
      */
     private function getUserInstance()
     {
-        $db = Database::getInstance();
-        $user = $this->currentUser();
-
-        // 1. Instância vinculada diretamente ao meu usuário
-        $instance = $db->fetch(
-            "SELECT * FROM whatsapp_instances WHERE user_id = ? LIMIT 1",
-            [$user['id']]
-        );
-        if ($instance) return $instance;
-
-        // 2. Instância padrão SEM vínculo a nenhum usuário (disponível para todos)
-        $instance = $db->fetch(
-            "SELECT * FROM whatsapp_instances WHERE is_default = 1 AND user_id IS NULL LIMIT 1"
-        );
-        if ($instance) return $instance;
-
-        // 3. Qualquer instância SEM vínculo (disponível para todos)
-        $instance = $db->fetch(
-            "SELECT * FROM whatsapp_instances WHERE user_id IS NULL LIMIT 1"
-        );
-        if ($instance) return $instance;
-
-        // 4. Instância padrão (mesmo vinculada a outro usuário) — fallback final
-        $instance = $db->fetch(
-            "SELECT * FROM whatsapp_instances WHERE is_default = 1 LIMIT 1"
-        );
-        if ($instance) return $instance;
-
-        // 5. Qualquer instância como último recurso
-        return $db->fetch("SELECT * FROM whatsapp_instances LIMIT 1");
+        return WhatsappTextSender::instanceFor($this->currentUser()['id'] ?? null);
     }
 
     /**
@@ -855,150 +826,42 @@ class WhatsappController extends Controller
         $contact = $this->contactModel->findById($contactId);
         if (!$contact) $this->json(['error' => 'Contato não encontrado'], 404);
 
-        // Atribui o contato ao usuário atual se estiver sem dono
-        $this->autoAssignContact($contact);
-
-        // Resolve a instância que vai enviar. O contato pertence à PLATAFORMA e pode
-        // estar sem instância (instance_id NULL) — nesse caso, usamos a instância do
-        // usuário/padrão e amarramos o contato a ela para os próximos envios.
-        $sendInstanceId = $contact['instance_id'];
-        if (empty($sendInstanceId)) {
-            $fallback = $this->getUserInstance();
-            if ($fallback) {
-                $sendInstanceId = $fallback['id'];
-                // Vincula o contato à instância usada (evita colidir com UNIQUE remote_jid)
-                $clash = Database::getInstance()->fetch(
-                    "SELECT id FROM whatsapp_contacts WHERE instance_id = ? AND remote_jid = ? AND id <> ?",
-                    [$sendInstanceId, $contact['remote_jid'], $contactId]
-                );
-                if (!$clash) {
-                    $this->contactModel->assignInstance($contactId, $sendInstanceId);
-                }
-            }
-        }
-
-        // Diagnóstico: instância usada para este envio
-        $instRow = Database::getInstance()->fetch(
-            "SELECT id, instance_name, connection_status, api_url FROM whatsapp_instances WHERE id = ?",
-            [$sendInstanceId]
-        );
-        Logger::info('[Whatsapp/send] iniciando envio', [
-            'contact_id' => $contactId,
-            'remote_jid' => $contact['remote_jid'],
-            'instance_id' => $sendInstanceId,
-            'instance_name' => $instRow['instance_name'] ?? null,
-            'connection_status' => $instRow['connection_status'] ?? null,
-        ]);
-
-        $api = $sendInstanceId ? EvolutionApi::fromInstance($sendInstanceId) : null;
-        if (!$api) {
-            Logger::error('[Whatsapp/send] instancia nao encontrada', ['instance_id' => $sendInstanceId]);
-            $this->json(['error' => 'Nenhuma instância disponível para enviar. Conecte uma instância em /whatsapp.'], 400);
-        }
-
         // Menções (@) só valem em grupo; o navegador manda os JIDs e o servidor
         // aceita apenas pessoas que aparecem no texto como "@<token>".
         $mentions = !empty($contact['is_group'])
             ? WhatsappMentionRules::sanitizeOutgoingMentions($text, $_POST['mentions'] ?? [])
             : [];
 
-        // Enviar via Evolution API
-        $result = $api->sendText($contact['remote_jid'], $text, $mentions);
-
-        // Se a Evolution recusou o envio, gravamos a mensagem como FALHA (não some
-        // mais da conversa) e retornamos um erro claro com o motivo real.
-        if (!empty($result['error'])) {
-            $motivo = $result['message'] ?? 'Erro desconhecido';
-            $evoResp = $result['response'] ?? null;
-
-            Logger::error('[Whatsapp/send] FALHA no envio (Evolution recusou)', [
-                'contact_id' => $contactId,
-                'remote_jid' => $contact['remote_jid'],
-                'instance_id' => $sendInstanceId,
-                'instance_name' => $instRow['instance_name'] ?? null,
-                'http_code' => $result['http_code'] ?? null,
-                'motivo' => $motivo,
-                'evolution_response' => $evoResp,
-            ]);
-
-            // Registrar a mensagem como falha para o usuário ver que tentou enviar
-            $failedId = null;
-            try {
-                $failedId = $this->messageModel->create([
-                    'instance_id' => $sendInstanceId,
-                    'contact_id' => $contactId,
-                    'remote_jid' => $contact['remote_jid'],
-                    'message_id' => uniqid('failed_'),
-                    'from_me' => 1,
-                    'message_type' => 'text',
-                    'message_text' => $text,
-                    'sender_name' => $this->currentUser()['name'],
-                    'sent_by' => $this->currentUser()['id'] ?? null,
-                    'timestamp' => date('Y-m-d H:i:s'),
-                    'is_read' => 1,
-                ]);
-                $this->setAckStatusSafe($failedId, 'failed');
-                $this->contactModel->updateLastMessage($contactId, date('Y-m-d H:i:s'));
-            } catch (\Throwable $e) {
-                Logger::error('[Whatsapp/send] falha ao registrar msg de erro', ['erro' => $e->getMessage()]);
-            }
-
-            // Mensagem amigável explicando a causa provável
-            $friendly = $motivo;
-            if (stripos($motivo, 'Connection Closed') !== false) {
-                $friendly = 'A conexão do WhatsApp está instável (Connection Closed). Reinicie a instância em Conexões e tente novamente.';
-            }
-
+        // Instância, atribuição, Evolution e registro: mesmo código do MCP.
+        $r = (new WhatsappTextSender())->send($contact, $text, $this->currentUser(), $mentions);
+        if ($r['no_instance']) {
+            $this->json(['error' => $r['error']], 400);
+        }
+        if (!$r['ok']) {
+            // A mensagem ficou na conversa como falha; o erro traz o motivo real.
             $this->json([
-                'error' => $friendly,
-                'detail' => $motivo,
-                'http_code' => $result['http_code'] ?? null,
-                'message' => $failedId ? [
-                    'id' => $failedId,
+                'error' => $r['error'],
+                'detail' => $r['detail'],
+                'http_code' => $r['http_code'],
+                'message' => $r['message_id'] ? [
+                    'id' => $r['message_id'],
                     'from_me' => 1,
                     'message_type' => 'text',
                     'message_text' => $text,
-                    'timestamp' => date('Y-m-d H:i:s'),
+                    'timestamp' => $r['timestamp'],
                     'ack_status' => 'failed',
                 ] : null,
             ], 502);
         }
 
-        // Salvar no banco
-        $sentMsgId = $result['key']['id'] ?? uniqid('sent_');
-        $messageId = $this->messageModel->create([
-            'instance_id' => $sendInstanceId,
-            'contact_id' => $contactId,
-            'remote_jid' => $contact['remote_jid'],
-            'message_id' => $sentMsgId,
-            'from_me' => 1,
-            'message_type' => 'text',
-            'message_text' => $text,
-            'sender_name' => $this->currentUser()['name'],
-            'sent_by' => $this->currentUser()['id'] ?? null,
-            'timestamp' => date('Y-m-d H:i:s'),
-            'is_read' => 1,
-        ]);
-        $this->setAckStatusSafe($messageId, 'sent');
-
-        // Atualizar última mensagem do contato
-        $this->contactModel->updateLastMessage($contactId, date('Y-m-d H:i:s'));
-
-        Logger::info('[Whatsapp/send] enviado com sucesso', [
-            'contact_id' => $contactId,
-            'message_id' => $sentMsgId,
-            'instance_id' => $sendInstanceId,
-            'mentions' => count($mentions),
-        ]);
-
         $this->json([
             'success' => true,
             'message' => [
-                'id' => $messageId,
+                'id' => $r['message_id'],
                 'from_me' => 1,
                 'message_type' => 'text',
                 'message_text' => $text,
-                'timestamp' => date('Y-m-d H:i:s'),
+                'timestamp' => $r['timestamp'],
                 'ack_status' => 'sent',
             ],
         ]);
