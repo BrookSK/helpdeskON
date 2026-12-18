@@ -395,10 +395,10 @@ $period = (!empty($timeline['start']) && !empty($timeline['end']))
 </div>
 <div class="sticky-cta" id="sticky">
     <div class="inner">
+        <button class="btn btn-no" onclick="openModal('m-reject')">Recusar</button>
+        <button class="btn btn-alt" onclick="openModal('m-alt')">Solicitar alteração</button>
         <a class="btn btn-pdf" href="<?= $e($pdfLink) ?>" target="_blank" rel="noopener">Ver PDF</a>
         <button class="btn btn-ok" onclick="openModal('m-accept')">Aceitar proposta</button>
-        <button class="btn btn-alt" onclick="openModal('m-alt')">Solicitar alteração</button>
-        <button class="btn btn-no" onclick="openModal('m-reject')">Recusar</button>
     </div>
 </div>
 <?php endif; ?>

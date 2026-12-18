@@ -460,12 +460,15 @@ class ProposalController extends Controller
             'user_agent' => $_SERVER['HTTP_USER_AGENT'] ?? '',
         ]);
         if (!$r['ok']) $this->json(['error' => $r['error']], $r['code']);
-        $this->notifyTeamResponse($proposal, 'accepted', $r['plan_label'] !== '' ? ('Plano: ' . $r['plan_label']) : null, false);
-        $this->thankClientForAcceptance($proposal, (string)($_POST['name'] ?? ''));
-        $this->json([
+        // Responde ao cliente já; WhatsApp e e-mail (lentos) saem depois, em segundo plano.
+        $acceptedName = (string)($_POST['name'] ?? '');
+        $this->respondAndContinue([
             'success' => true, 'status' => ProposalRules::STATUS_ACCEPTED, 'accepted_plan' => $r['accepted_plan'],
             'revision' => $r['revision'], 'responded_at' => date('d/m/Y \\à\\s H:i', strtotime($r['responded_at'])),
         ]);
+        $this->notifyTeamResponse($proposal, 'accepted', $r['plan_label'] !== '' ? ('Plano: ' . $r['plan_label']) : null, false);
+        $this->thankClientForAcceptance($proposal, $acceptedName);
+        exit;
     }
 
     /** Cliente recusa a proposta (POST público) — motivo obrigatório. */
@@ -478,8 +481,9 @@ class ProposalController extends Controller
 
         $r = (new ProposalResponse($this->model))->reject($proposal, $_POST['reason'] ?? '');
         if (!$r['ok']) $this->json(['error' => $r['error']], $r['code']);
+        $this->respondAndContinue(['success' => true]);
         $this->notifyTeamResponse($proposal, 'rejected', $r['reason'], false);
-        $this->json(['success' => true]);
+        exit;
     }
 
     /**
@@ -501,8 +505,9 @@ class ProposalController extends Controller
         if ($message === null) $this->json(['error' => 'Descreva o que você gostaria de alterar.'], 400);
 
         $this->model->addEvent($proposal['id'], null, 'change_request', 'Cliente solicitou alteração: ' . $message);
+        $this->respondAndContinue(['success' => true]);
         $this->notifyTeamResponse($proposal, 'change', $message);
-        $this->json(['success' => true]);
+        exit;
     }
 
     /** Texto fixo da proposta (editável, igual para todas). */

@@ -52,7 +52,7 @@ $labels = [
                         <div class="col-md-5"><label class="form-label small">Título</label><input id="c-title" class="form-control form-control-sm" value="<?= escape($contract['title']) ?>" <?= $canEdit?'':'disabled' ?>></div>
                         <div class="col-md-4"><label class="form-label small">E-mail do cliente</label><input id="c-email" class="form-control form-control-sm" value="<?= escape($contract['client_email'] ?? '') ?>" <?= $canEdit?'':'disabled' ?>></div>
                         <div class="col-md-3"><label class="form-label small">Telefone</label><input id="c-phone" class="form-control form-control-sm" value="<?= escape($contract['client_phone'] ?? '') ?>" <?= $canEdit?'':'disabled' ?>></div>
-                        <div class="col-md-4"><label class="form-label small">CPF/CNPJ do cliente</label><input id="c-document" class="form-control form-control-sm" value="<?= escape($contract['client_document'] ?? '') ?>" <?= $canEdit?'':'disabled' ?>></div>
+                        <div class="col-md-4"><label class="form-label small">CPF/CNPJ do cliente</label><input id="c-document" data-mask="cpfcnpj" inputmode="numeric" class="form-control form-control-sm" value="<?= escape($contract['client_document'] ?? '') ?>" <?= $canEdit?'':'disabled' ?>></div>
                         <div class="col-md-8"><label class="form-label small">Endereço do cliente</label><input id="c-address" class="form-control form-control-sm" value="<?= escape($contract['client_address'] ?? '') ?>" <?= $canEdit?'':'disabled' ?>></div>
                     </div>
                     <div class="d-flex justify-content-between align-items-center mb-1 flex-wrap gap-2">

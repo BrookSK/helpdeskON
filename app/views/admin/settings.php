@@ -1090,13 +1090,13 @@
                         <div class="col-md-8"><label class="form-label small">Razão social</label>
                             <input type="text" name="contractor_legal_name" maxlength="255" class="form-control form-control-sm" value="<?= escape($settings['contractor_legal_name'] ?? '') ?>" placeholder="Ex.: ON Solutions Brasil Ltda"></div>
                         <div class="col-md-4"><label class="form-label small">CNPJ</label>
-                            <input type="text" name="contractor_document" maxlength="30" class="form-control form-control-sm" value="<?= escape($settings['contractor_document'] ?? '') ?>" placeholder="00.000.000/0001-00"></div>
+                            <input type="text" name="contractor_document" data-mask="cnpj" inputmode="numeric" maxlength="30" class="form-control form-control-sm" value="<?= escape($settings['contractor_document'] ?? '') ?>" placeholder="00.000.000/0001-00"></div>
                         <div class="col-12"><label class="form-label small">Endereço completo</label>
                             <input type="text" name="contractor_address" maxlength="500" class="form-control form-control-sm" value="<?= escape($settings['contractor_address'] ?? '') ?>" placeholder="Rua, número, bairro, cidade/UF, CEP"></div>
                         <div class="col-md-8"><label class="form-label small">Representante legal</label>
                             <input type="text" name="contractor_representative" maxlength="255" class="form-control form-control-sm" value="<?= escape($settings['contractor_representative'] ?? '') ?>"></div>
                         <div class="col-md-4"><label class="form-label small">CPF do representante</label>
-                            <input type="text" name="contractor_representative_document" maxlength="30" class="form-control form-control-sm" value="<?= escape($settings['contractor_representative_document'] ?? '') ?>"></div>
+                            <input type="text" name="contractor_representative_document" data-mask="cpf" inputmode="numeric" maxlength="30" class="form-control form-control-sm" value="<?= escape($settings['contractor_representative_document'] ?? '') ?>"></div>
                         <div class="col-md-4"><label class="form-label small">E-mail de contato</label>
                             <input type="email" name="contractor_email" maxlength="191" class="form-control form-control-sm" value="<?= escape($settings['contractor_email'] ?? '') ?>"></div>
                         <div class="col-md-4"><label class="form-label small">Telefone</label>

@@ -685,10 +685,12 @@ class ContractController extends Controller
         }
         $this->model->changeStatus($contract['id'], ContractRules::STATUS_APPROVED, null, ['approved_at' => date('Y-m-d H:i:s')]);
         $this->model->addEvent($contract['id'], null, 'approved', 'Cliente aprovou o contrato');
+        // Responde ao cliente já; WhatsApp e e-mail (lentos) saem depois, em segundo plano.
+        $this->respondAndContinue(['success' => true]);
         $this->notifyTeamResponse($contract, 'approved', 'Contrato aprovado',
             "O cliente aprovou o contrato \"{$contract['title']}\". Pronto para enviar à assinatura.");
         $this->confirmApprovalToClient($contract);
-        $this->json(['success' => true]);
+        exit;
     }
 
     /** Cliente pede ajuste (POST público) — motivo obrigatório. */
@@ -706,9 +708,10 @@ class ContractController extends Controller
 
         $this->model->changeStatus($contract['id'], ContractRules::STATUS_CLIENT_REJECTED, null, ['reject_reason' => $reason]);
         $this->model->addEvent($contract['id'], null, 'rejected', 'Cliente pediu ajuste: ' . $reason);
+        $this->respondAndContinue(['success' => true]);
         $this->notifyTeamResponse($contract, 'rejected', 'Contrato: ajuste solicitado',
             "O cliente pediu ajustes no contrato \"{$contract['title']}\": {$reason}", $reason);
-        $this->json(['success' => true]);
+        exit;
     }
 
     // ================= Webhook ClickSign (sem login) =================

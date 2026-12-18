@@ -29,7 +29,10 @@ $token = htmlspecialchars($contract['public_token'], ENT_QUOTES);
         .pg-body td, .pg-body th, #src td, #src th { border:1px solid #c9cde0; padding:6pt 8pt; }
         .dock { position:sticky; bottom:0; z-index:10; max-width:210mm; margin:0 auto; padding:10px 8px 16px; text-align:center; pointer-events:none; }
         .dock > * { pointer-events:auto; }
-        .dock .actions { display:inline-flex; margin:0; padding:10px 14px; background:rgba(255,255,255,.96); border-radius:12px; box-shadow:0 4px 18px rgba(0,0,0,.18); }
+        .dock .actions { display:flex; flex-direction:column; align-items:center; gap:6px; width:max-content; max-width:100%; margin:0 auto; padding:14px 22px 10px; background:rgba(255,255,255,.97); border-radius:16px; box-shadow:0 4px 18px rgba(0,0,0,.18); }
+        .btn-main { min-width:280px; padding:16px 36px; font-size:1.1rem; font-weight:700; border-radius:12px; box-shadow:0 3px 10px rgba(0,191,166,.35); }
+        .btn-link { background:none; border:none; color:#c0392b; font-size:.85rem; padding:6px 10px; cursor:pointer; text-decoration:underline; text-underline-offset:3px; }
+        .btn-link:hover { color:#922b21; }
         .actions { display:flex; justify-content:center; gap:10px; margin:6px 0 20px; }
         .btn { border:none; border-radius:8px; padding:11px 18px; font-size:.95rem; cursor:pointer; }
         .btn-ok { background:#00BFA6; color:#fff; } .btn-no { background:#fff; color:#c0392b; border:1px solid #c0392b; }
@@ -63,8 +66,8 @@ $token = htmlspecialchars($contract['public_token'], ENT_QUOTES);
     <?php if ($canDecide): ?>
     <div class="dock">
         <div class="actions">
-            <button class="btn btn-ok" onclick="approve()">Aprovar contrato</button>
-            <button class="btn btn-no" onclick="openAdjust()">Pedir ajuste</button>
+            <button class="btn btn-ok btn-main" onclick="approve()">Aprovar contrato</button>
+            <button class="btn-link" onclick="openAdjust()">Pedir ajuste</button>
         </div>
     </div>
 

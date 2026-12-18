@@ -308,6 +308,21 @@
         setTimeout(checkWhatsappNotifications, 2000);
     })();
     </script>
+    <script>
+    // Máscara de documentos enquanto digita: data-mask="cpfcnpj" (CPF até 11 dígitos, CNPJ acima), "cpf" ou "cnpj".
+    (function () {
+        function fmt(kind, raw) {
+            let d = String(raw || '').replace(/\D/g, '');
+            const isCnpj = kind === 'cnpj' || (kind === 'cpfcnpj' && d.length > 11);
+            d = d.slice(0, isCnpj ? 14 : 11);
+            if (isCnpj) return d.replace(/^(\d{2})(\d)/, '$1.$2').replace(/^(\d{2})\.(\d{3})(\d)/, '$1.$2.$3').replace(/\.(\d{3})(\d)/, '.$1/$2').replace(/(\d{4})(\d)/, '$1-$2');
+            return d.replace(/^(\d{3})(\d)/, '$1.$2').replace(/^(\d{3})\.(\d{3})(\d)/, '$1.$2.$3').replace(/^(\d{3})\.(\d{3})\.(\d{3})(\d)/, '$1.$2.$3-$4');
+        }
+        function apply(el) { const v = fmt(el.dataset.mask, el.value); if (el.value !== v) el.value = v; }
+        document.addEventListener('input', e => { if (e.target.matches && e.target.matches('input[data-mask]')) apply(e.target); });
+        document.querySelectorAll('input[data-mask]').forEach(apply);
+    })();
+    </script>
     <style>
     #wpp-toast-container {
         position: fixed;

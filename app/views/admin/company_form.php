@@ -25,7 +25,7 @@
                     </div>
                     <div class="col-sm-6">
                         <label class="form-label fw-medium small">CNPJ / CPF</label>
-                        <input type="text" name="document" class="form-control" value="<?= escape($editCompany['document'] ?? '') ?>" placeholder="00.000.000/0001-00">
+                        <input type="text" name="document" data-mask="cpfcnpj" inputmode="numeric" class="form-control" value="<?= escape($editCompany['document'] ?? '') ?>" placeholder="00.000.000/0001-00">
                     </div>
                     <div class="col-sm-6">
                         <label class="form-label fw-medium small">Telefone</label>
@@ -45,7 +45,7 @@
                     </div>
                     <div class="col-sm-4">
                         <label class="form-label fw-medium small">CPF do representante</label>
-                        <input type="text" name="representative_document" class="form-control" value="<?= escape($editCompany['representative_document'] ?? '') ?>">
+                        <input type="text" name="representative_document" data-mask="cpf" inputmode="numeric" class="form-control" value="<?= escape($editCompany['representative_document'] ?? '') ?>">
                     </div>
                     <div class="col-12">
                         <label class="form-label fw-medium small">Email</label>
