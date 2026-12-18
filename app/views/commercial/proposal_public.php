@@ -23,6 +23,7 @@ $timeline = $data['timeline'];
 $projection = $data['projection'];
 $plans = $data['plans'];
 $planOptions = $data['plan_options'];
+$planSingle = $data['plan_single'] ?? null;
 $discounts = $data['discounts'];
 $vars = $data['vars'];
 $hasMonthly = $data['has_monthly'];
@@ -50,7 +51,9 @@ $blockLines = function ($text) {
 $fixedBlock = function (string $key) use ($blocks, $vars) {
     $b = $blocks[$key] ?? null;
     if (!$b) return null;
-    return ['title' => (string)$b['title'], 'body' => ProposalRules::applyVars((string)$b['body'], $vars)];
+    $body = ProposalRules::applyVars((string)$b['body'], $vars);
+    if (!ProposalRules::hasMeaningfulText($body)) return null; // bloco vazio não aparece
+    return ['title' => (string)$b['title'], 'body' => $body];
 };
 $period = (!empty($timeline['start']) && !empty($timeline['end']))
     ? $brDate($timeline['start']) . ' a ' . $brDate($timeline['end']) : 'A definir';
@@ -246,7 +249,16 @@ $period = (!empty($timeline['start']) && !empty($timeline['end']))
 
     <?php if ($hasMonthly && $plans): ?>
     <div class="card">
-        <h2>Planos</h2>
+        <h2><?= $planSingle ? 'Plano' : 'Planos' ?></h2>
+        <?php if ($planSingle): ?>
+        <div class="plan-grid">
+            <div class="plan">
+                <h3><?= $e($planSingle['label']) ?></h3>
+                <div class="big"><?= $brl($planSingle['monthly']) ?><span class="sm">/mês</span></div>
+                <?php if ($hasOnce): ?><div class="sm">Implantação <?= $brl($planSingle['once']) ?></div><?php endif; ?>
+            </div>
+        </div>
+        <?php else: ?>
         <div class="plan-grid">
             <?php foreach ($plans['items'] as $p): ?>
             <div class="plan">
@@ -259,6 +271,7 @@ $period = (!empty($timeline['start']) && !empty($timeline['end']))
             <?php endforeach; ?>
         </div>
         <p class="note" style="margin-top:10px;">A implantação é cobrada uma só vez e é igual em todos os planos. Quanto maior o compromisso, menor a mensalidade.</p>
+        <?php endif; ?>
     </div>
     <?php endif; ?>
 
@@ -307,11 +320,23 @@ $period = (!empty($timeline['start']) && !empty($timeline['end']))
                 <?php foreach ($planOptions as $i => $opt): ?>
                 <label data-plan="<?= $e($opt['key']) ?>" class="<?= $i === count($planOptions)-1 ? 'sel' : '' ?>">
                     <input type="radio" name="plan" value="<?= $e($opt['key']) ?>" <?= $i === count($planOptions)-1 ? 'checked' : '' ?>>
-                    <span class="lbl"><?= $e($opt['label']) ?></span>
+                    <span style="flex:1;">
+                        <span class="lbl"><?= $e($opt['label']) ?></span>
+                        <span class="note" style="display:block;">
+                            <?php if ($hasOnce): ?>Implantação <?= $brl($comm['once']['net']) ?> + <?php endif; ?><?= $brl($opt['monthly']) ?>/mês · prazo mínimo <?= (int)$opt['months'] ?> meses · total do 1º ano <?= $brl($opt['year']) ?>
+                        </span>
+                    </span>
                     <span class="pr"><?= $brl($opt['monthly']) ?>/mês</span>
                 </label>
                 <?php endforeach; ?>
             </div>
+            <?php else: ?>
+            <table class="vals" style="margin:8px 0;">
+                <?php if ($planSingle): ?><tr><td>Plano</td><td class="r"><?= $e($planSingle['label']) ?></td></tr><?php endif; ?>
+                <?php if ($hasOnce): ?><tr><td>Pontual (implantação)</td><td class="r"><?= $brl($comm['once']['net']) ?></td></tr><?php endif; ?>
+                <?php if ($hasMonthly): ?><tr><td>Mensalidade</td><td class="r"><?= $brl($comm['monthly']['net']) ?>/mês</td></tr><?php endif; ?>
+                <tr class="tot"><td><?= $hasMonthly ? 'Total do 1º ano' : 'Total' ?></td><td class="r"><?= $brl($comm['year']['net']) ?></td></tr>
+            </table>
             <?php endif; ?>
 
             <label for="accept-name" style="display:block;margin:10px 0 4px;color:#fff;font-weight:600;">Seu nome completo (registrado no aceite)</label>

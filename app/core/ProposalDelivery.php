@@ -65,6 +65,31 @@ class ProposalDelivery
             . "<p>Dentro do PDF, no final, há um botão para você revisar a proposta e responder: aceitar, recusar ou pedir ajustes.</p>";
     }
 
+    /** Agradecimento ao CLIENTE (WhatsApp) após o aceite pelo link público. */
+    public static function clientAcceptedWhatsapp(string $name, ?string $title, ?string $company): string
+    {
+        $saud = $name !== '' ? "Olá, {$name}!" : 'Olá!';
+        $assunto = $title ? " \"{$title}\"" : '';
+        return "{$saud}\n\n"
+            . ($company ? "*{$company}*\n" : '')
+            . "Muito obrigado! Recebemos a confirmação do aceite da proposta{$assunto}.\n"
+            . "O contrato estará disponível para você nas próximas 48 horas.";
+    }
+
+    public static function clientAcceptedEmailSubject(?string $title): string
+    {
+        return 'Recebemos o seu aceite' . ($title ? " — {$title}" : '');
+    }
+
+    public static function clientAcceptedEmailBody(string $name, ?string $title): string
+    {
+        $saud = $name !== '' ? htmlspecialchars($name) : 'Olá';
+        $t = $title ? htmlspecialchars($title) : 'sua proposta';
+        return "<p>Olá, <strong>{$saud}</strong>!</p>"
+            . "<p>Muito obrigado! Recebemos a confirmação do aceite de <strong>{$t}</strong>.</p>"
+            . "<p>O contrato estará disponível para você nas próximas 48 horas.</p>";
+    }
+
     /** Aviso à EQUIPE (WhatsApp do grupo) quando o cliente responde. */
     public static function teamWhatsapp(string $event, ?string $title, ?string $reason = null): string
     {

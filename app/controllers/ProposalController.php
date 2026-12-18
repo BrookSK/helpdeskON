@@ -447,6 +447,7 @@ class ProposalController extends Controller
         ]);
         if (!$r['ok']) $this->json(['error' => $r['error']], $r['code']);
         $this->notifyTeamResponse($proposal, 'accepted', $r['plan_label'] !== '' ? ('Plano: ' . $r['plan_label']) : null, false);
+        $this->thankClientForAcceptance($proposal, (string)($_POST['name'] ?? ''));
         $this->json([
             'success' => true, 'status' => ProposalRules::STATUS_ACCEPTED, 'accepted_plan' => $r['accepted_plan'],
             'revision' => $r['revision'], 'responded_at' => date('d/m/Y \\à\\s H:i', strtotime($r['responded_at'])),
@@ -653,6 +654,30 @@ class ProposalController extends Controller
 
         // WhatsApp do grupo da equipe (se habilitado nas Settings).
         try { WhatsappNotifier::sendToDefaultGroup($wa); } catch (\Throwable $e) { /* não interrompe */ }
+    }
+
+    /**
+     * Agradece ao cliente (WhatsApp + e-mail) pelo aceite e avisa que o contrato
+     * fica disponível em até 24h. Nunca interrompe: canais são complementares.
+     */
+    private function thankClientForAcceptance(array $proposal, string $acceptedName = ''): void
+    {
+        $c = ProposalDelivery::clientContact($proposal);
+        $name = $c['name'] !== 'Cliente' ? $c['name'] : trim($acceptedName);
+        $title = $proposal['title'] ?? null;
+        $company = trim((string) Config::get('app_name')) ?: null;
+
+        if (!empty($c['phone'])) {
+            try {
+                WhatsappNotifier::sendToPhone($c['phone'], ProposalDelivery::clientAcceptedWhatsapp($name, $title, $company), $name ?: null);
+            } catch (\Throwable $e) { /* não interrompe */ }
+        }
+        if (!empty($c['email'])) {
+            try {
+                $subject = ProposalDelivery::clientAcceptedEmailSubject($title);
+                Mailer::send($c['email'], $subject, Mailer::template($subject, ProposalDelivery::clientAcceptedEmailBody($name, $title)));
+            } catch (\Throwable $e) { /* não interrompe */ }
+        }
     }
 
     private function publicBase(): string
