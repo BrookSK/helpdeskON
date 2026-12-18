@@ -80,6 +80,14 @@ $token = htmlspecialchars($contract['public_token'], ENT_QUOTES);
         </div>
     </div>
     <?php endif; ?>
+    <div id="m-info" class="modal-bg" role="alertdialog" aria-modal="true">
+        <div class="modal-box" style="text-align:center;max-width:420px;">
+            <div id="info-ic" style="width:54px;height:54px;border-radius:50%;margin:0 auto 12px;display:flex;align-items:center;justify-content:center;font-size:1.7rem;font-weight:800;color:#fff;"></div>
+            <h3 id="info-title"></h3>
+            <p id="info-text"></p>
+            <div class="modal-actions" style="justify-content:center;"><button class="btn btn-ok" onclick="closeInfo()">Entendi</button></div>
+        </div>
+    </div>
     <script>
         const BRAND = <?= json_encode(html_entity_decode($appName, ENT_QUOTES)) ?>;
         const LOGO = <?= json_encode($logo ? baseUrl($logo) : '') ?>;
@@ -128,19 +136,36 @@ $token = htmlspecialchars($contract['public_token'], ENT_QUOTES);
         async function approve() {
             if (!confirm('Confirmar a aprovação deste contrato?')) return;
             const r = await fetch(`${BASE}/contract/approve/${TOKEN}`, { method:'POST' }).then(x=>x.json()).catch(()=>({error:'Falha de rede'}));
-            if (r.error) { alert(r.error); return; } location.reload();
+            if (r.error) { showInfo('Não foi possível aprovar', r.error, 'err'); return; }
+            document.getElementById('adj-modal') && document.getElementById('adj-modal').classList.remove('open');
+            showInfo('Contrato aprovado', 'Recebemos a sua aprovação. Em breve você receberá o link para a assinatura digital.', 'ok', () => location.reload());
+        }
+        let infoOnClose = null;
+        function showInfo(title, text, kind, onClose) {
+            const ic = document.getElementById('info-ic');
+            ic.textContent = kind === 'ok' ? '✓' : '!';
+            ic.style.background = kind === 'ok' ? '#00BFA6' : '#e0a100';
+            document.getElementById('info-title').textContent = title;
+            document.getElementById('info-text').textContent = text;
+            infoOnClose = onClose || null;
+            document.getElementById('m-info').classList.add('open');
+        }
+        function closeInfo() {
+            document.getElementById('m-info').classList.remove('open');
+            if (infoOnClose) { const f = infoOnClose; infoOnClose = null; f(); }
         }
         function openAdjust() { document.getElementById('adj-modal').classList.add('open'); setTimeout(() => document.getElementById('reason').focus(), 50); }
         function closeAdjust() { document.getElementById('adj-modal').classList.remove('open'); }
         document.addEventListener('keydown', e => { if (e.key === 'Escape') closeAdjust(); });
         async function requestChanges() {
             const reason = document.getElementById('reason').value.trim();
-            if (!reason) { alert('Descreva o ajuste.'); document.getElementById('reason').focus(); return; }
+            if (!reason) { showInfo('Atenção', 'Descreva o ajuste que você precisa.', 'err'); return; }
             const btn = document.getElementById('adj-send'); btn.disabled = true; btn.textContent = 'Enviando...';
             const fd = new URLSearchParams(); fd.append('reason', reason);
             const r = await fetch(`${BASE}/contract/requestChanges/${TOKEN}`, { method:'POST', body: fd }).then(x=>x.json()).catch(()=>({error:'Falha de rede'}));
-            if (r.error) { alert(r.error); btn.disabled = false; btn.textContent = 'Enviar pedido de ajuste'; return; }
-            location.reload();
+            if (r.error) { showInfo('Não foi possível enviar', r.error, 'err'); btn.disabled = false; btn.textContent = 'Enviar pedido de ajuste'; return; }
+            closeAdjust();
+            showInfo('Pedido de ajuste enviado', 'Recebemos a sua solicitação. A nossa equipe vai ajustar o contrato e enviar novamente para você.', 'ok', () => location.reload());
         }
     </script>
 </body>

@@ -129,6 +129,9 @@ class SettingsController extends Controller
             'cron_token',
             // Esteira comercial: condição de pagamento padrão do contrato e % de entrada do plano
             'payment_condition_default', 'finance_entry_percent',
+            // Dados da sua empresa usados nos contratos
+            'contractor_legal_name', 'contractor_document', 'contractor_address', 'contractor_representative',
+            'contractor_representative_document', 'contractor_email', 'contractor_phone', 'contractor_forum',
             'linkedin_client_id', 'linkedin_client_secret', 'linkedin_scopes',
             // Nvoip (telefonia) — campos não-secretos
             'nvoip_auth_base_url', 'nvoip_base_url', 'nvoip_oauth_client_id',

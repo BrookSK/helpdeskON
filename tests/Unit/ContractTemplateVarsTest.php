@@ -49,6 +49,18 @@ final class ContractTemplateVarsTest extends TestCase
         }
     }
 
+    public function testVariaveisDoPrestadorEDoClienteEntramNoMapa(): void
+    {
+        $cat = ContractTemplateVars::catalog();
+        foreach (['prestador_razao_social', 'prestador_cnpj', 'prestador_endereco', 'cliente_representante'] as $k) {
+            $this->assertArrayHasKey($k, $cat);
+        }
+        $v = ContractTemplateVars::valuesFromProposal(['title' => 'X'], 'ON', null, [], null, ['prestador_cnpj' => '12.345.678/0001-90']);
+        $this->assertSame('12.345.678/0001-90', $v['prestador_cnpj']);
+        $this->assertSame('', $v['prestador_endereco']); // sem cadastro, vazio (não deixa {{...}} no contrato)
+        $this->assertSame('Contrato de 12.345.678/0001-90', ContractTemplateVars::render('Contrato de {{prestador_cnpj}}', $v));
+    }
+
     public function testArquivoAssinado(): void
     {
         $this->assertNull(ContractRules::signedFileError(1000, '%PDF-'));

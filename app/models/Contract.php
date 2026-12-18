@@ -117,13 +117,14 @@ class Contract
     {
         $company = null;
         if (!empty($proposal['company_id'])) {
-            $company = $this->db->fetch("SELECT name, document FROM companies WHERE id = ?", [(int)$proposal['company_id']]);
+            $company = $this->db->fetch("SELECT * FROM companies WHERE id = ?", [(int)$proposal['company_id']]);
         }
         $document = trim((string)($company['document'] ?? '')) ?: null;
+        $address = trim((string)($company['address'] ?? '')) ?: null;
         $body = $template['body'] ?? '';
         // Substitui as variáveis {{...}} do modelo pelos dados da proposta.
         if ($body !== '' && class_exists('ContractTemplateVars')) {
-            $values = $this->templateValues($proposal + ['client_document' => $document], $proposal, $company['name'] ?? null);
+            $values = $this->templateValues($proposal + ['client_document' => $document, 'client_address' => $address], $proposal, $company['name'] ?? null, $company);
             $body = ContractTemplateVars::render($body, $values);
         }
         return $this->create([
@@ -137,6 +138,7 @@ class Contract
             'client_email' => $proposal['client_email'] ?? null,
             'client_phone' => $proposal['client_phone'] ?? null,
             'client_document' => $document,
+            'client_address'  => $address,
             'body'         => $body,
             'status'       => ContractRules::STATUS_DRAFT,
             'created_by'   => $userId,
@@ -155,21 +157,22 @@ class Contract
         }
         $company = null;
         if (!empty($contract['company_id'])) {
-            $company = $this->db->fetch("SELECT name FROM companies WHERE id = ?", [(int)$contract['company_id']]);
+            $company = $this->db->fetch("SELECT * FROM companies WHERE id = ?", [(int)$contract['company_id']]);
         }
+        // Documento e endereço do contrato; se vazios, vêm do cadastro da empresa cliente.
         $client = [
             'client_name'     => $contract['client_name'] ?? '',
             'client_email'    => $contract['client_email'] ?? '',
             'client_phone'    => $contract['client_phone'] ?? '',
-            'client_document' => $contract['client_document'] ?? '',
-            'client_address'  => $contract['client_address'] ?? '',
+            'client_document' => ($contract['client_document'] ?? '') !== '' ? $contract['client_document'] : (string)($company['document'] ?? ''),
+            'client_address'  => ($contract['client_address'] ?? '') !== '' ? $contract['client_address'] : (string)($company['address'] ?? ''),
         ];
         $base = $proposal ? array_merge($proposal, $client) : $client + ['title' => $contract['title'] ?? ''];
-        return $this->templateValues($base, $proposal, $company['name'] ?? null);
+        return $this->templateValues($base, $proposal, $company['name'] ?? null, $company);
     }
 
     /** Monta os valores das variáveis com os itens da proposta e as configurações. */
-    private function templateValues(array $data, ?array $proposal, ?string $companyName): array
+    private function templateValues(array $data, ?array $proposal, ?string $companyName, ?array $company = null): array
     {
         $items = [];
         if (!empty($proposal['id'])) {
@@ -177,7 +180,21 @@ class Contract
         }
         $prestador = class_exists('Config') ? (string) Config::get('app_name') : null;
         $paymentDefault = class_exists('Config') ? (string) Config::get('payment_condition_default') : null;
-        return ContractTemplateVars::valuesFromProposal($data, $prestador, $companyName, $items, $paymentDefault);
+        $cfg = fn($k) => class_exists('Config') ? trim((string) Config::get($k)) : '';
+        $extra = [
+            'prestador_razao_social' => $cfg('contractor_legal_name') ?: (string)$prestador,
+            'prestador_cnpj' => $cfg('contractor_document'),
+            'prestador_endereco' => $cfg('contractor_address'),
+            'prestador_representante' => $cfg('contractor_representative'),
+            'prestador_representante_cpf' => $cfg('contractor_representative_document'),
+            'prestador_email' => $cfg('contractor_email'),
+            'prestador_telefone' => $cfg('contractor_phone'),
+            'prestador_foro' => $cfg('contractor_forum'),
+            'cliente_razao_social' => trim((string)($company['legal_name'] ?? '')) ?: (string)($companyName ?? ''),
+            'cliente_representante' => (string)($company['representative_name'] ?? ''),
+            'cliente_representante_cpf' => (string)($company['representative_document'] ?? ''),
+        ];
+        return ContractTemplateVars::valuesFromProposal($data, $prestador, $companyName, $items, $paymentDefault, $extra);
     }
 
     /**

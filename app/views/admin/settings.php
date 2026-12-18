@@ -1083,6 +1083,29 @@
                     </div>
                 </div>
 
+                <!-- Dados da empresa para o contrato -->
+                <div class="border rounded p-3 mb-3" id="contractor-settings">
+                    <strong class="small d-block mb-2"><i class="bi bi-building"></i> Dados da sua empresa (usados nos contratos)</strong>
+                    <div class="row g-2">
+                        <div class="col-md-8"><label class="form-label small">Razão social</label>
+                            <input type="text" name="contractor_legal_name" maxlength="255" class="form-control form-control-sm" value="<?= escape($settings['contractor_legal_name'] ?? '') ?>" placeholder="Ex.: ON Solutions Brasil Ltda"></div>
+                        <div class="col-md-4"><label class="form-label small">CNPJ</label>
+                            <input type="text" name="contractor_document" maxlength="30" class="form-control form-control-sm" value="<?= escape($settings['contractor_document'] ?? '') ?>" placeholder="00.000.000/0001-00"></div>
+                        <div class="col-12"><label class="form-label small">Endereço completo</label>
+                            <input type="text" name="contractor_address" maxlength="500" class="form-control form-control-sm" value="<?= escape($settings['contractor_address'] ?? '') ?>" placeholder="Rua, número, bairro, cidade/UF, CEP"></div>
+                        <div class="col-md-8"><label class="form-label small">Representante legal</label>
+                            <input type="text" name="contractor_representative" maxlength="255" class="form-control form-control-sm" value="<?= escape($settings['contractor_representative'] ?? '') ?>"></div>
+                        <div class="col-md-4"><label class="form-label small">CPF do representante</label>
+                            <input type="text" name="contractor_representative_document" maxlength="30" class="form-control form-control-sm" value="<?= escape($settings['contractor_representative_document'] ?? '') ?>"></div>
+                        <div class="col-md-4"><label class="form-label small">E-mail de contato</label>
+                            <input type="email" name="contractor_email" maxlength="191" class="form-control form-control-sm" value="<?= escape($settings['contractor_email'] ?? '') ?>"></div>
+                        <div class="col-md-4"><label class="form-label small">Telefone</label>
+                            <input type="text" name="contractor_phone" maxlength="30" class="form-control form-control-sm" value="<?= escape($settings['contractor_phone'] ?? '') ?>"></div>
+                        <div class="col-md-4"><label class="form-label small">Cidade/foro do contrato</label>
+                            <input type="text" name="contractor_forum" maxlength="120" class="form-control form-control-sm" value="<?= escape($settings['contractor_forum'] ?? '') ?>" placeholder="Ex.: São Paulo/SP"></div>
+                        <div class="col-12"><small class="text-muted">Use nos modelos de contrato: <code>{{prestador_razao_social}}</code>, <code>{{prestador_cnpj}}</code>, <code>{{prestador_endereco}}</code>, <code>{{prestador_representante}}</code>, <code>{{prestador_representante_cpf}}</code>, <code>{{prestador_email}}</code>, <code>{{prestador_telefone}}</code>, <code>{{prestador_foro}}</code>. Os dados do cliente vêm do cadastro da empresa (Empresas).</small></div>
+                    </div>
+                </div>
                 <!-- Condição de pagamento e cofre (change 02) -->
                 <div class="border rounded p-3 mb-3" id="commercial-flow-settings">
                     <strong class="small d-block mb-2"><i class="bi bi-file-earmark-text"></i> Contrato, plano de pagamento e cofre de credenciais</strong>

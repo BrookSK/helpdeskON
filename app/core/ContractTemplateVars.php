@@ -38,6 +38,17 @@ class ContractTemplateVars
             'tipo_contratacao' => 'Tipo de contratação (ex.: Desenvolvimento do zero)',
             'data_hoje'        => 'Data de hoje (dd/mm/aaaa)',
             'empresa_prestador'=> 'Nome da sua empresa (do sistema)',
+            'prestador_razao_social' => 'Razão social da sua empresa (Configurações)',
+            'prestador_cnpj'   => 'CNPJ da sua empresa (Configurações)',
+            'prestador_endereco' => 'Endereço da sua empresa (Configurações)',
+            'prestador_representante' => 'Representante legal da sua empresa (Configurações)',
+            'prestador_representante_cpf' => 'CPF do representante da sua empresa (Configurações)',
+            'prestador_email'  => 'E-mail de contato da sua empresa (Configurações)',
+            'prestador_telefone' => 'Telefone da sua empresa (Configurações)',
+            'prestador_foro'   => 'Cidade/foro do contrato (Configurações)',
+            'cliente_razao_social' => 'Razão social do cliente (cadastro da empresa)',
+            'cliente_representante' => 'Representante legal do cliente (cadastro da empresa)',
+            'cliente_representante_cpf' => 'CPF do representante do cliente (cadastro da empresa)',
         ];
     }
 
@@ -118,7 +129,7 @@ class ContractTemplateVars
      * client_document e client_address vêm do contrato quando o chamador os
      * junta à proposta.
      */
-    public static function valuesFromProposal(array $proposal, ?string $prestador = null, ?string $empresaCliente = null, array $items = [], ?string $paymentDefault = null): array
+    public static function valuesFromProposal(array $proposal, ?string $prestador = null, ?string $empresaCliente = null, array $items = [], ?string $paymentDefault = null, array $extra = []): array
     {
         // Totais comerciais (com desconto) via fonte única, quando disponível.
         $comm = null;
@@ -150,7 +161,11 @@ class ContractTemplateVars
             'tipo_contratacao'  => self::contractTypeLabel($proposal['contract_type'] ?? null),
             'data_hoje'         => date('d/m/Y'),
             'empresa_prestador' => (string)($prestador ?? ''),
-        ];
+        ] + $extra + array_fill_keys([
+            'prestador_razao_social', 'prestador_cnpj', 'prestador_endereco', 'prestador_representante',
+            'prestador_representante_cpf', 'prestador_email', 'prestador_telefone', 'prestador_foro',
+            'cliente_razao_social', 'cliente_representante', 'cliente_representante_cpf',
+        ], '');
     }
 
     /**

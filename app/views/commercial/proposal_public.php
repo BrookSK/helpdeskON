@@ -72,7 +72,7 @@ $period = (!empty($timeline['start']) && !empty($timeline['end']))
         body { margin:0; min-height:100vh; font-family:'Inter',system-ui,sans-serif; color:#eaf2f1; line-height:1.5;
             background: radial-gradient(ellipse 70% 40% at 50% 0%, rgba(94,234,212,.12), transparent 70%), linear-gradient(170deg,#07141b 0%,#0b1f27 45%,#0e2e2b 100%); }
         a { color:#5eead4; }
-        .wrap { max-width:860px; margin:0 auto; padding:28px 16px 120px; }
+        .wrap { max-width:860px; margin:0 auto; padding:28px 16px 150px; }
         .brand { display:flex; align-items:center; gap:12px; margin-bottom:22px; }
         .brand img { width:40px; filter:drop-shadow(0 0 16px rgba(0,191,166,.45)); }
         .brand strong { font-size:1.05rem; }
@@ -134,6 +134,14 @@ $period = (!empty($timeline['start']) && !empty($timeline['end']))
         .sticky-cta { position:fixed; left:0; right:0; bottom:0; background:rgba(7,20,27,.95); border-top:1px solid rgba(94,234,212,.25); padding:12px 16px; z-index:20; }
         .sticky-cta .inner { max-width:860px; margin:0 auto; display:flex; gap:10px; }
         .sticky-cta .btn { flex:1; }
+        .sticky-cta .inner { flex-wrap:wrap; }
+        .sticky-cta .btn { padding:11px 14px; font-size:.9rem; }
+        .mbg { display:none; position:fixed; inset:0; z-index:50; background:rgba(3,10,14,.7); align-items:center; justify-content:center; padding:16px; overflow:auto; }
+        .mbg.open { display:flex; }
+        #m-info { z-index:60; }
+        .mbox { background:#0e252c; border:1px solid rgba(94,234,212,.25); border-radius:16px; padding:22px; width:100%; max-width:560px; max-height:92vh; overflow:auto; }
+        .mbox h3 { margin:0 0 10px; font-size:1.1rem; color:#fff; }
+        .mact { display:flex; justify-content:flex-end; gap:10px; margin-top:14px; flex-wrap:wrap; }
         .note { color:#8aa3a5; font-size:.8rem; }
         .ft { text-align:center; color:#7f979d; font-size:.78rem; margin-top:26px; }
         @media (max-width:560px) {
@@ -311,9 +319,24 @@ $period = (!empty($timeline['start']) && !empty($timeline['end']))
         <a class="btn btn-pdf" style="width:100%;" href="<?= $e($pdfLink) ?>" target="_blank" rel="noopener">📄 Ver / baixar a proposta em PDF</a>
 
         <?php if (!$isTerminal): ?>
-        <div id="respond-box" style="margin-top:16px;">
-            <p class="muted" style="margin:0 0 6px;">O aceite confirma o escopo, o investimento e o cronograma desta proposta.</p>
+        <p class="muted" style="margin:16px 0 0;">O aceite confirma o escopo, o investimento e o cronograma desta proposta. Use os botões fixos na parte de baixo da tela para aceitar, pedir alteração ou recusar.</p>
+        <?php endif; ?>
+    </div>
+    <div class="ft"><?= $appName ?> · Documento confidencial</div>
+</div>
 
+<div class="mbg" id="m-info" role="alertdialog" aria-modal="true">
+    <div class="mbox" style="text-align:center;max-width:440px;">
+        <div id="info-ic" style="width:54px;height:54px;border-radius:50%;margin:0 auto 12px;display:flex;align-items:center;justify-content:center;font-size:1.7rem;font-weight:800;"></div>
+        <h3 id="info-title"></h3>
+        <p id="info-text" class="muted" style="margin:0;"></p>
+        <div class="mact" style="justify-content:center;"><button class="btn btn-ok" onclick="closeInfo()">Entendi</button></div>
+    </div>
+</div>
+<?php if (!$isTerminal): ?>
+<div class="mbg" id="m-accept" role="dialog" aria-modal="true">
+    <div class="mbox">
+        <h3>Aceitar proposta</h3>
             <?php if (!empty($planOptions)): ?>
             <p style="font-weight:600;color:#fff;margin:10px 0 4px;">Escolha o plano que deseja aceitar:</p>
             <div class="plan-pick" id="plan-pick">
@@ -342,51 +365,62 @@ $period = (!empty($timeline['start']) && !empty($timeline['end']))
             <label for="accept-name" style="display:block;margin:10px 0 4px;color:#fff;font-weight:600;">Seu nome completo (registrado no aceite)</label>
             <input id="accept-name" type="text" maxlength="200" autocomplete="name" style="width:100%;padding:11px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.06);color:#fff;">
 
-            <div class="actions">
-                <button class="btn btn-ok" onclick="accept(this)">Aceitar proposta</button>
-                <button class="btn btn-alt" onclick="toggle('alt-box')">Solicitar alteração</button>
-                <button class="btn btn-no" onclick="toggle('reject-box')">Recusar</button>
-            </div>
-
-            <div id="alt-box" class="modal-box">
-                <label>O que você gostaria de alterar?</label>
-                <textarea id="alt-message" rows="3" placeholder="Descreva o ajuste (valor, prazo, escopo...)"></textarea>
-                <div class="actions"><button class="btn btn-alt" onclick="requestChange(this)">Enviar solicitação</button></div>
-            </div>
-            <div id="reject-box" class="modal-box">
-                <label>Informe o motivo da recusa</label>
-                <textarea id="reject-reason" rows="3" placeholder="Ex.: valor, prazo ou escopo"></textarea>
-                <div class="actions"><button class="btn btn-no" onclick="reject(this)">Confirmar recusa</button></div>
-            </div>
+        <div class="mact">
+            <button class="btn btn-pdf" onclick="closeModal('m-accept')">Cancelar</button>
+            <button class="btn btn-ok" onclick="accept(this)">Confirmar aceite</button>
         </div>
-        <?php endif; ?>
     </div>
-
-    <div class="ft"><?= $appName ?> · Documento confidencial</div>
 </div>
-
-<?php if (!$isTerminal): ?>
+<div class="mbg" id="m-alt" role="dialog" aria-modal="true">
+    <div class="mbox">
+        <h3>Solicitar alteração</h3>
+        <label for="alt-message" class="muted">O que você gostaria de alterar?</label>
+        <textarea id="alt-message" rows="4" placeholder="Descreva o ajuste (valor, prazo, escopo...)"></textarea>
+        <div class="mact">
+            <button class="btn btn-pdf" onclick="closeModal('m-alt')">Cancelar</button>
+            <button class="btn btn-alt" onclick="requestChange(this)">Enviar solicitação</button>
+        </div>
+    </div>
+</div>
+<div class="mbg" id="m-reject" role="dialog" aria-modal="true">
+    <div class="mbox">
+        <h3>Recusar proposta</h3>
+        <label for="reject-reason" class="muted">Informe o motivo da recusa</label>
+        <textarea id="reject-reason" rows="4" placeholder="Ex.: valor, prazo ou escopo"></textarea>
+        <div class="mact">
+            <button class="btn btn-pdf" onclick="closeModal('m-reject')">Cancelar</button>
+            <button class="btn btn-no" onclick="reject(this)">Confirmar recusa</button>
+        </div>
+    </div>
+</div>
 <div class="sticky-cta" id="sticky">
     <div class="inner">
         <a class="btn btn-pdf" href="<?= $e($pdfLink) ?>" target="_blank" rel="noopener">Ver PDF</a>
-        <button class="btn btn-ok" onclick="document.getElementById('respond-card').scrollIntoView({behavior:'smooth'});">Aceitar proposta</button>
+        <button class="btn btn-ok" onclick="openModal('m-accept')">Aceitar proposta</button>
+        <button class="btn btn-alt" onclick="openModal('m-alt')">Solicitar alteração</button>
+        <button class="btn btn-no" onclick="openModal('m-reject')">Recusar</button>
     </div>
 </div>
 <?php endif; ?>
-
 <script>
     const BASE = '<?= rtrim(baseUrl(''), '/') ?>';
     const TOKEN = '<?= $token ?>';
     const BRAND = '<?= $appName ?>';
     const HAS_PLANS = <?= !empty($planOptions) ? 'true' : 'false' ?>;
 
-    // A barra fixa só aparece enquanto o quadro de resposta não está na tela
-    // (evita mostrar "Aceitar proposta" duas vezes ao chegar no fim).
-    (function () {
-        const bar = document.getElementById('sticky'), card = document.getElementById('respond-card');
-        if (!bar || !card || !('IntersectionObserver' in window)) return;
-        new IntersectionObserver(es => { bar.style.display = es[0].isIntersecting ? 'none' : ''; }, { threshold: 0.05 }).observe(card);
-    })();
+    function openModal(id) { document.getElementById(id).classList.add('open'); }
+    function showInfo(title, text, kind) {
+        const ic = document.getElementById('info-ic');
+        ic.textContent = kind === 'ok' ? '✓' : (kind === 'no' ? '✕' : '!');
+        ic.style.background = kind === 'ok' ? '#00bfa6' : (kind === 'no' ? '#ffb4ad' : '#ffe08a');
+        ic.style.color = '#06231f';
+        document.getElementById('info-title').textContent = title;
+        document.getElementById('info-text').textContent = text;
+        openModal('m-info');
+    }
+    function closeInfo() { closeModal('m-info'); }
+    function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') document.querySelectorAll('.mbg.open').forEach(m => m.classList.remove('open')); });
 
     document.querySelectorAll('#plan-pick label').forEach(l => {
         l.addEventListener('click', () => {
@@ -404,7 +438,7 @@ $period = (!empty($timeline['start']) && !empty($timeline['end']))
         return r ? r.value : '';
     }
     function hideActions() {
-        const box = document.getElementById('respond-box'); if (box) box.remove();
+        document.querySelectorAll('.mbg:not(#m-info)').forEach(m => m.remove());
         const st = document.getElementById('sticky'); if (st) st.remove();
     }
     function showResult(kind, when, planLabel) {
@@ -414,23 +448,23 @@ $period = (!empty($timeline['start']) && !empty($timeline['end']))
         else { title='Proposta recusada'; cls='no'; ic='✕'; text=`Registramos a sua resposta${when ? ' em ' + when : ''}. Obrigado pelo retorno.`; }
         document.getElementById('result').innerHTML =
             `<div class="done ${cls}"><div class="ic">${ic}</div><div><strong>${title}</strong><p>${text}</p></div></div>`;
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        showInfo(title, text, kind === 'ok' ? 'ok' : 'no');
     }
     async function send(url, body, btn) {
         btn.disabled = true; const old = btn.textContent; btn.textContent = 'Enviando...';
         const r = await fetch(url, { method:'POST', body }).then(x => x.json()).catch(() => ({ error: 'Falha de rede. Tente novamente.' }));
-        if (r.error) { alert(r.error); btn.disabled = false; btn.textContent = old; return null; }
+        if (r.error) { showInfo('Não foi possível concluir', r.error, 'err'); btn.disabled = false; btn.textContent = old; return null; }
         return r;
     }
     async function accept(btn) {
         let planLabel = '';
         const fd = new URLSearchParams();
         const name = document.getElementById('accept-name').value.trim();
-        if (!name) { alert('Informe seu nome para registrar o aceite.'); document.getElementById('accept-name').focus(); return; }
+        if (!name) { showInfo('Atenção', 'Informe seu nome para registrar o aceite.', 'err'); document.getElementById('accept-name').focus(); return; }
         fd.append('name', name);
         if (HAS_PLANS) {
             const plan = chosenPlan();
-            if (!plan) { alert('Selecione o plano que deseja aceitar.'); return; }
+            if (!plan) { showInfo('Atenção', 'Selecione o plano que deseja aceitar.', 'err'); return; }
             fd.append('plan', plan);
             const lab = document.querySelector(`#plan-pick label[data-plan="${plan}"] .lbl`);
             planLabel = lab ? lab.textContent : '';
@@ -441,18 +475,20 @@ $period = (!empty($timeline['start']) && !empty($timeline['end']))
     }
     async function reject(btn) {
         const reason = document.getElementById('reject-reason').value.trim();
-        if (!reason) { alert('Informe o motivo da recusa.'); return; }
+        if (!reason) { showInfo('Atenção', 'Informe o motivo da recusa.', 'err'); return; }
         const fd = new URLSearchParams(); fd.append('reason', reason);
         const r = await send(`${BASE}/proposal/reject/${TOKEN}`, fd, btn);
         if (r) showResult('no', '');
     }
     async function requestChange(btn) {
         const message = document.getElementById('alt-message').value.trim();
-        if (!message) { alert('Descreva o que você gostaria de alterar.'); return; }
+        if (!message) { showInfo('Atenção', 'Descreva o que você gostaria de alterar.', 'err'); return; }
         const fd = new URLSearchParams(); fd.append('message', message);
         const r = await send(`${BASE}/proposal/change/${TOKEN}`, fd, btn);
         if (r) {
-            document.getElementById('alt-box').innerHTML = '<p class="mint" style="margin:0;">✓ Solicitação enviada. A equipe vai avaliar e retornar com uma proposta ajustada.</p>';
+            closeModal('m-alt');
+            document.getElementById('result').innerHTML = '<div class="done ok"><div class="ic">✓</div><div><strong>Solicitação enviada</strong><p>A equipe vai avaliar e retornar com uma proposta ajustada.</p></div></div>';
+            showInfo('Solicitação enviada', 'A equipe vai avaliar e retornar com uma proposta ajustada.', 'ok');
         }
     }
 </script>

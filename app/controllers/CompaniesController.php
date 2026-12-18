@@ -73,6 +73,10 @@ class CompaniesController extends Controller
         $ownerName = trim($_POST['owner_name'] ?? '');
         $ownerEmail = trim($_POST['owner_email'] ?? '');
         $groupJid = trim($_POST['whatsapp_group_jid'] ?? '');
+        $legalName = trim($_POST['legal_name'] ?? '');
+        $address = trim($_POST['address'] ?? '');
+        $repName = trim($_POST['representative_name'] ?? '');
+        $repDoc = trim($_POST['representative_document'] ?? '');
 
         if (empty($name)) {
             flash('error', 'Nome da empresa é obrigatório.');
@@ -85,6 +89,10 @@ class CompaniesController extends Controller
             'phone' => $phone,
             'email' => $email,
             'whatsapp_group_jid' => $groupJid ?: null,
+            'legal_name' => $legalName ?: null,
+            'address' => $address ?: null,
+            'representative_name' => $repName ?: null,
+            'representative_document' => $repDoc ?: null,
         ]);
 
         // Criar automaticamente o usuário responsável (dono) da empresa com acesso ao painel.
@@ -146,6 +154,10 @@ class CompaniesController extends Controller
         $phone = trim($_POST['phone'] ?? '');
         $email = trim($_POST['email'] ?? '');
         $groupJid = trim($_POST['whatsapp_group_jid'] ?? '');
+        $legalName = trim($_POST['legal_name'] ?? '');
+        $address = trim($_POST['address'] ?? '');
+        $repName = trim($_POST['representative_name'] ?? '');
+        $repDoc = trim($_POST['representative_document'] ?? '');
 
         if (empty($name)) {
             flash('error', 'Nome é obrigatório.');
@@ -158,6 +170,10 @@ class CompaniesController extends Controller
             'phone' => $phone,
             'email' => $email,
             'whatsapp_group_jid' => $groupJid ?: null,
+            'legal_name' => $legalName ?: null,
+            'address' => $address ?: null,
+            'representative_name' => $repName ?: null,
+            'representative_document' => $repDoc ?: null,
         ]);
 
         flash('success', 'Empresa atualizada!');

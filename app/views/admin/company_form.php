@@ -32,6 +32,22 @@
                         <input type="text" name="phone" class="form-control" value="<?= escape($editCompany['phone'] ?? '') ?>" placeholder="(00) 00000-0000">
                     </div>
                     <div class="col-12">
+                        <label class="form-label fw-medium small">Razão social <span class="text-muted">(contrato)</span></label>
+                        <input type="text" name="legal_name" class="form-control" value="<?= escape($editCompany['legal_name'] ?? '') ?>">
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label fw-medium small">Endereço completo <span class="text-muted">(contrato)</span></label>
+                        <input type="text" name="address" class="form-control" value="<?= escape($editCompany['address'] ?? '') ?>" placeholder="Rua, número, bairro, cidade/UF, CEP">
+                    </div>
+                    <div class="col-sm-8">
+                        <label class="form-label fw-medium small">Representante legal <span class="text-muted">(contrato)</span></label>
+                        <input type="text" name="representative_name" class="form-control" value="<?= escape($editCompany['representative_name'] ?? '') ?>">
+                    </div>
+                    <div class="col-sm-4">
+                        <label class="form-label fw-medium small">CPF do representante</label>
+                        <input type="text" name="representative_document" class="form-control" value="<?= escape($editCompany['representative_document'] ?? '') ?>">
+                    </div>
+                    <div class="col-12">
                         <label class="form-label fw-medium small">Email</label>
                         <input type="email" name="email" class="form-control" value="<?= escape($editCompany['email'] ?? '') ?>">
                     </div>
