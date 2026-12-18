@@ -24,7 +24,9 @@ class AccountController extends Controller
         unset($_SESSION['mcp_new_token']);
         $tokens = new McpToken();
         if (!McpToken::roleAllowed($userData['role']) || !$tokens->available()) return null;
-        return ['new' => $new, 'tokens' => $tokens->listFor((int) $userData['id']), 'recent' => $tokens->recentFor((int) $userData['id'])];
+        return ['new' => $new, 'tokens' => $tokens->listFor((int) $userData['id']), 'recent' => $tokens->recentFor((int) $userData['id']),
+            // Permissão de alteração: só com a migration 187 e para quem edita cards.
+            'write' => $tokens->writeAvailable() && PlanningCardEditor::canEdit($userData['role'])];
     }
 
     public function createMcpToken()
@@ -40,7 +42,24 @@ class AccountController extends Controller
             flash('error', 'Dê um nome ao token.');
         } else {
             $days = (int) ($_POST['days'] ?? 90);
-            $_SESSION['mcp_new_token'] = (new McpToken())->issue((int) $user['id'], $name, in_array($days, [90, 365], true) ? $days : ($days === 0 ? null : 90));
+            $_SESSION['mcp_new_token'] = (new McpToken())->issue((int) $user['id'], $name, in_array($days, [90, 365], true) ? $days : ($days === 0 ? null : 90),
+                !empty($_POST['can_write']) && PlanningCardEditor::canEdit($user['role']));
+        }
+        $this->redirect('account#mcp-card');
+    }
+
+    /** Liga ou desliga "Permitir alterações" de um token do próprio usuário. */
+    public function setMcpTokenWrite()
+    {
+        $this->requireLogin();
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') $this->redirect('account');
+        $user = $this->currentUser();
+        $on = !empty($_POST['on']);
+        if (!empty($_SESSION['impersonator']) || ($on && !PlanningCardEditor::canEdit($user['role']))) {
+            flash('error', 'Você não pode mudar essa permissão nesta sessão.');
+        } elseif ((new McpToken())->setWrite((int) ($_POST['id'] ?? 0), (int) $user['id'], $on)) {
+            flash('success', $on ? 'O Claude pode alterar cards com este token. Reconecte o MCP no Claude Code para ver as novas ferramentas.'
+                : 'Este token voltou a só consultar.');
         }
         $this->redirect('account#mcp-card');
     }

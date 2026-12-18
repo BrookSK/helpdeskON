@@ -1,5 +1,5 @@
 <?php
-/** Cartão "Claude Code (MCP)" de Minha Conta. Usa $mcp: tokens, recent e new (token recém-criado). */
+/** Cartão "Claude Code (MCP)" de Minha Conta. Usa $mcp: tokens, recent, new (token recém-criado) e write (pode ligar alterações). */
 $mcpUrl = baseUrl('mcp');
 ?>
 <div class="col-12">
@@ -8,7 +8,8 @@ $mcpUrl = baseUrl('mcp');
             <h6 class="mb-0"><i class="bi bi-plug"></i> Claude Code (MCP)</h6>
         </div>
         <div class="card-body">
-            <p class="small text-muted">Deixa o Claude Code consultar os cards e as reuniões gravadas que você já pode ver. Ele só lê: não altera nada no helpdesk.</p>
+            <p class="small text-muted">Deixa o Claude Code consultar os cards e as reuniões gravadas que você já pode ver.
+                <?php if ($mcp['write']): ?>Com <strong>Permitir alterações</strong> ligado no token, ele também pode mudar status, datas, prioridade e responsáveis, comentar e criar ou marcar tarefas nos cards. O Claude Code pede sua aprovação antes de cada alteração, e ela fica no histórico do card como "via Claude". Ele não cria nem exclui cards.<?php else: ?>Ele só lê: não altera nada no helpdesk.<?php endif; ?></p>
 
             <?php if ($mcp['new']): ?>
             <?php
@@ -39,12 +40,23 @@ $mcpUrl = baseUrl('mcp');
             <?php if ($mcp['tokens']): ?>
             <div class="table-responsive">
                 <table class="table table-sm align-middle small">
-                    <thead><tr><th>Nome</th><th>Final</th><th>Criado</th><th>Último uso</th><th>Validade</th><th></th></tr></thead>
+                    <thead><tr><th>Nome</th><th>Final</th><?php if ($mcp['write']): ?><th>Alterações</th><?php endif; ?><th>Criado</th><th>Último uso</th><th>Validade</th><th></th></tr></thead>
                     <tbody>
                     <?php foreach ($mcp['tokens'] as $t): $expired = $t['expires_at'] && strtotime($t['expires_at']) <= time(); ?>
                         <tr>
                             <td><?= escape($t['name']) ?></td>
                             <td class="font-monospace">…<?= escape($t['token_hint']) ?></td>
+                            <?php if ($mcp['write']): $on = !empty($t['can_write']); ?>
+                            <td>
+                                <form action="<?= baseUrl('account/setMcpTokenWrite') ?>" method="POST" class="d-flex align-items-center gap-2" data-mcp-write
+                                    <?= $on ? '' : 'onsubmit="return confirm(\'Permitir que o Claude altere cards com este token? Ele vai pedir sua aprovação antes de cada alteração.\')"' ?>>
+                                    <input type="hidden" name="id" value="<?= (int) $t['id'] ?>">
+                                    <input type="hidden" name="on" value="<?= $on ? 0 : 1 ?>">
+                                    <span class="badge <?= $on ? 'bg-warning text-dark' : 'bg-light text-muted border' ?>"><?= $on ? 'Pode alterar' : 'Só consulta' ?></span>
+                                    <button type="submit" class="btn btn-sm btn-link p-0"><?= $on ? 'Desligar' : 'Permitir' ?></button>
+                                </form>
+                            </td>
+                            <?php endif; ?>
                             <td><?= date('d/m/Y', strtotime($t['created_at'])) ?></td>
                             <td><?= $t['last_used_at'] ? date('d/m/Y H:i', strtotime($t['last_used_at'])) : 'nunca' ?></td>
                             <td class="<?= $expired ? 'text-danger' : '' ?>"><?= $t['expires_at'] ? ($expired ? 'venceu em ' : 'até ') . date('d/m/Y', strtotime($t['expires_at'])) : 'sem prazo' ?></td>
@@ -75,6 +87,14 @@ $mcpUrl = baseUrl('mcp');
                     </select>
                 </div>
                 <div class="col-sm-4"><button type="submit" class="btn btn-sm btn-primary">Criar token</button></div>
+                <?php if ($mcp['write']): ?>
+                <div class="col-12">
+                    <div class="form-check small">
+                        <input class="form-check-input" type="checkbox" id="mcp-write" name="can_write" value="1">
+                        <label class="form-check-label" for="mcp-write">Permitir alterações: o Claude pode mudar cards, comentar e mexer nas tarefas, sempre pedindo sua aprovação antes</label>
+                    </div>
+                </div>
+                <?php endif; ?>
             </form>
 
             <?php if ($mcp['recent']): ?>

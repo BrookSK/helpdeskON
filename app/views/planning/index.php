@@ -2838,7 +2838,9 @@ function renderHistory(history) {
         const auto = (h.source === 'cascade');
         const tag = auto
             ? '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle" style="font-size:0.6rem;">automático</span>'
-            : '';
+            : (h.source === 'claude'
+                ? '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle" style="font-size:0.6rem;">via Claude</span>'
+                : '');
         return '<div class="d-flex gap-2 mb-2 pb-2 border-bottom">' +
             '<div class="flex-shrink-0 text-muted"><i class="bi ' + (auto ? 'bi-arrow-repeat' : 'bi-pencil-square') + '"></i></div>' +
             '<div class="flex-grow-1 min-w-0">' +

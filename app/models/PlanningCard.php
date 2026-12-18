@@ -1216,7 +1216,7 @@ class PlanningCard
     /**
      * Grava um lote de alterações no histórico. $changes é a saída de
      * PlanningRules::diffCardChanges (cada item com field/label/old/new).
-     * $source = 'manual' (edição) ou 'cascade' (recálculo automático).
+     * $source = 'manual' (edição), 'cascade' (recálculo automático) ou 'claude' (MCP).
      * Silencioso se a tabela não existir (não bloqueia o salvamento do card).
      *
      * @param array $changes Lista de mudanças já formatadas para exibição.
@@ -1234,7 +1234,7 @@ class PlanningCard
                     'field'     => substr((string) ($c['label'] ?? $c['field'] ?? ''), 0, 64),
                     'old_value' => $c['old'] ?? null,
                     'new_value' => $c['new'] ?? null,
-                    'source'    => $source === 'cascade' ? 'cascade' : 'manual',
+                    'source'    => in_array($source, ['cascade', 'claude'], true) ? $source : 'manual',
                 ]);
             } catch (\Throwable $e) {
                 // Tabela ausente ou erro pontual: não impede o fluxo do card.

@@ -1158,54 +1158,9 @@ class PlanningController extends Controller
             $this->json(['error' => $assignError], 422);
         }
 
-        // Se o prazo (due_date) mudou, zera o carimbo do lembrete de vencimento
-        // para que o NOVO prazo volte a ser elegível ao aviso de <24h do cron.
-        if (PlanningRules::dueDateChanged($card, $data)) {
-            $data['due_reminder_sent_at'] = null;
-        }
-
-        // Snapshot das datas ANTES da cascata, para registrar no histórico dos
-        // dependentes o que o recálculo automático mudou (ver abaixo).
-        $dependentsBefore = [];
-        if (PlanningRules::scheduleChanged($card, $data)) {
-            foreach ($this->cardModel->getDependentsDeep((int) $id) as $dep) {
-                $dependentsBefore[(int) $dep['id']] = $dep;
-            }
-        }
-
-        $this->cardModel->update($id, $data);
-
-        // Histórico: registra a edição MANUAL (diff entre o card antigo e os
-        // campos gravados), com quem alterou. Antes da resposta, para garantir
-        // que fica persistido mesmo que as notificações (lentas) falhem.
-        $manualChanges = PlanningRules::diffCardChanges($card, $data);
-        if (!empty($manualChanges)) {
-            $this->cardModel->logHistory((int) $id, $user['id'] ?? null, $manualChanges, 'manual');
-        }
-
-        // Atividade predecessora: se a data de término (ou o prazo) deste card
-        // mudou, recalcula em cascata as datas dos cards que dependem dele —
-        // sempre respeitando o due_date de cada dependente (ver PlanningRules).
-        // A lista de afetados vai na resposta para o board atualizar sem reload.
-        $affectedCards = [];
-        if (PlanningRules::scheduleChanged($card, $data)) {
-            $affectedCards = $this->cardModel->cascadeRecalcDependents((int) $id);
-
-            // Histórico dos dependentes: registra o deslocamento AUTOMÁTICO
-            // (source=cascade), comparando as datas de cada dependente antes e
-            // depois do recálculo, para o histórico explicar a mudança "sozinha".
-            foreach ($affectedCards as $aff) {
-                $before = $dependentsBefore[(int) $aff['id']] ?? null;
-                if (!$before) continue;
-                $cascadeChanges = PlanningRules::diffCardChanges($before, [
-                    'start_date' => $aff['start_date'] ?? null,
-                    'end_date'   => $aff['end_date'] ?? null,
-                ]);
-                if (!empty($cascadeChanges)) {
-                    $this->cardModel->logHistory((int) $aff['id'], $user['id'] ?? null, $cascadeChanges, 'cascade');
-                }
-            }
-        }
+        // Salva, registra o histórico e recalcula os dependentes (mesmo código do MCP).
+        $editor = new PlanningCardEditor();
+        $affectedCards = $editor->save($card, $data, $user);
 
         // Resposta IMEDIATA ao navegador: devolve o card já atualizado e encerra
         // a conexão do cliente ANTES de rodar as notificações. As notificações
@@ -1220,23 +1175,7 @@ class PlanningController extends Controller
         $this->respondAndContinue(['success' => true, 'card' => $updatedCard, 'affected_cards' => $affectedCards] + $seriesAdvance);
 
         // ===== A partir daqui roda em segundo plano (resposta já enviada) =====
-
-        // Notificar responsável se mudou
-        if (isset($data['assigned_to']) && $data['assigned_to'] != $card['assigned_to'] && $data['assigned_to'] != $user['id']) {
-            $this->notifyAssignment($id, $data['assigned_to'], $user, $card['title']);
-        }
-
-        // Avisar todos os superadmins quando a data/horário (prazo ou range de
-        // desenvolvimento) do card mudar — auditoria de reagendamentos.
-        if (PlanningRules::scheduleChanged($card, $data)) {
-            $this->notifySuperAdminsScheduleChange($id, $card, $data, $user);
-        }
-
-        // Se mudou status e card está vinculado a ticket, sincronizar
-        if (isset($data['status']) && $card['ticket_id']) {
-            $ticketModel = new Ticket();
-            $ticketModel->updateStatus($card['ticket_id'], $data['status']);
-        }
+        $editor->notifyAfterSave($card, $data, $user);
 
         exit;
     }
@@ -1380,29 +1319,7 @@ class PlanningController extends Controller
         $card = $this->cardModel->findById($id);
         if (!$card) $this->json(['error' => 'Card não encontrado'], 404);
 
-        $commentId = $this->cardModel->addComment($id, $user['id'], $message);
-
-        // Notificar responsável do card (se não for quem comentou)
-        if ($card['assigned_to'] && $card['assigned_to'] != $user['id']) {
-            $db = Database::getInstance();
-            $db->insert('notifications', [
-                'user_id' => $card['assigned_to'],
-                'title' => 'Novo comentário no card',
-                'message' => "{$user['name']} comentou no card \"{$card['title']}\"",
-                'type' => 'system',
-            ]);
-        }
-
-        // Notificar criador do card (se diferente do responsável e de quem comentou)
-        if ($card['created_by'] && $card['created_by'] != $user['id'] && $card['created_by'] != $card['assigned_to']) {
-            $db = Database::getInstance();
-            $db->insert('notifications', [
-                'user_id' => $card['created_by'],
-                'title' => 'Novo comentário no card',
-                'message' => "{$user['name']} comentou no card \"{$card['title']}\"",
-                'type' => 'system',
-            ]);
-        }
+        $commentId = (new PlanningCardEditor())->addComment($card, $user, $message);
 
         $this->json([
             'success' => true,
@@ -1566,76 +1483,9 @@ class PlanningController extends Controller
             $this->json(['error' => 'Título da task obrigatório'], 400);
         }
 
-        $taskId = $this->cardModel->createTask([
-            'card_id' => $cardId,
-            'title' => $title,
-            'description' => trim($_POST['description'] ?? '') ?: null,
-            'created_by' => $user['id'],
-            'position' => intval($_POST['position'] ?? 0),
-        ]);
-
-        // Notificar responsável do card sobre nova task (se diferente de quem criou)
-        if ($card['assigned_to'] && $card['assigned_to'] != $user['id']) {
-            $db = Database::getInstance();
-
-            // Notificação no sistema
-            $db->insert('notifications', [
-                'user_id' => $card['assigned_to'],
-                'title' => 'Nova task no card',
-                'message' => "{$user['name']} criou a task \"{$title}\" no card \"{$card['title']}\"",
-                'type' => 'system',
-            ]);
-
-            // Notificação via WhatsApp para o responsável
-            $userModel = new User();
-            $assignedUser = $userModel->findById($card['assigned_to']);
-            if ($assignedUser && !empty($assignedUser['phone'])) {
-                $whatsMessage = "📋 *Nova Task no Card*\n\n"
-                    . "*Card:* #{$card['id']} — {$card['title']}\n"
-                    . "*Task:* {$title}\n"
-                    . ($task['description'] ?? '' ? "*Descrição:* " . trim($_POST['description'] ?? '') . "\n" : '')
-                    . "*Criada por:* {$user['name']}\n\n"
-                    . "Acesse o planejamento para ver os detalhes.";
-
-                WhatsappNotifier::sendToPhone(
-                    $assignedUser['phone'],
-                    $whatsMessage,
-                    $assignedUser['name']
-                );
-            }
-        }
-
-        // Notificar também o técnico, se diferente do assigned_to e de quem criou
-        if (!empty($card['technical_responsible_id'])
-            && $card['technical_responsible_id'] != $user['id']
-            && $card['technical_responsible_id'] != ($card['assigned_to'] ?? null)
-        ) {
-            $db = Database::getInstance();
-
-            $db->insert('notifications', [
-                'user_id' => $card['technical_responsible_id'],
-                'title' => 'Nova task no card',
-                'message' => "{$user['name']} criou a task \"{$title}\" no card \"{$card['title']}\"",
-                'type' => 'system',
-            ]);
-
-            if (!isset($userModel)) $userModel = new User();
-            $techUser = $userModel->findById($card['technical_responsible_id']);
-            if ($techUser && !empty($techUser['phone'])) {
-                $whatsMessage = "📋 *Nova Task no Card*\n\n"
-                    . "*Card:* #{$card['id']} — {$card['title']}\n"
-                    . "*Task:* {$title}\n"
-                    . ($task['description'] ?? '' ? "*Descrição:* " . trim($_POST['description'] ?? '') . "\n" : '')
-                    . "*Criada por:* {$user['name']}\n\n"
-                    . "Acesse o planejamento para ver os detalhes.";
-
-                WhatsappNotifier::sendToPhone(
-                    $techUser['phone'],
-                    $whatsMessage,
-                    $techUser['name']
-                );
-            }
-        }
+        $taskId = (new PlanningCardEditor())->addTask(
+            $card, $user, $title, trim($_POST['description'] ?? '') ?: null, intval($_POST['position'] ?? 0)
+        );
 
         $task = $this->cardModel->findTask($taskId);
         $task['images'] = [];
@@ -2002,168 +1852,17 @@ class PlanningController extends Controller
     }
 
     /**
-     * Valida os responsáveis informados para um card contra AssignmentRules.
-     *
-     * $assignments: mapa campo (AssignmentRules::FIELD_*) => id do usuário (ou
-     * null/'' = sem atribuição, que é sempre permitido). Para cada id não-vazio,
-     * busca o papel real do usuário e checa se ele pode ocupar aquele campo.
-     *
-     * Retorna null quando tudo é válido, ou uma mensagem de erro (string) com o
-     * primeiro problema encontrado — para o controller responder ao cliente.
+     * Valida os responsáveis contra AssignmentRules (ver PlanningCardEditor).
      */
     private function validateAssignments(array $assignments): ?string
     {
-        $labels = [
-            AssignmentRules::FIELD_ATTENDANT => 'Atendente',
-            AssignmentRules::FIELD_TECHNICAL => 'Técnico',
-            AssignmentRules::FIELD_ANALYST   => 'Analista',
-        ];
-        $userModel = new User();
-
-        foreach ($assignments as $field => $userId) {
-            // Sem atribuição (vazio/null) é permitido: significa "não atribuído".
-            if (empty($userId)) {
-                continue;
-            }
-            $assignee = $userModel->findById((int) $userId);
-            if (!$assignee) {
-                return 'Usuário selecionado para ' . ($labels[$field] ?? $field) . ' não existe.';
-            }
-            if (!AssignmentRules::canAssign($field, $assignee['role'] ?? null)) {
-                return 'O usuário "' . ($assignee['name'] ?? '')
-                    . '" (' . roleLabel($assignee['role'] ?? '')
-                    . ') não pode ser vinculado como ' . ($labels[$field] ?? $field) . '.';
-            }
-        }
-
-        return null;
+        return (new PlanningCardEditor())->validateAssignments($assignments);
     }
 
     // Notificação de atribuição (sistema + email + webhook)
-    private function notifyAssignment($cardId, $assignedTo, $currentUser, $cardTitle)    {
-        $db = Database::getInstance();
-        $card = $this->cardModel->findById($cardId);
-
-        // Link individual do card (abre direto o card em um modal).
-        $cardLink = baseUrl('planning?card=' . $cardId);
-
-        // Notificação no sistema
-        $db->insert('notifications', [
-            'user_id' => $assignedTo,
-            'title' => 'Card atribuído a você',
-            'message' => "{$currentUser['name']} atribuiu o card \"{$cardTitle}\" para você.",
-            'type' => 'system',
-        ]);
-
-        // Email para o responsável
-        $userModel = new User();
-        $assignedUser = $userModel->findById($assignedTo);
-
-        // WhatsApp direto para o telefone do atendente atribuído (mesma conexão do chat).
-        // Complementa o webhook: garante que o responsável selecionado seja avisado.
-        if ($assignedUser && !empty($assignedUser['phone'])) {
-            $startStr = $card['start_date'] ? date('d/m/Y', strtotime($card['start_date'])) : 'Não definido';
-            $endStr = $card['end_date'] ? date('d/m/Y', strtotime($card['end_date'])) : 'Não definido';
-            $dueStr = $card['due_date'] ? date('d/m/Y H:i', strtotime($card['due_date'])) : 'Não definido';
-            $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'urgent' => 'Urgente'];
-            $priorityLabel = $priorityLabels[$card['priority']] ?? $card['priority'];
-
-            $whatsMessage = "📋 *Novo Card Atribuído a Você*\n\n"
-                . "*Card:* #{$card['id']} — {$cardTitle}\n"
-                . "*Empresa:* " . ($card['company_name'] ?? 'N/A') . "\n"
-                . "*Prioridade:* {$priorityLabel}\n"
-                . "*Desenvolvimento:* {$startStr} até {$endStr}\n"
-                . "*Entrega:* {$dueStr}\n"
-                . "*Atribuído por:* {$currentUser['name']}\n\n"
-                . "🔗 *Link do card:* {$cardLink}\n\n"
-                . "Acesse o link acima para ver os detalhes.";
-
-            try {
-                WhatsappNotifier::sendToPhone($assignedUser['phone'], $whatsMessage, $assignedUser['name']);
-            } catch (\Throwable $e) {
-                // Silencioso — WhatsApp é canal complementar
-            }
-        }
-
-        if ($assignedUser && $assignedUser['email']) {
-            $startStr = $card['start_date'] ? date('d/m/Y', strtotime($card['start_date'])) : 'Não definido';
-            $endStr = $card['end_date'] ? date('d/m/Y', strtotime($card['end_date'])) : 'Não definido';
-            $dueStr = $card['due_date'] ? date('d/m/Y H:i', strtotime($card['due_date'])) : 'Não definido';
-            $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'urgent' => 'Urgente'];
-            $priorityLabel = $priorityLabels[$card['priority']] ?? $card['priority'];
-
-            $emailBody = "
-                <p>Olá, <strong>{$assignedUser['name']}</strong>!</p>
-                <p>Uma nova tarefa foi atribuída a você:</p>
-                <div style='background:#f8fafc;border-radius:8px;padding:16px 20px;margin:16px 0;border-left:4px solid #00BFA6;'>
-                    <table style='width:100%;border-collapse:collapse;'>
-                        <tr><td style='padding:6px 0;color:#666;font-size:0.85rem;'>Card</td><td style='padding:6px 0;font-weight:600;color:#333;'>#{$card['id']} — {$cardTitle}</td></tr>
-                        <tr><td style='padding:6px 0;color:#666;font-size:0.85rem;'>Empresa</td><td style='padding:6px 0;color:#333;'>" . ($card['company_name'] ?? 'Não definida') . "</td></tr>
-                        <tr><td style='padding:6px 0;color:#666;font-size:0.85rem;'>Prioridade</td><td style='padding:6px 0;color:#333;'>{$priorityLabel}</td></tr>
-                        <tr><td style='padding:6px 0;color:#666;font-size:0.85rem;'>Desenvolvimento</td><td style='padding:6px 0;color:#333;'>{$startStr} até {$endStr}</td></tr>
-                        <tr><td style='padding:6px 0;color:#666;font-size:0.85rem;'>Prazo de Entrega</td><td style='padding:6px 0;font-weight:600;color:#e65100;'>{$dueStr}</td></tr>
-                        <tr><td style='padding:6px 0;color:#666;font-size:0.85rem;'>Atribuído por</td><td style='padding:6px 0;color:#333;'>{$currentUser['name']}</td></tr>
-                    </table>
-                </div>
-                <p style='margin-top:20px;'>
-                    <a href='" . $cardLink . "' style='display:inline-block;background:#00BFA6;color:#fff;padding:10px 24px;border-radius:6px;text-decoration:none;font-weight:600;font-size:0.9rem;'>Abrir Card</a>
-                </p>
-            ";
-            $htmlBody = Mailer::template('Nova Tarefa Atribuída', $emailBody);
-            Mailer::send($assignedUser['email'], "Nova tarefa: {$cardTitle}", $htmlBody);
-        }
-
-        // Webhook WhatsApp
-        $webhookEnabled = Config::get('webhook_enabled');
-        if ($webhookEnabled) {
-            $webhookUrl = Config::get('webhook_url');
-            if (!empty($webhookUrl)) {
-                $startStr = $card['start_date'] ? date('d/m/Y', strtotime($card['start_date'])) : '?';
-                $endStr = $card['end_date'] ? date('d/m/Y', strtotime($card['end_date'])) : '?';
-                $dueStr = $card['due_date'] ? date('d/m/Y', strtotime($card['due_date'])) : '?';
-                $priorityLabels = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'urgent' => 'Urgente'];
-
-                $webhookMessage = "📋 *Nova Tarefa Atribuída*\n\n"
-                    . "*Card:* #{$card['id']} — {$cardTitle}\n"
-                    . "*Empresa:* " . ($card['company_name'] ?? 'N/A') . "\n"
-                    . "*Prioridade:* " . ($priorityLabels[$card['priority']] ?? '') . "\n"
-                    . "*Desenvolvimento:* {$startStr} até {$endStr}\n"
-                    . "*Entrega:* {$dueStr}\n"
-                    . "*Atribuído por:* {$currentUser['name']}\n"
-                    . "*Responsável:* " . ($assignedUser['name'] ?? '') . "\n\n"
-                    . "🔗 *Link do card:* {$cardLink}\n\n"
-                    . "Acesse o link acima para ver os detalhes.";
-
-                // Enviar diretamente via cURL para cada telefone configurado
-                $phonesRaw = Config::get('webhook_phones') ?: Config::get('webhook_phone') ?: '';
-                $namesRaw = Config::get('webhook_names') ?: Config::get('webhook_name') ?: 'Admin';
-                $phones = array_map('trim', explode(',', $phonesRaw));
-                $names = array_map('trim', explode(',', $namesRaw));
-
-                foreach ($phones as $index => $phone) {
-                    $phone = preg_replace('/[^0-9]/', '', $phone);
-                    if (empty($phone)) continue;
-                    $recipientName = $names[$index] ?? ($names[0] ?? 'Admin');
-
-                    $payload = json_encode([
-                        'phone' => $phone,
-                        'name' => $recipientName,
-                        'message' => $webhookMessage,
-                    ]);
-
-                    $ch = curl_init($webhookUrl);
-                    curl_setopt_array($ch, [
-                        CURLOPT_POST => true,
-                        CURLOPT_POSTFIELDS => $payload,
-                        CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
-                        CURLOPT_RETURNTRANSFER => true,
-                        CURLOPT_TIMEOUT => 10,
-                    ]);
-                    curl_exec($ch);
-                    curl_close($ch);
-                }
-            }
-        }
+    private function notifyAssignment($cardId, $assignedTo, $currentUser, $cardTitle)
+    {
+        (new PlanningCardEditor())->notifyAssignment($cardId, $assignedTo, $currentUser, $cardTitle);
     }
 
     // Notifica o técnico responsável via WhatsApp na criação do card, com o link individual.
@@ -2201,83 +1900,6 @@ class PlanningController extends Controller
     }
 
     // Webhook para criação de card (quando não há atribuição)
-    /**
-     * Avisa TODOS os superadmins ativos, por WhatsApp, que a data/horário de um
-     * card mudou. Mostra os campos de data que efetivamente mudaram (de → para).
-     *
-     * @param int   $cardId  ID do card.
-     * @param array $old      Estado do card ANTES do update (com as datas antigas).
-     * @param array $new      Campos gravados (com as datas novas).
-     * @param array $byUser   Usuário que fez a alteração.
-     */
-    private function notifySuperAdminsScheduleChange($cardId, $old, $new, $byUser)
-    {
-        $admins = (new User())->getByRoles(['super_admin']);
-        if (empty($admins)) return;
-
-        $labels = [
-            'due_date'   => 'Prazo de entrega',
-            'start_date' => 'Início do desenvolvimento',
-            'end_date'   => 'Fim do desenvolvimento',
-        ];
-
-        // Monta a lista "campo: antes → depois" só dos que mudaram.
-        $lines = [];
-        foreach ($labels as $field => $label) {
-            if (!array_key_exists($field, $new)) continue;
-            $before = PlanningRules::normalizeDateTime($old[$field] ?? null);
-            $after = PlanningRules::normalizeDateTime($new[$field]);
-            if ($before === $after) continue;
-            $beforeStr = $before ? date('d/m/Y H:i', strtotime($before)) : 'Não definido';
-            $afterStr = $after ? date('d/m/Y H:i', strtotime($after)) : 'Não definido';
-            $lines[] = "*{$label}:* {$beforeStr} → {$afterStr}";
-        }
-        if (empty($lines)) return;
-
-        // Atendente = responsável atual pela demanda. Se o assigned_to mudou no
-        // mesmo salvamento, usa o novo; senão, o que já estava no card.
-        $attendantName = 'Não atribuído';
-        $assignedId = array_key_exists('assigned_to', $new) ? ($new['assigned_to'] ?: null) : ($old['assigned_to'] ?? null);
-        if (!empty($assignedId)) {
-            if (array_key_exists('assigned_to', $new) && $new['assigned_to'] && $new['assigned_to'] != ($old['assigned_to'] ?? null)) {
-                $assignedUser = (new User())->findById($assignedId);
-                $attendantName = $assignedUser['name'] ?? 'Não atribuído';
-            } else {
-                $attendantName = $old['assigned_name'] ?? 'Não atribuído';
-            }
-        }
-
-        $title = $old['title'] ?? ('#' . $cardId);
-        $cardLink = baseUrl('planning?card=' . $cardId);
-        $msg = "🗓️ *Data/horário de card alterado*\n\n"
-            . "*Card:* #{$cardId} — {$title}\n"
-            . "*Empresa:* " . ($old['company_name'] ?? 'N/A') . "\n"
-            . "*Atendente:* {$attendantName}\n"
-            . "*Alterado por:* " . ($byUser['name'] ?? 'Sistema') . "\n\n"
-            . implode("\n", $lines) . "\n\n"
-            . "🔗 *Link do card:* {$cardLink}";
-
-        $db = Database::getInstance();
-        foreach ($admins as $admin) {
-            // Notificação no sistema (sempre) — WhatsApp só se tiver telefone.
-            try {
-                $db->insert('notifications', [
-                    'user_id' => $admin['id'],
-                    'title' => 'Data de card alterada',
-                    'message' => ($byUser['name'] ?? 'Alguém') . " alterou a data do card \"{$title}\".",
-                    'type' => 'system',
-                ]);
-            } catch (\Throwable $e) {}
-
-            if (empty($admin['phone'])) continue;
-            try {
-                WhatsappNotifier::sendToPhone($admin['phone'], $msg, $admin['name']);
-            } catch (\Throwable $e) {
-                // Silencioso — WhatsApp é canal complementar.
-            }
-        }
-    }
-
     private function triggerCardWebhook($cardId, $currentUser, $cardTitle)
     {
         $webhookEnabled = Config::get('webhook_enabled');

@@ -1,7 +1,8 @@
 <?php
 
 /**
- * Endpoint MCP do helpdesk (somente leitura), usado pelo Claude Code.
+ * Endpoint MCP do helpdesk, usado pelo Claude Code. Consulta; altera cards só com
+ * "Permitir alterações" ligado no token (migration 187).
  *
  *   POST /mcp   uma mensagem JSON-RPC por requisição, com o header X-Helpdesk-Token
  *
