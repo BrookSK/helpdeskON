@@ -57,7 +57,9 @@ $lettered = function (string $body) use ($lines) {
 $fixed = function (string $key) use ($blocks, $vars) {
     $b = $blocks[$key] ?? null;
     if (!$b) return null;
-    return ['title' => (string)$b['title'], 'body' => ProposalRules::applyVars((string)$b['body'], $vars)];
+    $body = ProposalRules::applyVars((string)$b['body'], $vars);
+    if (!ProposalRules::hasMeaningfulText($body)) return null; // bloco vazio não entra no PDF
+    return ['title' => (string)$b['title'], 'body' => $body];
 };
 $c = fn($k) => trim((string)($content[$k] ?? ''));
 
@@ -72,6 +74,8 @@ $hasOnce = $onceItems && (float)$totals['once'] > 0;
 $pm = (int)($projectionMonths ?? ProposalRules::projectionMonths($content)); // prazo da projeção: 3, 6 ou 12
 $showProjection = $showProjection ?? ($hasMonthly || $expectedReturn > 0);
 $plans = $hasMonthly ? ProposalRules::plans($items, $content['discount_6'] ?? 20, $content['discount_12'] ?? 30, $pm) : null;
+// Só mostra os planos de 3/6/12 meses quando há variação configurada (mensalidades diferentes ou desconto).
+$planVaries = $plans && (!empty($discounts) || !ProposalRules::plansAreUniform($plans['items']));
 $plan12 = $plans['items'][2] ?? null;
 $extras = ($hasMonthly && $productPrice > 0 && $plan12) ? ProposalRules::extraProducts($plan12['year'], $productPrice) : [];
 $hasReturn = $expectedReturn > 0 || $c('return_text') !== '' || $extras;
@@ -457,59 +461,7 @@ foreach ($scopePages as [$title, $tag, $list, $foot]):
     <p class="note">As condições de pagamento estão na página de Condições de pagamento e rescisão.</p>
 </div>
 
-<?php
-$planColors = [ProposalChart::BLACK, ProposalChart::TEAL, ProposalChart::MINT];
-if ($hasMonthly && $plans):
-    $planSeries = [];
-    foreach ($plans['items'] as $k => $p) {
-        $planSeries[] = ['label' => $p['label'], 'color' => $planColors[$k], 'text' => $planColors[$k], 'values' => $p['index']];
-    }
-    $planChart = ProposalChart::line($planSeries, [
-        'fontDir' => $fontDir, 'width' => 1500, 'height' => 1130,
-        'xTitle' => 'Mês', 'yTitle' => 'Custo acumulado (índice plano 3 meses no mês ' . $pm . ' = 100)',
-        'format' => [ProposalChart::class, 'index'], 'endLabels' => true,
-    ]);
-?>
-<div class="page">
-    <table class="head"><tr>
-        <td><h2>Projeção de <?= $pm ?> meses</h2></td>
-        <td class="aside">Comparativo entre os planos</td>
-    </tr></table>
-    <table width="100%" cellspacing="0" cellpadding="0"><tr>
-        <td width="47%" style="vertical-align:top;">
-            <p class="sub">Custo acumulado ao longo do tempo</p>
-            <?php if ($planChart): ?><img src="<?= $planChart ?>" style="width:100%;" alt=""><?php endif; ?>
-        </td>
-        <td width="3%"></td>
-        <td width="50%" style="vertical-align:top;">
-            <p class="sub">Quanto cada plano economiza</p>
-            <table class="grid">
-                <tr>
-                    <th></th>
-                    <?php foreach ($plans['items'] as $p): ?><th class="r"><?= $e(str_replace('Plano ', 'Plano ', $p['label'])) ?></th><?php endforeach; ?>
-                </tr>
-                <tr>
-                    <td>Mensalidade</td>
-                    <?php foreach ($plans['items'] as $p): ?><td class="r"><?= $brl($p['monthly']) ?></td><?php endforeach; ?>
-                </tr>
-                <tr class="alt">
-                    <td>Economia por mês</td>
-                    <?php foreach ($plans['items'] as $p): ?><td class="r<?= $p['save_month'] > 0 ? ' mint' : '' ?>"><?= $saveCell($p['save_month'], $p['discount']) ?></td><?php endforeach; ?>
-                </tr>
-                <tr>
-                    <td>Custo médio por mês, com a implantação diluída</td>
-                    <?php foreach ($plans['items'] as $p): ?><td class="r"><?= $brl($p['period_avg']) ?></td><?php endforeach; ?>
-                </tr>
-                <tr class="alt">
-                    <td><?= $pm === 12 ? 'Economia no ano' : 'Economia em ' . $pm . ' meses' ?></td>
-                    <?php foreach ($plans['items'] as $k => $p): ?><td class="r<?= $p['save_period'] > 0 ? ' mint' : '' ?>"><?= $p['save_period'] > 0 ? $brl($p['save_period']) . ' (' . number_format($p['discount'], 0, ',', '.') . '%)' : '-' ?></td><?php endforeach; ?>
-                </tr>
-            </table>
-            <p style="margin-top:4mm;font-size:8pt;">O pagamento único de implantação é cobrado uma só vez, no primeiro mês, e é igual em todos os planos. A diferença está na mensalidade: quanto maior o compromisso, menor o custo ao longo <?= $pm === 12 ? 'do ano' : 'dos ' . $pm . ' meses' ?>.</p>
-        </td>
-    </tr></table>
-</div>
-<?php elseif ($showProjection):
+<?php if ($showProjection && !$hasMonthly):
     $maxCum = 0.0;
     foreach ($projection['months'] as $m) $maxCum = max($maxCum, $m['cum_invest'], $m['cum_return']);
     $costSeries = [['label' => 'Investido acumulado', 'color' => ProposalChart::BLACK, 'values' => array_column($projection['months'], 'cum_invest')]];
@@ -641,45 +593,12 @@ if ($hasMonthly && $plans):
 </div>
 <?php endif; ?>
 
-<?php if ($hasMonthly || $hasOnce): ?>
-<div class="page">
-    <table class="head"><tr>
-        <td><h2><?= $hasMonthly ? 'Renovações e serviços pontuais' : 'Serviços pontuais' ?></h2></td>
-        <td class="aside">Valores em reais</td>
-    </tr></table>
-    <?php if ($hasMonthly && $plans): ?>
-    <p class="sub">Renovações</p>
-    <table class="grid">
-        <tr><th>Renovação</th><th class="r">Mensalidade</th><th class="r">Desconto vs. 3 meses</th><th class="r">Prazo mínimo</th></tr>
-        <?php foreach ($plans['items'] as $k => $p): ?>
-        <tr<?= $alt($k) ?>>
-            <td><?= $e($p['label']) ?></td>
-            <td class="r"><?= $brl($p['monthly']) ?></td>
-            <td class="r"><?= $saveCell($p['save_month'], $p['discount']) ?></td>
-            <td class="r"><?= (int)$p['months'] ?> meses</td>
-        </tr>
-        <?php endforeach; ?>
-    </table>
-    <?php foreach ($paras($c('renewal_text')) as $p): ?><p style="margin-top:2.5mm;font-size:8pt;"><?= nl2br($e($p)) ?></p><?php endforeach; ?>
-    <?php endif; ?>
-
-    <p class="sub"<?= $hasMonthly ? ' style="margin-top:6mm;"' : '' ?>>Serviços pontuais</p>
-    <table class="grid">
-        <tr><th>Serviço pontual</th><th class="r">Valor</th></tr>
-        <?php foreach ($onceItems as $i => $it): ?>
-        <tr<?= $alt($i) ?>><td><?= $e($it['description']) ?></td><td class="r"><?= $brl($it['amount']) ?></td></tr>
-        <?php endforeach; ?>
-        <tr<?= $alt(count($onceItems)) ?>><td>Novas demandas além do escopo contratado</td><td class="r">Sob orçamento</td></tr>
-    </table>
-</div>
-<?php endif; ?>
-
 <div class="page">
     <table class="head"><tr>
         <td><h2>Resumo final</h2></td>
         <td class="aside">Valores em reais</td>
     </tr></table>
-    <?php if ($hasMonthly && $plans): ?>
+    <?php if ($hasMonthly && $plans && $planVaries): ?>
     <table class="grid">
         <tr><th>Plano</th><th class="r">Implantação</th><th class="r">Mensalidade</th><th class="r">Prazo mínimo</th><th class="r">Total do contrato mínimo</th><th class="r">Média mensal (12 meses)</th></tr>
         <?php foreach ($plans['items'] as $k => $p): ?>
@@ -720,7 +639,7 @@ if ($hasMonthly && $plans):
         <td><h2><?= $e($b['title'] !== '' ? $b['title'] : 'Condições de pagamento e rescisão') ?></h2></td>
         <td class="aside">Valores em reais</td>
     </tr></table>
-    <?php if ($hasMonthly && $plans): ?>
+    <?php if ($hasMonthly && $plans && $planVaries): ?>
     <table class="grid">
         <tr><th>Condição de pagamento</th><th>Quando</th><?php foreach ($plans['items'] as $p): ?><th class="r"><?= $e($p['label']) ?></th><?php endforeach; ?></tr>
         <tr>
@@ -759,21 +678,28 @@ if ($hasMonthly && $plans):
 <?php endif; ?>
 
 <div class="page">
+    <?php if ($b = $fixed('notes')): ?>
     <table class="head"><tr>
-        <td><h2><?= $e(($b = $fixed('notes')) && $b['title'] !== '' ? $b['title'] : 'Notas e condições') ?></h2></td>
+        <td><h2><?= $e($b['title'] !== '' ? $b['title'] : 'Notas e condições') ?></h2></td>
         <td class="aside"></td>
     </tr></table>
-    <?php if ($b = $fixed('notes')): foreach ($lettered($b['body']) as $sec): ?>
+    <?php foreach ($lettered($b['body']) as $sec): ?>
         <?php if ($sec['letter'] !== ''): ?>
         <table class="sec"><tr><td><span class="n"><?= $e($sec['letter']) ?></span>&nbsp; <span class="t"><?= $e($sec['title']) ?></span></td></tr></table>
         <?php endif; ?>
         <table class="rows"<?= $sec['letter'] === '' ? ' style="margin-top:2.6mm;"' : '' ?>>
             <?php foreach ($sec['lines'] as $i => $line): ?><tr<?= $alt($i) ?>><td><span class="b">&bull;</span> <?= $e($line) ?></td></tr><?php endforeach; ?>
         </table>
-    <?php endforeach; endif; ?>
+    <?php endforeach; ?>
+    <?php else: ?>
+    <table class="head"><tr>
+        <td><h2>Aceite</h2></td>
+        <td class="aside"></td>
+    </tr></table>
+    <?php endif; ?>
 
-    <p class="t" style="font-family:'Poppins';font-weight:bold;font-size:9pt;margin-top:4mm;">Aceite</p>
-    <?php if ($hasMonthly): ?>
+    <?php if ($b): ?><p class="t" style="font-family:'Poppins';font-weight:bold;font-size:9pt;margin-top:4mm;">Aceite</p><?php endif; ?>
+    <?php if ($hasMonthly && $planVaries): ?>
     <p style="font-size:8pt;margin:2mm 0 0;">Plano escolhido: ( ) 3 meses &nbsp; ( ) 6 meses &nbsp; ( ) 12 meses</p>
     <?php endif; ?>
     <table width="100%" cellspacing="0" cellpadding="0" style="margin-top:7mm;page-break-inside:avoid;"><tr>

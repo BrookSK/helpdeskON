@@ -523,9 +523,28 @@ class ProposalRules
         // Planos 3/6/12 só quando há mensalidade (há mais de uma opção para o cliente).
         $plans = $hasMonthly ? self::plans($items, $content['discount_6'] ?? 20, $content['discount_12'] ?? 30, $projectionMonths) : null;
 
+        // Sem variação de mensalidade entre os planos e sem desconto comercial, os
+        // três planos seriam idênticos: mostra-se só o plano cadastrado (mensal),
+        // com o nome do item, e o aceite é simples.
+        $planSingle = null;
+        if ($plans && $discounts === [] && self::plansAreUniform($plans['items'])) {
+            $names = [];
+            foreach ($items as $it) {
+                if (self::normalizeBilling($it['billing'] ?? null) === self::BILLING_MONTHLY) {
+                    $n = trim((string)($it['description'] ?? ''));
+                    if ($n !== '') $names[] = $n;
+                }
+            }
+            $planSingle = [
+                'label' => $names ? implode(' + ', $names) : 'Plano mensal',
+                'monthly' => $plans['items'][0]['monthly'],
+                'once' => $plans['once'],
+            ];
+        }
+
         // Opções selecionáveis no aceite: só existem quando há mais de um plano.
         $planOptions = [];
-        if ($plans && count($plans['items']) > 1) {
+        if ($plans && !$planSingle && count($plans['items']) > 1) {
             $keys = ['plan_3', 'plan_6', 'plan_12'];
             foreach ($plans['items'] as $i => $p) {
                 $planOptions[] = [
@@ -591,6 +610,7 @@ class ProposalRules
             'has_monthly' => $hasMonthly,
             'plans' => $plans,
             'plan_options' => $planOptions, // vazio => aceite simples
+            'plan_single' => $planSingle,   // não nulo => sem variação: exibe só o plano cadastrado
             'projection' => $projection,
             'projection_months' => $projectionMonths,
             // Só pontual e sem retorno estimado: a projeção não diz nada (valor no mês 1 e zeros).
@@ -619,6 +639,23 @@ class ProposalRules
             'monthly' => round($monthly, 2),
             'year' => round($once + $monthly * 12, 2),
         ];
+    }
+
+    /** Todos os planos têm a mesma mensalidade (não há o que comparar). */
+    public static function plansAreUniform(array $planItems): bool
+    {
+        if (!$planItems) return false;
+        $first = round((float)$planItems[0]['monthly'], 2);
+        foreach ($planItems as $p) {
+            if (abs(round((float)$p['monthly'], 2) - $first) > 0.004) return false;
+        }
+        return true;
+    }
+
+    /** Bloco de texto com conteúdo real (ignora vazio e só pontuação, como "\"). */
+    public static function hasMeaningfulText($text): bool
+    {
+        return (bool)preg_match('/[\p{L}\p{N}]/u', (string)$text);
     }
 
     /**
