@@ -79,3 +79,6 @@ storage/remux-pending/
 
 # Configuração local de MCP (contém token pessoal)
 .mcp.json
+
+# Aulas enviadas (arquivos grandes, só no servidor)
+storage/lessons/*

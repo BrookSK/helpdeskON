@@ -124,6 +124,13 @@
                 </a>
             </li>
             <?php endif; ?>
+            <?php if ($role === 'super_admin'): ?>
+            <li class="nav-item">
+                <a class="nav-link <?= ($currentPage ?? '') === 'lessons' ? 'active' : '' ?>" href="<?= baseUrl('lessons') ?>">
+                    <i class="bi bi-play-btn"></i> Aulas
+                </a>
+            </li>
+            <?php endif; ?>
             <?php if (Permissions::canAccess($role, 'planning')): ?>
             <li class="nav-item">
                 <a class="nav-link <?= ($currentPage ?? '') === 'planning' ? 'active' : '' ?>" href="<?= baseUrl('planning') ?>">
