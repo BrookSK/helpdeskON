@@ -6,12 +6,14 @@
  * revelar que existe. As de alteração (cards, comentários e tarefas) só existem
  * para token com "Permitir alterações" ligado e papel que edita cards, e seguem
  * as regras da tela (PlanningCardEditor). O WhatsApp segue a visibilidade do chat
- * e envia pelo mesmo caminho da tela (WhatsappTextSender).
+ * e envia pelo mesmo caminho da tela (WhatsappTextSender). As cobranças do Asaas
+ * são só consulta (AsaasChargeQuery) e só para quem abre o Controle Financeiro.
  */
 class HelpdeskMcpTools
 {
     public const TRANSCRIPT_PART = 20000;
     private const MAX_LIMIT = 50;
+    private const CHARGES_PAGE = 100;
     private const PRIORITIES = ['low' => 'Baixa', 'medium' => 'Média', 'high' => 'Alta', 'urgent' => 'Urgente'];
     private const NO_WRITE = 'Este token só consulta. Para o Claude alterar cards ou enviar WhatsApp, ligue "Permitir alterações" neste token em Minha Conta e reconecte o MCP.';
 
@@ -26,9 +28,12 @@ class HelpdeskMcpTools
     private $count = 0;
     /** @var callable|null fábrica da API do WhatsApp (testes) */
     private $whatsappApi;
+    /** @var callable|null fábrica da API do Asaas (testes) */
+    private $asaasApi;
 
-    public function __construct(array $user, ?callable $log = null, ?callable $whatsappApi = null)
+    public function __construct(array $user, ?callable $log = null, ?callable $whatsappApi = null, ?callable $asaasApi = null)
     {
+        $this->asaasApi = $asaasApi;
         $this->whatsappApi = $whatsappApi;
         $this->db = Database::getInstance();
         $this->cards = new PlanningCard();
@@ -112,6 +117,14 @@ class HelpdeskMcpTools
             'remover_aviso_off' => ['planning', 'Remove um aviso de off. Cada pessoa remove os próprios; o super administrador, os de qualquer um. O número aparece em listar_avisos_off.', [
                 'id' => $int('Número do aviso.'),
             ], ['id'], 'write'],
+            // Cobranças do Asaas: só consulta, nunca ganha ferramenta de alteração.
+            'listar_cobrancas_vencidas' => ['financial_admin', 'Lista as cobranças vencidas de todas as contas Asaas ativas: cliente, valor, vencimento, forma de pagamento, dias em atraso e descrição, com o total. Somente leitura.', [
+                'pagina' => $page,
+            ], []],
+            'listar_cobrancas_periodo' => ['financial_admin', 'Lista as cobranças do Asaas com vencimento no período, com cliente, valor, vencimento, forma de pagamento, status, dias em atraso e descrição, e o total por status. Somente leitura.', [
+                'de' => $text('Vencimento a partir de (AAAA-MM-DD).'), 'ate' => $text('Vencimento até (AAAA-MM-DD).'),
+                'cliente' => $text('Nome (ou parte) do cliente no Asaas, ou o CPF/CNPJ completo.'), 'pagina' => $page,
+            ], ['de', 'ate']],
             // WhatsApp: mesma visibilidade do chat.
             'listar_conversas' => ['whatsapp', 'Lista conversas de WhatsApp visíveis para você, da mais recente para a mais antiga. Padrão: as que aguardam resposta (última mensagem é do contato).', [
                 'situacao' => ['type' => 'string', 'enum' => ['aguardando', 'nao_lidas', 'todas'], 'description' => 'aguardando (padrão), nao_lidas ou todas.'],
@@ -134,6 +147,8 @@ class HelpdeskMcpTools
     private function can(?string $module): bool
     {
         if ($module === 'whatsapp') return in_array($this->user['role'], WhatsappTextSender::ROLES, true);
+        // Igual à tela do Controle Financeiro (requireSuperAdmin): canAccess deixaria o developer passar.
+        if ($module === 'financial_admin') return Permissions::isSuperAdmin($this->user['role']);
         return $module === null || Permissions::canAccess($this->user['role'], $module);
     }
 
@@ -713,6 +728,77 @@ class HelpdeskMcpTools
             throw new \InvalidArgumentException("Use AAAA-MM-DD em \"{$arg}\".");
         }
         return $v;
+    }
+
+    // ------------------------------------------------------------ cobranças do Asaas
+
+    private function listarCobrancasVencidas(array $a): string
+    {
+        $results = (new AsaasChargeQuery($this->asaasApi))->overdue((new FinanceAccount())->getAll(true));
+        return $this->chargesText('Cobranças vencidas em ' . date('d/m/Y'), $results, $a, false);
+    }
+
+    private function listarCobrancasPeriodo(array $a): string
+    {
+        $from = $this->dayArg($a['de'] ?? '', 'de');
+        $to = $this->dayArg($a['ate'] ?? '', 'ate');
+        if ($from > $to) throw new \InvalidArgumentException('A data "de" precisa ser anterior ou igual a "ate".');
+        $client = trim($this->str($a['cliente'] ?? ''));
+        $results = (new AsaasChargeQuery($this->asaasApi))->dueBetween((new FinanceAccount())->getAll(true), $from, $to, $client);
+        $title = 'Cobranças com vencimento de ' . date('d/m/Y', strtotime($from)) . ' a ' . date('d/m/Y', strtotime($to));
+        return $this->chargesText($title . ($client !== '' ? ' (filtradas por cliente)' : ''), $results, $a, true);
+    }
+
+    /** Totais de tudo (não só da página), separados por conta; conta de teste não entra no total. */
+    private function chargesText(string $title, array $results, array $a, bool $withStatus): string
+    {
+        if (!$results) throw new \InvalidArgumentException('Nenhuma conta Asaas ativa no helpdesk (Financeiro > Contas).');
+        if (!array_filter($results, fn($r) => $r['error'] === null)) {
+            throw new \InvalidArgumentException('Não foi possível consultar o Asaas: ' . implode('; ', array_map(fn($r) => "{$r['name']}: {$r['error']}", $results)) . '.');
+        }
+        $sum = fn(array $rows) => count($rows) . ' cobrança(s), ' . AsaasChargeRules::money(array_sum(array_column($rows, 'value')));
+        $summary = [];
+        $all = [];
+        $real = [];
+        $failed = false;
+        foreach ($results as $r) {
+            $name = $r['name'] . ($r['sandbox'] ? ' [SANDBOX, fora do total]' : '');
+            $summary[] = "- {$name}: " . ($r['error'] === null ? $sum($r['rows']) : "NÃO CONSULTADA ({$r['error']})");
+            $failed = $failed || $r['error'] !== null;
+            foreach ($r['rows'] as $row) $all[] = $row + ['account' => $name];
+            if (!$r['sandbox']) $real = array_merge($real, $r['rows']);
+        }
+        $head = [$title, ($failed ? 'TOTAL PARCIAL (há conta não consultada): ' : 'Total: ') . $sum($real)];
+        if ($withStatus) {
+            $by = [];
+            foreach ($real as $row) $by[AsaasChargeRules::statusLabel($row['status'])][] = $row;
+            foreach ($by as $label => $rows) $head[] = "- {$label}: " . $sum($rows);
+        }
+        $head[] = 'Por conta:';
+        $head = implode("\n", array_merge($head, $summary));
+
+        $page = max(1, (int) $this->str($a['pagina'] ?? 1));
+        $rows = array_slice($all, ($page - 1) * self::CHARGES_PAGE, self::CHARGES_PAGE);
+        $this->count = count($rows);
+        if (!$rows) return $head . "\n\n" . ($all ? 'Não há cobranças nesta página.' : 'Nenhuma cobrança encontrada.');
+
+        $lines = [];
+        $account = null;
+        $today = date('Y-m-d');
+        foreach ($rows as $row) {
+            if ($row['account'] !== $account) $lines[] = 'CONTA ' . ($account = $row['account']);
+            $late = $row['status'] === 'OVERDUE' ? AsaasChargeRules::daysLate($row['due'], $today) : null;
+            $lines[] = implode(' | ', array_filter([
+                $row['client'], AsaasChargeRules::money($row['value']),
+                'vencimento ' . ($row['due'] !== '' ? date('d/m/Y', strtotime($row['due'])) : 'não informado'),
+                AsaasChargeRules::billingLabel($row['billing']),
+                $withStatus ? AsaasChargeRules::statusLabel($row['status']) : null,
+                $late !== null ? "{$late} dia(s) em atraso" : null,
+                $row['description'] !== '' ? $row['description'] : 'sem descrição',
+            ], fn($v) => $v !== null));
+        }
+        $more = count($all) > $page * self::CHARGES_PAGE;
+        return $head . "\n\n" . $this->wrap(implode("\n", $lines)) . ($more ? "\n\nHá mais cobranças: peça a próxima página." : '');
     }
 
     // ------------------------------------------------------------ WhatsApp

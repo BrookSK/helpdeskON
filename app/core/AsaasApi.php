@@ -78,6 +78,19 @@ class AsaasApi
         return $this->request('GET', '/payments' . ($qs !== '' ? '?' . $qs : ''));
     }
 
+    /** Lista clientes da conta (GET /customers). */
+    public function listCustomers(array $params = []): array
+    {
+        $qs = http_build_query($params);
+        return $this->request('GET', '/customers' . ($qs !== '' ? '?' . $qs : ''));
+    }
+
+    /** Um cliente pelo id do Asaas (GET /customers/{id}), inclusive removido. */
+    public function getCustomer(string $id): array
+    {
+        return $this->request('GET', '/customers/' . rawurlencode($id));
+    }
+
     private function request(string $method, string $path, ?array $data = null): array
     {
         if (!$this->isConfigured()) {
